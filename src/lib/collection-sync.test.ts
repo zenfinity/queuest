@@ -11,6 +11,8 @@ import {
 	fetchCollectionState,
 	MAX_BALLOT_SIZE,
 	CollectionKeyRotatedError,
+	CollectionUpdateRequiredError,
+	COLLECTION_FORMAT,
 	type CollectionItem,
 	type BallotEntry
 } from './collection-sync';
@@ -584,5 +586,62 @@ describe('syncCollectionBallots — the 409 retry loop', () => {
 describe('MAX_BALLOT_SIZE', () => {
 	it('is 5 — up to 5 ranked picks per member', () => {
 		expect(MAX_BALLOT_SIZE).toBe(5);
+	});
+});
+
+describe('the blob format guard (#336)', () => {
+	it('sends the format it writes on every PUT', async () => {
+		const dek = await importDek(await generateShareKey(), false);
+		let sentFormat: string | null = null;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (_url: string, init?: RequestInit) => {
+				if (init?.method === 'PUT') {
+					sentFormat = new Headers(init.headers).get('X-Collection-Format');
+					return Response.json({ version: 2 });
+				}
+				return pulledResponse([], dek, 1);
+			})
+		);
+
+		await syncCollectionItems(COLL, dek, [], (merged) => merged);
+
+		expect(sentFormat).toBe(String(COLLECTION_FORMAT));
+	});
+
+	it('treats a 426 as final: no retry, reports it, and says to reload', async () => {
+		const dek = await importDek(await generateShareKey(), false);
+		let puts = 0;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (_url: string, init?: RequestInit) => {
+				if (init?.method === 'PUT') {
+					puts++;
+					return new Response(JSON.stringify({ error: 'newer' }), { status: 426 });
+				}
+				return pulledResponse([], dek, 1);
+			})
+		);
+
+		const attempt = syncCollectionItems(COLL, dek, [], (merged) => merged);
+
+		await expect(attempt).rejects.toBeInstanceOf(CollectionUpdateRequiredError);
+		await expect(attempt).rejects.toThrow(/Reload to keep editing/);
+		expect(puts).toBe(1);
+		expect(reportFailure).toHaveBeenCalledWith('collection_format_refused');
+	});
+
+	it('does the same on the ballot path', async () => {
+		const dek = await importDek(await generateShareKey(), false);
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (_url: string, init?: RequestInit) =>
+				init?.method === 'PUT' ? new Response('{}', { status: 426 }) : pulledResponse([], dek, 1)
+			)
+		);
+
+		await expect(syncCollectionBallots(COLL, dek, {}, (b) => b)).rejects.toBeInstanceOf(
+			CollectionUpdateRequiredError
+		);
 	});
 });

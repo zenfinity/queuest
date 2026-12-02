@@ -48,6 +48,7 @@ interface BlobRow {
 	version: number;
 	dek_version: number;
 	updated_at: string;
+	min_format?: number;
 }
 
 function makeFakeDb(opts: {
@@ -84,17 +85,37 @@ function makeFakeDb(opts: {
 								const [cid] = args as [string];
 								return (blobs[cid] as T) ?? null;
 							}
+							if (sql.startsWith('SELECT min_format FROM collection_blobs')) {
+								const [cid] = args as [string];
+								const row = blobs[cid];
+								return row ? ({ min_format: row.min_format ?? 1 } as T) : null;
+							}
 							if (sql.includes('INSERT INTO collection_blobs')) {
-								const [cid, blob, dekVersion, expected] = args as [string, string, number, number];
+								const [cid, blob, dekVersion, format, expected] = args as [
+									string,
+									string,
+									number,
+									number,
+									number
+								];
 								const existing = blobs[cid];
 								if (!existing) {
-									blobs[cid] = { blob, version: 1, dek_version: dekVersion, updated_at: 'now' };
+									blobs[cid] = {
+										blob,
+										version: 1,
+										dek_version: dekVersion,
+										updated_at: 'now',
+										min_format: format
+									};
 									return { version: 1 } as T;
 								}
+								// Mirrors the two preconditions in the real WHERE clause.
 								if (existing.version !== expected) return null;
+								if ((existing.min_format ?? 1) > format) return null;
 								existing.blob = blob;
 								existing.version += 1;
 								existing.dek_version = dekVersion;
+								existing.min_format = Math.max(existing.min_format ?? 1, format);
 								return { version: existing.version } as T;
 							}
 							return null;
@@ -147,6 +168,8 @@ function putEvent(opts: {
 	id?: string;
 	version?: string;
 	bytes?: number;
+	/** Value for X-Collection-Format; omitted entirely when undefined. */
+	format?: string;
 }): PutEvent {
 	const store = new Map<string, string>();
 	const body = new Uint8Array(opts.bytes ?? 64);
@@ -155,7 +178,11 @@ function putEvent(opts: {
 		url: new URL(
 			`https://x/api/collections/${opts.id ?? COLL}/blob?version=${opts.version ?? '0'}`
 		),
-		request: new Request('https://x', { method: 'PUT', body }),
+		request: new Request('https://x', {
+			method: 'PUT',
+			body,
+			headers: opts.format === undefined ? {} : { 'X-Collection-Format': opts.format }
+		}),
 		locals: { user: opts.userId ? { id: opts.userId, email: 'a@b.c' } : null },
 		platform: {
 			env: {
@@ -279,6 +306,78 @@ describe('PUT /api/collections/[id]/blob', () => {
 		expect((await PUT(putEvent({ db, userId: ALICE, version: '' }))).status).toBe(400);
 		expect((await PUT(putEvent({ db, userId: ALICE, version: 'abc' }))).status).toBe(400);
 		expect((await PUT(putEvent({ db, userId: ALICE, version: '-1' }))).status).toBe(400);
+	});
+
+	// #336: the server can't read the blob, so it enforces the writer's declared
+	// format instead.
+	describe('minimum writer format (#336)', () => {
+		it('treats a missing header as format 1, so every build in use today still writes', async () => {
+			const db = baseDb();
+			expect((await PUT(putEvent({ db, userId: ALICE, version: '0' }))).status).toBe(200);
+			expect((await PUT(putEvent({ db, userId: ALICE, version: '1' }))).status).toBe(200);
+		});
+
+		it('refuses a write below the list’s minimum with 426, not 409', async () => {
+			const db = baseDb();
+			// A newer build writes first and raises the list to format 2.
+			await PUT(putEvent({ db, userId: ALICE, version: '0', format: '2' }));
+
+			const old = await PUT(putEvent({ db, userId: ALICE, version: '1' }));
+			expect(old.status).toBe(426);
+			expect(old.headers.get('X-Collection-Min-Format')).toBe('2');
+			expect((await old.json()).error).toMatch(/newer version/i);
+
+			const explicitOld = await PUT(putEvent({ db, userId: ALICE, version: '1', format: '1' }));
+			expect(explicitOld.status).toBe(426);
+		});
+
+		it('leaves the stored blob untouched when it refuses', async () => {
+			const blobs: Record<string, BlobRow> = {};
+			const db = baseDb({ blobs });
+			await PUT(putEvent({ db, userId: ALICE, version: '0', format: '2' }));
+			const before = { ...blobs[COLL] };
+
+			await PUT(putEvent({ db, userId: ALICE, version: '1' }));
+
+			expect(blobs[COLL]).toEqual(before);
+		});
+
+		it('lets a build at or above the minimum keep writing', async () => {
+			const db = baseDb();
+			await PUT(putEvent({ db, userId: ALICE, version: '0', format: '2' }));
+			expect((await PUT(putEvent({ db, userId: ALICE, version: '1', format: '2' }))).status).toBe(
+				200
+			);
+			expect((await PUT(putEvent({ db, userId: ALICE, version: '2', format: '3' }))).status).toBe(
+				200
+			);
+		});
+
+		it('never lowers the minimum', async () => {
+			const blobs: Record<string, BlobRow> = {};
+			const db = baseDb({ blobs });
+			await PUT(putEvent({ db, userId: ALICE, version: '0', format: '3' }));
+			await PUT(putEvent({ db, userId: ALICE, version: '1', format: '3' }));
+			expect(blobs[COLL].min_format).toBe(3);
+		});
+
+		it('a stale version at an acceptable format is still a 409, not a 426', async () => {
+			const db = baseDb();
+			await PUT(putEvent({ db, userId: ALICE, version: '0', format: '2' }));
+			const stale = await PUT(putEvent({ db, userId: ALICE, version: '0', format: '2' }));
+			expect(stale.status).toBe(409);
+		});
+
+		it('keeps reads open to builds on any format', async () => {
+			const db = baseDb();
+			await PUT(putEvent({ db, userId: ALICE, version: '0', format: '2' }));
+			expect((await GET(getEvent({ db, userId: ALICE }))).status).toBe(200);
+		});
+
+		it.each(['0', '-1', '1.5', 'abc', '1001'])('400s on an invalid format %s', async (format) => {
+			const res = await PUT(putEvent({ db: baseDb(), userId: ALICE, version: '0', format }));
+			expect(res.status).toBe(400);
+		});
 	});
 
 	it('400s on a payload too small to be a valid AES-GCM frame', async () => {

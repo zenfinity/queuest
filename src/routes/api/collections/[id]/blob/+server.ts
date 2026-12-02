@@ -17,6 +17,12 @@ const GET_LIMIT = { max: 60, windowSeconds: 300 };
 // the merge work in #188, which may reduce write frequency instead.
 const PUT_LIMIT = { max: 60, windowSeconds: 300 };
 
+// The blob format the writer speaks (#336). Every app version before this
+// header existed writes format 1, so a missing header means 1. The ceiling is
+// only a sanity bound on a hand-built request, not a statement about the
+// current format.
+const MAX_FORMAT = 1000;
+
 interface CollectionBlobRow {
 	blob: string;
 	version: number;
@@ -114,6 +120,14 @@ export const PUT: RequestHandler = async ({ request, params, url, platform, loca
 		return apiError(409, 'Key rotated — re-fetch your collection key and retry');
 	}
 
+	// Which blob format is this writer on? A missing header is format 1: every
+	// app in use before this guard existed.
+	const formatHeader = request.headers.get('X-Collection-Format');
+	const format = formatHeader === null ? 1 : Number(formatHeader);
+	if (!Number.isInteger(format) || format < 1 || format > MAX_FORMAT) {
+		return apiError(400, 'Invalid collection format');
+	}
+
 	const expectedVersionParam = url.searchParams.get('version');
 	const expectedVersion = Number(expectedVersionParam);
 	if (!expectedVersionParam || !Number.isInteger(expectedVersion) || expectedVersion < 0) {
@@ -126,26 +140,55 @@ export const PUT: RequestHandler = async ({ request, params, url, platform, loca
 
 	const blob = b64urlEncode(new Uint8Array(body) as Uint8Array<ArrayBuffer>);
 
-	// Version precondition baked into ON CONFLICT, same as api/sync/blob: a
-	// concurrent write bumps the version, the WHERE fails, RETURNING yields no
-	// row, and that is the 409 signal. `version` starts at 1, so a first-ever
-	// push must pass ?version=0.
+	// Two preconditions baked into ON CONFLICT, so neither can race: the version
+	// (a concurrent write bumps it, the WHERE fails, RETURNING yields no row —
+	// the 409 signal), and the format (a writer below the list's min_format
+	// must not overwrite fields it would strip — #336). A successful write also
+	// raises min_format to this writer's, in the same statement, so the first
+	// newer-format write locks older writers out. `version` starts at 1, so a
+	// first-ever push must pass ?version=0.
 	const result = await db
 		.prepare(
-			`INSERT INTO collection_blobs (collection_id, blob, version, dek_version)
-			 VALUES (?, ?, 1, ?)
+			`INSERT INTO collection_blobs (collection_id, blob, version, dek_version, min_format)
+			 VALUES (?, ?, 1, ?, ?)
 			 ON CONFLICT(collection_id) DO UPDATE SET
 			   blob = excluded.blob,
 			   version = collection_blobs.version + 1,
 			   dek_version = excluded.dek_version,
+			   min_format = MAX(collection_blobs.min_format, excluded.min_format),
 			   updated_at = datetime('now')
 			 WHERE collection_blobs.version = ?
+			   AND collection_blobs.min_format <= excluded.min_format
 			 RETURNING version`
 		)
-		.bind(params.id, blob, membership.collectionDekVersion, expectedVersion)
+		.bind(params.id, blob, membership.collectionDekVersion, format, expectedVersion)
 		.first<{ version: number }>();
 
-	if (!result) return apiError(409, 'Version conflict — re-fetch and retry');
+	if (!result) {
+		// Same "no row" for both failed preconditions, so ask which one it was.
+		// 426, never 409: builds in use today retry a 409 until they give up,
+		// whereas any other status stops them at once with their write refused
+		// and nothing lost.
+		const current = await db
+			.prepare('SELECT min_format FROM collection_blobs WHERE collection_id = ?')
+			.bind(params.id)
+			.first<{ min_format: number }>();
+		if (current && current.min_format > format) {
+			return new Response(
+				JSON.stringify({
+					error: 'This list was updated by a newer version of Queuest. Reload to keep editing it.'
+				}),
+				{
+					status: 426,
+					headers: {
+						'Content-Type': 'application/json',
+						'X-Collection-Min-Format': String(current.min_format)
+					}
+				}
+			);
+		}
+		return apiError(409, 'Version conflict — re-fetch and retry');
+	}
 
 	return Response.json({
 		version: result.version,

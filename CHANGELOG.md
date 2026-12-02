@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.51.0] — 2026-12-02
+
+### feat: shared lists refuse writes from builds too old to keep a newer field
+
+When a release adds a field to shared-list titles, any member still on an older build could silently delete that field for everyone: older builds drop fields they don't know when they re-read a list, and the next change they make pushes the list back without it (this includes an open tab that hasn't reloaded since a deploy). Personal sync already refuses a newer format; shared lists had nothing. This is the guard, and it ships first so the next field (#329) can rely on it.
+
+The server can't read a list, but it can see what the writer says it speaks, so the server enforces it. That also works against builds already in use, which a client-side check couldn't.
+
+- **Every list write now says its format** (`X-Collection-Format`, `COLLECTION_FORMAT = 1` in `collection-sync.ts`). A missing header counts as format 1, which is every build in use today, so nothing changes for anyone until a later release sends 2.
+- **The server keeps a minimum per list** (`collection_blobs.min_format`). A write below it is refused with **426** and the stored list is left untouched; a write at or above it succeeds and raises the minimum to the writer's, in the same statement as the write, so two preconditions (the version and the format) can't race. Reading is never affected: an older build can still view the list.
+- **426, not 409:** builds in use today retry a 409 until they give up, but stop at any other status with their write refused and nothing lost.
+- **New builds treat a 426 as final**, with no retry, and say "This list was updated by a newer version of Queuest. Reload to keep editing it." It's counted as a new content-free failure class, `collection_format_refused` (#254), so we can see how often it happens.
+- **Bump the format only for changes an older build would strip** from shared titles, not for every release, since every bump makes older members reload before they can edit.
+
+**Needs migration `0007_collection_min_format.sql`** (one defaulted column on `collection_blobs`, additive), applied before this code deploys: `npx wrangler d1 migrations apply queuest-db --remote`. Not run from here. It was applied to the local database only, and a new e2e spec sends real requests at it (200 at format 2, 426 below it with `X-Collection-Min-Format`, reads unaffected, a stale version still 409).
+
 ## [1.50.0] — 2026-12-02
 
 ### feat: "More results" on search · fix: expired sign-in is surfaced · fix: recovery code Copy button

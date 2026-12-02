@@ -1,0 +1,11 @@
+-- Minimum writer format for a shared list's blob (#336). The server can't read
+-- the blob, so it can't tell an old app from a new one by looking inside; but
+-- every write now says which blob format the writer speaks
+-- (X-Collection-Format), and the first writer on a newer format raises this
+-- number. A writer below it is refused with 426 instead of silently stripping
+-- the fields it doesn't know about. Reads are unaffected.
+--
+-- Additive and defaulted: every existing row reads as format 1, which is what
+-- every app version in use today writes (a missing header counts as 1), so
+-- applying this changes nothing for anyone until a later release sends 2.
+ALTER TABLE collection_blobs ADD COLUMN min_format INTEGER NOT NULL DEFAULT 1;

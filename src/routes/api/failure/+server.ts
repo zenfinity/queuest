@@ -14,7 +14,8 @@ const KNOWN_CLASSES = new Set([
 	'collection_sync_409_exhausted',
 	'collection_key_rotated',
 	'collection_dek_mismatch',
-	'collection_decrypt_failed'
+	'collection_decrypt_failed',
+	'collection_format_refused'
 ]);
 
 // Generous relative to how often any single client can actually trip one of

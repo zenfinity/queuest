@@ -198,6 +198,29 @@ interface PulledCollectionBlob {
 }
 
 /**
+ * The blob format this build writes (#336). Sent on every blob PUT; the server
+ * refuses a write below the list's minimum, and the first write at a higher
+ * number raises that minimum. Bump it only for a change an older build would
+ * *strip* when it re-parses and pushes the list (a new field on shared items,
+ * say) — not for every release, since every bump makes members on older builds
+ * reload before they can edit again. The refused build loses nothing: it can
+ * still view the list, and its write is rejected before anything is stored.
+ */
+export const COLLECTION_FORMAT = 1;
+
+/**
+ * The server refused a write because the list has moved to a newer blob format
+ * than this build writes (426). No retry will help; reloading to pick up the
+ * newer build will.
+ */
+export class CollectionUpdateRequiredError extends Error {
+	constructor() {
+		super('This list was updated by a newer version of Queuest. Reload to keep editing it.');
+		this.name = 'CollectionUpdateRequiredError';
+	}
+}
+
+/**
  * A stale-key 409 ("Key rotated") is distinct from a version conflict: no
  * amount of retrying the same push will fix it, because the ciphertext is
  * encrypted under a DEK generation the server has moved past. The caller
@@ -285,9 +308,16 @@ async function pushCollectionBlob(
 	const res = await apiFetch(`${collectionBlobUrl(collectionId)}?version=${expectedVersion}`, {
 		method: 'PUT',
 		credentials: 'same-origin',
-		headers: { 'Content-Type': 'application/octet-stream' },
+		headers: {
+			'Content-Type': 'application/octet-stream',
+			'X-Collection-Format': String(COLLECTION_FORMAT)
+		},
 		body: ciphertext
 	});
+	if (res.status === 426) {
+		reportFailure('collection_format_refused');
+		throw new CollectionUpdateRequiredError();
+	}
 	if (res.status === 409) {
 		const body = (await res.json().catch(() => ({}))) as { error?: string };
 		if (/rotated/i.test(body.error ?? '')) {

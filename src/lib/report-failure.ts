@@ -27,7 +27,10 @@ export const FAILURE_CLASSES = [
 	// Decrypt or gunzip/JSON-parse failed on a collection blob whose
 	// dek version *did* match what this client expected — genuine corruption,
 	// not a key-generation lag.
-	'collection_decrypt_failed'
+	'collection_decrypt_failed',
+	// The server refused a shared-list write with 426: the list has moved to a
+	// newer blob format than this build writes, so it must reload (#336).
+	'collection_format_refused'
 ] as const;
 
 export type FailureClass = (typeof FAILURE_CLASSES)[number];
