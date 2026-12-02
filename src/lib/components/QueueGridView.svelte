@@ -27,7 +27,15 @@
 		onToggleSelect,
 		onReorder,
 		onDragStart,
-		seasonPicker
+		seasonPicker,
+		accentColor,
+		cardTitle,
+		highlight,
+		badge,
+		metaExtra,
+		actionsBefore,
+		removeAction,
+		libraryTitle = 'On your media server'
 	}: {
 		items: WatchlistItem[];
 		budgetHours: number;
@@ -59,7 +67,29 @@
 		 * snapshotSortOrderLocally), and to populate the drop-zone action bar
 		 * (drag-session.svelte.ts) with actions bound to this item. */
 		onDragStart?: (id: number) => void;
-		seasonPicker: Snippet<[WatchlistItem]>;
+		/** The season chips row; surfaces without season progress omit it. */
+		seasonPicker?: Snippet<[WatchlistItem]>;
+		/** Extras a surface can add without forking the card (#334). All optional;
+		 * the queue and personal lists pass none of them. The shared-list page
+		 * uses them for what only a shared list has: the member-color edge and
+		 * "Added by" tooltip, the New badge, watcher avatars, the ☆ ranking
+		 * button, and an owner-only two-tap ✕. */
+		/** Color of a 3px edge down the card's left side. */
+		accentColor?: (item: WatchlistItem) => string | null;
+		/** Tooltip for the whole card. */
+		cardTitle?: (item: WatchlistItem) => string | undefined;
+		/** Rings the card (e.g. activity since you last looked). */
+		highlight?: (item: WatchlistItem) => boolean;
+		/** A small badge: over the poster's corner in the grid, beside the title in the list. */
+		badge?: Snippet<[WatchlistItem, 'grid' | 'row']>;
+		/** Appended to the type/providers row (e.g. who has watched it). */
+		metaExtra?: Snippet<[WatchlistItem]>;
+		/** Buttons placed before Watched in the action row. */
+		actionsBefore?: Snippet<[WatchlistItem]>;
+		/** Replaces the ✕ button entirely (it can render nothing). */
+		removeAction?: Snippet<[WatchlistItem]>;
+		/** Tooltip for the 📀 icon; defaults to "On your media server". */
+		libraryTitle?: string;
 	} = $props();
 
 	let libraryPopupId: number | null = $state(null);
@@ -162,6 +192,7 @@
 				>✓ Watched</span
 			>
 		{/if}
+		{#if badge}{@render badge(item, 'grid')}{/if}
 	</button>
 	<div class="flex flex-1 flex-col gap-2 p-2.5 sm:p-3">
 		<p class="line-clamp-2 text-sm font-medium leading-tight">{item.title}</p>
@@ -182,16 +213,14 @@
 				{formatRuntime(remainingRuntime(item), item.media_type)}
 			</span>
 		</div>
-		{@render seasonPicker(item)}
+		{#if seasonPicker}{@render seasonPicker(item)}{/if}
 		<!-- Type chip + providers -->
 		<div class="flex flex-wrap items-center gap-1">
 			<span class="rounded bg-gray-100 px-1 py-0.5 text-[11px] dark:bg-gray-800">
 				{item.media_type === 'movie' ? '🎬' : '📺'}
 			</span>
 			{#if item.notes}<span class="text-sm leading-none" title="Has a note">📝</span>{/if}
-			{#if item.in_library_at}<span class="text-sm leading-none" title="On your media server"
-					>📀</span
-				>{/if}
+			{#if item.in_library_at}<span class="text-sm leading-none" title={libraryTitle}>📀</span>{/if}
 			{#each item.providers.slice(0, 4) as p (p.provider_id)}
 				<img
 					src="{TMDB_IMG}/w92{p.logo_path}"
@@ -245,6 +274,7 @@
 					</div>
 				{/if}
 			{/if}
+			{#if metaExtra}{@render metaExtra(item)}{/if}
 		</div>
 		<!-- List chips (#274 PR2) — personal (filled) and shared-derived
 		     (outlined) rendered as visually distinct clusters, since a
@@ -286,6 +316,7 @@
 		{/if}
 		{#if !selectMode}
 			<div class="mt-auto flex gap-1.5 pt-1">
+				{#if actionsBefore}{@render actionsBefore(item)}{/if}
 				<button
 					class="flex-1 rounded-md bg-gray-100 py-1 text-xs font-medium transition-colors hover:bg-gray-200 disabled:opacity-40 dark:bg-gray-800 dark:hover:bg-gray-700"
 					disabled={busy.has(item.id)}
@@ -296,16 +327,20 @@
 				>
 					{item.watched_at ? 'Unwatch' : '✓ Watched'}
 				</button>
-				<button
-					class="rounded-md bg-gray-100 px-2 py-1 text-xs text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400"
-					disabled={busy.has(item.id)}
-					onclick={(e) => {
-						e.stopPropagation();
-						onRemove(item);
-					}}
-					aria-label={removeLabel}
-					title={removeLabel}>✕</button
-				>
+				{#if removeAction}
+					{@render removeAction(item)}
+				{:else}
+					<button
+						class="rounded-md bg-gray-100 px-2 py-1 text-xs text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400"
+						disabled={busy.has(item.id)}
+						onclick={(e) => {
+							e.stopPropagation();
+							onRemove(item);
+						}}
+						aria-label={removeLabel}
+						title={removeLabel}>✕</button
+					>
+				{/if}
 			</div>
 		{/if}
 	</div>
@@ -351,6 +386,7 @@
 	onfinalize={handleDndFinalize}
 >
 	{#each dndItems as item (item.id)}
+		{@const edge = accentColor?.(item)}
 		<!-- Card click is a convenience only — the poster button inside cardContent
 		     (data-detail-trigger) is the real, keyboard-reachable trigger for the same
 		     action, so this div is deliberately not a second, nested interactive element. -->
@@ -361,7 +397,11 @@
 			class="flex flex-col rounded-xl bg-white ring-1 ring-gray-200 dark:bg-gray-900 dark:ring-0 cursor-pointer {selectMode &&
 			selected.has(item.id)
 				? '!ring-2 !ring-orange-500'
-				: ''}"
+				: highlight?.(item)
+					? '!ring-2 !ring-orange-400/70'
+					: ''}"
+			style={edge ? `border-left: 3px solid ${edge}` : undefined}
+			title={cardTitle?.(item)}
 			onclick={(e) => {
 				e.stopPropagation();
 				if (selectMode) onToggleSelect?.(item);

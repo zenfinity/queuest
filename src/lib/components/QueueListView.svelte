@@ -27,7 +27,14 @@
 		onToggleSelect,
 		onReorder,
 		onDragStart,
-		seasonPicker
+		seasonPicker,
+		accentColor,
+		cardTitle,
+		badge,
+		metaExtra,
+		actionsBefore,
+		removeAction,
+		libraryTitle = 'On your media server'
 	}: {
 		items: WatchlistItem[];
 		budgetHours: number;
@@ -59,7 +66,27 @@
 		 * snapshotSortOrderLocally), and to populate the drop-zone action bar
 		 * (drag-session.svelte.ts) with actions bound to this item. */
 		onDragStart?: (id: number) => void;
-		seasonPicker: Snippet<[WatchlistItem]>;
+		/** The season chips row; surfaces without season progress omit it. */
+		seasonPicker?: Snippet<[WatchlistItem]>;
+		/** Extras a surface can add without forking the card (#334). All optional;
+		 * the queue and personal lists pass none of them. The shared-list page
+		 * uses them for what only a shared list has: the member-color edge and
+		 * "Added by" tooltip, the New badge, watcher avatars, the ☆ ranking
+		 * button, and an owner-only two-tap ✕. */
+		/** Color of a 3px edge down the row's left side. */
+		accentColor?: (item: WatchlistItem) => string | null;
+		/** Tooltip for the whole row. */
+		cardTitle?: (item: WatchlistItem) => string | undefined;
+		/** A small badge: over the poster's corner in the grid, beside the title in the list. */
+		badge?: Snippet<[WatchlistItem, 'grid' | 'row']>;
+		/** Appended to the type/providers row (e.g. who has watched it). */
+		metaExtra?: Snippet<[WatchlistItem]>;
+		/** Buttons placed before Watched in the action row. */
+		actionsBefore?: Snippet<[WatchlistItem]>;
+		/** Replaces the ✕ button entirely (it can render nothing). */
+		removeAction?: Snippet<[WatchlistItem]>;
+		/** Tooltip for the 📀 icon; defaults to "On your media server". */
+		libraryTitle?: string;
 	} = $props();
 
 	let libraryPopupId: number | null = $state(null);
@@ -147,6 +174,7 @@
 			}}
 			data-detail-trigger>{item.title}</button
 		>
+		{#if badge}{@render badge(item, 'row')}{/if}
 		{#if queueControls.watchedOn && item.watched_at}
 			<span
 				class="shrink-0 rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-semibold text-teal-700 dark:bg-teal-900/60 dark:text-teal-400"
@@ -155,6 +183,7 @@
 		{/if}
 		{#if !selectMode}
 			<div class="flex shrink-0 gap-1">
+				{#if actionsBefore}{@render actionsBefore(item)}{/if}
 				<button
 					class="rounded bg-gray-100 px-2 py-1 text-[10px] font-medium text-gray-700 transition-colors hover:bg-gray-200 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
 					disabled={busy.has(item.id)}
@@ -165,16 +194,20 @@
 				>
 					{item.watched_at ? 'Unwatch' : '✓'}
 				</button>
-				<button
-					class="rounded bg-gray-100 px-1.5 py-1 text-[10px] text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400"
-					disabled={busy.has(item.id)}
-					onclick={(e) => {
-						e.stopPropagation();
-						onRemove(item);
-					}}
-					aria-label={removeLabel}
-					title={removeLabel}>✕</button
-				>
+				{#if removeAction}
+					{@render removeAction(item)}
+				{:else}
+					<button
+						class="rounded bg-gray-100 px-1.5 py-1 text-[10px] text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400"
+						disabled={busy.has(item.id)}
+						onclick={(e) => {
+							e.stopPropagation();
+							onRemove(item);
+						}}
+						aria-label={removeLabel}
+						title={removeLabel}>✕</button
+					>
+				{/if}
 			</div>
 		{/if}
 	</div>
@@ -187,7 +220,7 @@
 			{item.media_type === 'movie' ? '🎬' : '📺'}
 		</span>
 		{#if item.notes}<span class="shrink-0 text-xs leading-none" title="Has a note">📝</span>{/if}
-		{#if item.in_library_at}<span class="shrink-0 text-xs leading-none" title="On your media server"
+		{#if item.in_library_at}<span class="shrink-0 text-xs leading-none" title={libraryTitle}
 				>📀</span
 			>{/if}
 		{#if item.providers.length > 0}
@@ -246,6 +279,7 @@
 				{/if}
 			</div>
 		{/if}
+		{#if metaExtra}{@render metaExtra(item)}{/if}
 		<div class="relative min-w-0 flex-1">
 			<div class="h-px w-full bg-gray-200 dark:bg-gray-800"></div>
 			<div
@@ -274,7 +308,7 @@
 	{/if}
 
 	<!-- Row 4: season picker -->
-	{#if item.media_type === 'tv' && (item.seasons?.length || releaseChip(item.release))}
+	{#if seasonPicker && item.media_type === 'tv' && (item.seasons?.length || releaseChip(item.release))}
 		<div class="ml-11 mt-1">
 			{@render seasonPicker(item)}
 		</div>
@@ -335,6 +369,7 @@
 	onfinalize={handleDndFinalize}
 >
 	{#each dndItems as item (item.id)}
+		{@const edge = accentColor?.(item)}
 		<!-- Row click is a convenience only — the title button inside rowContent
 		     (data-detail-trigger) is the real, keyboard-reachable trigger for the same
 		     action, so this div is deliberately not a second, nested interactive element. -->
@@ -346,6 +381,8 @@
 			selected.has(item.id)
 				? '!bg-orange-50 dark:!bg-orange-950/30'
 				: ''}"
+			style={edge ? `border-left: 3px solid ${edge}` : undefined}
+			title={cardTitle?.(item)}
 			onclick={(e) => {
 				e.stopPropagation();
 				if (selectMode) onToggleSelect?.(item);

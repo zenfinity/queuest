@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.53.0] — 2026-12-02
+
+### refactor: shared lists use the queue's own cards and rows
+
+`SharedListSection` kept its own copy of the grid card and list row instead of using `QueueGridView`/`QueueListView`, and the copy had drifted. Shared cards now *are* the queue's cards, so they stop drifting and pick up the queue's behavior:
+
+- **Click anywhere on a card or row to open it,** not just the poster (grid) or the title (list); shared rows get the queue's hover highlight.
+- **🚫 "Not on streaming services" is a button** that opens the Kanopy / Hoopla "Check your library" popup, as in the queue.
+- **The runtime line is the queue's** provider-colored line with a dot, instead of the list's color with no dot, so shared and personal lists match side by side on the Lists page.
+
+What only a shared list has is kept, passed to the views through new optional slots (`accentColor`, `cardTitle`, `highlight`, `badge`, `metaExtra`, `actionsBefore`, `removeAction`, `libraryTitle`): the ☆ ranking button, the **New** badge and ring, watcher avatars, the member-color left edge with "Added by", the owner-only two-tap ✕, and drag-to-rank (the view's drag zone now feeds your ballot, with the ordering frozen during the gesture as before). A shared item is adapted to the view's shape by `toViewItem`: `watched_at` is your own mark, and a stable negative id stands in for its tmdb_id+media_type identity. The views' `seasonPicker` is now optional, which is what #329 will fill in for shared lists. Queue and personal-list callers are unchanged.
+
+Removed the dead code the old fork left behind: the `inline` mode and `onStats` (nothing passes them since #273), and the `compactCard` snippet (the Lists page coerces the Timeline view to grid). `SharedListSection` is 306 lines shorter.
+
+New e2e specs on a shared list: a click on the card's own text opens the detail and 🚫 shows the library popup (grid and list); ☆ ranking and the owner two-tap remove still work; and a real mouse drag on a card handle commits your ranking.
+
 ## [1.52.0] — 2026-12-02
 
 ### fix: watched in your queue and on your shared lists stay in step
