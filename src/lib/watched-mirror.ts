@@ -18,7 +18,15 @@
 // no older divergence to protect.
 
 import { itemKey, type WatchlistItem } from './types';
-import { getAll, getItemByTmdbId, setWatched, updateShowProgress, getMeta, setMeta } from './db';
+import {
+	getAll,
+	getItemByTmdbId,
+	setWatched,
+	updateShowProgress,
+	getMeta,
+	setMeta,
+	deleteMeta
+} from './db';
 import { isSyncEnabled } from './sync';
 import { importDek } from './crypto';
 import {
@@ -34,6 +42,39 @@ import { fetchCollectionState, syncCollectionItems, type CollectionItem } from '
 export const WATCHED_MIRRORED_EVENT = 'queuest:watched-mirrored';
 
 const BACKFILL_META_KEY = 'watched_mirror_backfilled';
+// Titles the person has acted on themselves while the backfill was still
+// pending. The backfill is "watched wins", which is right for a mark made in
+// only one place long ago, and wrong for an Unwatch done a moment ago: seeing
+// "shared still watched, queue not", it would put the mark back. An explicit
+// action beats the backfill, so those titles are planned as ordinary mirrors
+// (the queue wins). Cleared once the backfill completes.
+const SETTLED_META_KEY = 'watched_mirror_settled';
+
+async function readSettled(): Promise<Set<string>> {
+	try {
+		const raw = await getMeta(SETTLED_META_KEY);
+		const parsed: unknown = raw ? JSON.parse(raw) : [];
+		return new Set(
+			Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === 'string') : []
+		);
+	} catch {
+		return new Set();
+	}
+}
+
+/** Records that the person just acted on these titles, if the backfill that
+ * their action must beat hasn't finished yet. A no-op afterwards. */
+async function noteUserAction(keys: string[]): Promise<void> {
+	try {
+		if ((await getMeta(BACKFILL_META_KEY)) === '1') return;
+		const settled = await readSettled();
+		const before = settled.size;
+		for (const key of keys) settled.add(key);
+		if (settled.size > before) await setMeta(SETTLED_META_KEY, JSON.stringify([...settled]));
+	} catch {
+		// Best-effort: without it the backfill behaves as it did.
+	}
+}
 
 /** One title's personal watched state, as the planner sees it. `id` is the
  * local queue row, absent for a title that's only on shared lists. */
@@ -82,7 +123,9 @@ export function planWatchedSync(
 	personal: PersonalMark[],
 	myId: string,
 	mode: WatchedSyncMode,
-	now: string = new Date().toISOString()
+	now: string = new Date().toISOString(),
+	/** Titles to plan as a plain mirror (queue wins) even in backfill mode. */
+	settled?: ReadonlySet<string>
 ): WatchedPlan {
 	const byKey = new Map(personal.map((p) => [p.key, p]));
 	const plan: WatchedPlan = { setShared: [], clearShared: [], setPersonal: [], setSeasons: [] };
@@ -95,12 +138,13 @@ export function planWatchedSync(
 		if (mine.watched_at !== undefined) {
 			const sharedAt = item.watch?.[myId] ?? null;
 			const personalWatched = Boolean(mine.watched_at);
+			const itemMode = settled?.has(key) ? 'mirror' : mode;
 			if (personalWatched !== Boolean(sharedAt)) {
 				if (personalWatched) {
 					plan.setShared.push({ key, at: mine.watched_at as string });
-				} else if (mode === 'backfill' && mine.id !== undefined) {
+				} else if (itemMode === 'backfill' && mine.id !== undefined) {
 					plan.setPersonal.push({ id: mine.id, key, at: sharedAt as string });
-				} else if (mode === 'mirror') {
+				} else if (itemMode === 'mirror') {
 					plan.clearShared.push(key);
 				}
 			}
@@ -184,6 +228,7 @@ export interface WatchedTarget {
  * the row.
  */
 export async function setQueueProgress(target: WatchedTarget): Promise<boolean> {
+	await noteUserAction([`${target.media_type}:${target.tmdb_id}`]);
 	try {
 		const row = await getItemByTmdbId(target.tmdb_id, target.media_type);
 		if (!row || row.deleted_at) return false;
@@ -218,7 +263,9 @@ export async function mirrorWatchedEverywhere(
 	opts: { exceptCollectionId?: string } = {}
 ): Promise<void> {
 	try {
-		if (targets.length === 0 || !(await isSyncEnabled())) return;
+		if (targets.length === 0) return;
+		await noteUserAction(targets.map((t) => `${t.media_type}:${t.tmdb_id}`));
+		if (!(await isSyncEnabled())) return;
 
 		let personalChanged = false;
 		const marks: PersonalMark[] = [];
@@ -294,6 +341,7 @@ export async function reconcileWatched(
 
 		const backfilled = (await getMeta(BACKFILL_META_KEY)) === '1';
 		const mode: WatchedSyncMode = backfilled ? 'mirror' : 'backfill';
+		const settled = backfilled ? undefined : await readSettled();
 		const marks: PersonalMark[] = (await getAll())
 			.filter((i: WatchlistItem) => !i.deleted_at)
 			.map((i) => ({
@@ -306,7 +354,7 @@ export async function reconcileWatched(
 		let personalChanged = false;
 		let allApplied = opts.complete;
 		for (const { collection, items } of loaded) {
-			const plan = planWatchedSync(items, marks, myId, mode);
+			const plan = planWatchedSync(items, marks, myId, mode, undefined, settled);
 			// Queue first, and into `marks`, so a later list sees the title as
 			// watched too instead of planning to clear it again.
 			for (const p of plan.setPersonal) {
@@ -318,13 +366,22 @@ export async function reconcileWatched(
 			try {
 				// Recompute after the queue changes: titles just marked watched there
 				// now also need setting on this list.
-				const settled = personalChanged ? planWatchedSync(items, marks, myId, mode) : plan;
-				await applyToList(collection, items, settled, myId);
+				const replanned = personalChanged
+					? planWatchedSync(items, marks, myId, mode, undefined, settled)
+					: plan;
+				await applyToList(collection, items, replanned, myId);
 			} catch {
 				allApplied = false;
 			}
 		}
-		if (!backfilled && allApplied) await setMeta(BACKFILL_META_KEY, '1');
+		if (!backfilled && allApplied) {
+			await setMeta(BACKFILL_META_KEY, '1');
+			try {
+				await deleteMeta(SETTLED_META_KEY);
+			} catch {
+				// harmless: the list is only consulted while the backfill is pending
+			}
+		}
 		if (personalChanged) announce();
 		return personalChanged;
 	} catch {

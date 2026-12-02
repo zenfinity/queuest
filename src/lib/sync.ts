@@ -13,6 +13,7 @@ import {
 	clearUserPrivateKey,
 	getMeta,
 	setMeta,
+	deleteMeta,
 	setClockOffsetMs,
 	onMutation
 } from './db';
@@ -131,9 +132,40 @@ export async function enableSyncWithDek(dekB64url: string, email: string): Promi
 	});
 }
 
-/** Remembers this account's user id once it's been worked out (#337). */
+const ACCOUNT_ID_KEY = 'sync_account_id';
+
+/** Remembers this account's user id once it's been worked out (#337), and keeps
+ * it on the device (with the email it belongs to) so the next page load has it
+ * without asking. */
 export function setAccountId(accountId: string): void {
 	updateStatus({ accountId });
+	const email = status.email;
+	if (email) void setMeta(ACCOUNT_ID_KEY, JSON.stringify({ email, id: accountId })).catch(() => {});
+}
+
+/**
+ * Makes sure this device knows its own account id (#338: the queue's drag
+ * handles are colored by it, and there may be no shared list to work it out
+ * from). Uses the stored one if it's for the signed-in email; otherwise asks
+ * the server once. Silent on failure: handles just stay neutral until a later
+ * load succeeds.
+ */
+export async function ensureAccountId(): Promise<void> {
+	if (status.accountId || !(await isSyncEnabled())) return;
+	if (!status.email) await restoreSyncState();
+	if (status.accountId || !status.email) return;
+	try {
+		const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
+		if (res.status === 401) {
+			await markSessionExpired();
+			return;
+		}
+		if (!res.ok) return;
+		const body = (await res.json()) as { id?: unknown; email?: unknown };
+		if (typeof body.id === 'string' && body.email === status.email) setAccountId(body.id);
+	} catch {
+		// offline, or the server is down: try again next load
+	}
 }
 
 export const SESSION_EXPIRED_MESSAGE = 'Your sign-in expired. Sign in again to resume syncing.';
@@ -160,6 +192,7 @@ export async function disableSync(): Promise<void> {
 	// The private key is account material, not queue data — leaving it behind
 	// on a signed-out device would outlive the session that justified it.
 	await clearUserPrivateKey();
+	await deleteMeta(ACCOUNT_ID_KEY).catch(() => {});
 	updateStatus({
 		email: null,
 		status: 'idle',
@@ -176,11 +209,26 @@ export async function disableSync(): Promise<void> {
 export async function restoreSyncState(): Promise<void> {
 	const dek = await getSyncDek();
 	if (!dek) return;
-	const [email, lastSyncedAt] = await Promise.all([
+	const [email, lastSyncedAt, storedAccount] = await Promise.all([
 		getMeta(SYNC_EMAIL_KEY),
-		getMeta(LAST_PUSHED_AT_KEY)
+		getMeta(LAST_PUSHED_AT_KEY),
+		getMeta(ACCOUNT_ID_KEY)
 	]);
-	updateStatus({ email: email ?? null, lastSyncedAt: lastSyncedAt ?? null });
+	let accountId: string | null = null;
+	try {
+		const parsed = storedAccount
+			? (JSON.parse(storedAccount) as { email?: string; id?: string })
+			: {};
+		// Only trust it for the account it was stored for.
+		if (email && parsed.email === email && typeof parsed.id === 'string') accountId = parsed.id;
+	} catch {
+		// unreadable: ask the server again
+	}
+	updateStatus({
+		email: email ?? null,
+		lastSyncedAt: lastSyncedAt ?? null,
+		...(accountId ? { accountId } : {})
+	});
 }
 
 // ── Merge (the reviewable core) ──────────────────────────────────────────
@@ -513,7 +561,10 @@ export function initSyncTriggers(): void {
 	if (triggersInitialized) return;
 	triggersInitialized = true;
 
-	void restoreSyncState().then(() => syncNow()); // app load
+	void restoreSyncState().then(() => {
+		void ensureAccountId();
+		return syncNow();
+	}); // app load
 
 	document.addEventListener('visibilitychange', () => {
 		if (document.visibilityState === 'visible') void syncNow();

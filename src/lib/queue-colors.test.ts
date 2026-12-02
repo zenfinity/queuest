@@ -23,7 +23,10 @@ const {
 	setQueueColor,
 	renameCollectionColor,
 	deleteCollectionColor,
-	sharedListColor
+	sharedListColor,
+	getOrAssignColor,
+	memberColor,
+	MEMBER_COLOR_COUNT
 } = await import('./queue-colors');
 
 beforeEach(() => {
@@ -121,5 +124,44 @@ describe('queue-colors', () => {
 			expect(setItemSpy).not.toHaveBeenCalled();
 			setItemSpy.mockRestore();
 		});
+	});
+});
+
+describe('memberColor (#338)', () => {
+	const LIST_PALETTE = [
+		'#ef4444',
+		'#f97316',
+		'#eab308',
+		'#22c55e',
+		'#06b6d4',
+		'#3b82f6',
+		'#8b5cf6',
+		'#ec4899'
+	];
+	const ids = [
+		'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+		'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+		'u1',
+		'u2',
+		'someone'
+	];
+
+	it('is a theme-following CSS variable, one of the eight member colors', () => {
+		for (const id of ids) expect(memberColor(id)).toMatch(/^var\(--member-[0-7]\)$/);
+		expect(MEMBER_COLOR_COUNT).toBe(8);
+	});
+
+	it('is stable for an account and spreads accounts across the palette', () => {
+		expect(memberColor('someone')).toBe(memberColor('someone'));
+		const many = new Set(Array.from({ length: 60 }, (_, i) => memberColor(`account-${i}`)));
+		expect(many.size).toBeGreaterThan(4);
+	});
+
+	it('keeps the same hue order as the list palette, so a member’s hue did not move', () => {
+		// The same hash picks the same slot in both palettes; only the shades changed.
+		for (const id of ids) {
+			const listSlot = LIST_PALETTE.indexOf(getOrAssignColor(id));
+			expect(memberColor(id)).toBe(`var(--member-${listSlot})`);
+		}
 	});
 });

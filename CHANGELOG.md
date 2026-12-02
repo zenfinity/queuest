@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.56.0] — 2026-12-02
+
+### feat: the drag handle says whose title it is; tighter lists on phones
+
+Shared lists were cramped on a phone, and each card's left edge carried two competing colored stripes: the list's border and the card's own added-by color. The added-by color moved to the drag handle, the list's color now shows only on its top and left edges, and the page margin, padding and gap were trimmed.
+
+- **The drag handle carries the color,** everywhere it appears: a **colored ⠿ plus one thin line**, with the handle's gray background left alone. On a card (grid) the line is a **1px top edge** on the handle bar, and the glyph is raised from 12px to 16px so the color shows; in a list row it's a **short 1px rule right after the glyph**, between the handle and the poster. On a **shared list** it's the member who added the title (the old 3px left stripe is gone, and "Added by …" is now the handle's tooltip); on the **queue and personal lists** it's your own color, the same one your additions carry on shared lists, so you learn which is yours. With sync off, or before your account id is known, the handle is the plain gray ⠿ it was, with no line.
+- **A brighter member palette.** Member colors are now their own set: 600 shades on light and 400 on dark, in the same hue order as the list colors so no member's hue changed. They're CSS variables (`--member-0` … `--member-7` in `app.css`), so they follow the theme with no JavaScript, and everything that used `memberColor` switches together: the handle, the detail panel's "Added by" dot and the Rankings legend.
+- **Your account id is known once,** from a new `GET /api/auth/me` (the session's own `{ id, email }`, no database read), kept on the sync status and stored on the device for the account it belongs to. Before, the client only knew its email and worked its id out per shared list, which fails for someone with no shared lists. Signing out forgets it; a 401 here is reported as an expired sign-in (#320).
+- **Lists use the width.** The list's color is drawn on the **top and left borders only**, only the top-left corner is rounded, the padding on the right is dropped so the grid runs to the page margin, and the column gap on phones is `gap-2` (a `compact` option on the grid view, used by the Lists page; the queue keeps its gap). Personal lists get the same, so the page doesn't mix two styles. Together each card is roughly 10–12px wider on a phone.
+- The shared-list views no longer take `accentColor`/`cardTitle` (added in #334) in favor of `handleColor`/`handleTitle`.
+- New e2e spec: with sync off the handle has no line; signed in, its color is one of the member palette for the active theme, light and dark, and the line matches the glyph. Unit tests for `memberColor` (same hue order as the list palette) and the account id (asking once, storing and restoring it only for its own account, signing out, a 401, offline).
+
+### fix: an Unwatch right after first use is no longer undone by the one-time backfill
+
+The first reconcile on a device (#337) is "watched wins", so a mark made in only one place long ago isn't lost. But it could also see an Unwatch you'd just made ("shared still watched, queue not") and put the mark back, if you acted before that first pass had finished. Titles you act on while the backfill is still pending are now remembered (`watched_mirror_settled`) and planned as an ordinary mirror, where the queue wins, so an explicit action always beats the backfill; the list is dropped once the backfill completes. Unit-tested. (This was found while chasing an intermittent e2e failure that turned out, most likely, to be slow-machine timeouts: the two e2e specs that poll for background pushes now allow generous time. Reproduced under deliberate CPU load: 1 failure in 10 before, 0 in 12 after.)
+
 ## [1.55.0] — 2026-12-02
 
 ### feat: list cards show the other lists a title is in

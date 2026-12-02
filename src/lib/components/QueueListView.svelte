@@ -10,6 +10,8 @@
 	import { queueControls } from '$lib/queue-controls.svelte';
 	import type { ItemChips } from '$lib/queue-actions';
 	import { dragSession, endDragSession } from '$lib/drag-session.svelte';
+	import { account } from '$lib/account.svelte';
+	import { memberColor } from '$lib/queue-colors';
 	import DragHandle from './DragHandle.svelte';
 
 	let {
@@ -28,8 +30,8 @@
 		onReorder,
 		onDragStart,
 		seasonPicker,
-		accentColor,
-		cardTitle,
+		handleColor,
+		handleTitle,
 		badge,
 		metaExtra,
 		actionsBefore,
@@ -73,10 +75,11 @@
 		 * uses them for what only a shared list has: the member-color edge and
 		 * "Added by" tooltip, the New badge, watcher avatars, the ☆ ranking
 		 * button, and an owner-only two-tap ✕. */
-		/** Color of a 3px edge down the row's left side. */
-		accentColor?: (item: WatchlistItem) => string | null;
-		/** Tooltip for the whole row. */
-		cardTitle?: (item: WatchlistItem) => string | undefined;
+		/** Whose card this is, as the color of its drag handle (#338). Defaults to
+		 * your own member color; a shared list passes the member who added the title. */
+		handleColor?: (item: WatchlistItem) => string | null;
+		/** Tooltip for the drag handle, e.g. "Added by …". */
+		handleTitle?: (item: WatchlistItem) => string | undefined;
 		/** A small badge: over the poster's corner in the grid, beside the title in the list. */
 		badge?: Snippet<[WatchlistItem, 'grid' | 'row']>;
 		/** Appended to the type/providers row (e.g. who has watched it). */
@@ -90,6 +93,9 @@
 	} = $props();
 
 	let libraryPopupId: number | null = $state(null);
+	// Your own member color, for handles with no other owner (the queue, personal
+	// lists). Null with sync off, so the handle stays plain gray.
+	let ownColor = $derived(account.id ? memberColor(account.id) : null);
 
 	// See QueueGridView.svelte for why this is a writable $derived rather
 	// than plain $state.
@@ -137,7 +143,12 @@
 	{@const isSelected = selected.has(item.id)}
 	<div class="flex items-center gap-3">
 		{#if !selectMode}
-			<DragHandle variant="row" label={item.title} />
+			<DragHandle
+				variant="row"
+				label={item.title}
+				color={handleColor ? handleColor(item) : ownColor}
+				title={handleTitle?.(item)}
+			/>
 		{/if}
 		{#if selectMode}
 			<span
@@ -369,7 +380,6 @@
 	onfinalize={handleDndFinalize}
 >
 	{#each dndItems as item (item.id)}
-		{@const edge = accentColor?.(item)}
 		<!-- Row click is a convenience only — the title button inside rowContent
 		     (data-detail-trigger) is the real, keyboard-reachable trigger for the same
 		     action, so this div is deliberately not a second, nested interactive element. -->
@@ -381,8 +391,6 @@
 			selected.has(item.id)
 				? '!bg-orange-50 dark:!bg-orange-950/30'
 				: ''}"
-			style={edge ? `border-left: 3px solid ${edge}` : undefined}
-			title={cardTitle?.(item)}
 			onclick={(e) => {
 				e.stopPropagation();
 				if (selectMode) onToggleSelect?.(item);

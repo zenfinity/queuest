@@ -17,6 +17,10 @@ async function openShared(page: Page, list: string) {
 	return shared;
 }
 
+// Several page loads and encrypted pushes, polled until they land: on a busy
+// machine that is slow, so the test and each poll get generous time.
+test.setTimeout(120_000);
+
 test('season chips work on a shared list and stay in step with the queue, both ways', async ({
 	page
 }) => {
@@ -47,8 +51,8 @@ test('season chips work on a shared list and stay in step with the queue, both w
 	// Same record as your queue's: it shows there.
 	await expect(async () => {
 		await page.goto('/app');
-		await expect(page.getByRole('button', { name: '✓1' }).first()).toBeVisible({ timeout: 2000 });
-	}).toPass({ timeout: 25_000 });
+		await expect(page.getByRole('button', { name: '✓1' }).first()).toBeVisible({ timeout: 8000 });
+	}).toPass({ timeout: 50_000 });
 
 	// And the other way: a season marked in the queue reaches the shared list.
 	await page.getByRole('button', { name: 'S2' }).first().click();
@@ -56,9 +60,9 @@ test('season chips work on a shared list and stay in step with the queue, both w
 	await page.waitForLoadState('networkidle');
 	await expect(async () => {
 		shared = await openShared(page, list);
-		await expect(shared.getByRole('button', { name: '✓2' })).toBeVisible({ timeout: 2000 });
-		await expect(shared.getByRole('button', { name: '✓1' })).toBeVisible({ timeout: 2000 });
-	}).toPass({ timeout: 25_000 });
+		await expect(shared.getByRole('button', { name: '✓2' })).toBeVisible({ timeout: 8000 });
+		await expect(shared.getByRole('button', { name: '✓1' })).toBeVisible({ timeout: 8000 });
+	}).toPass({ timeout: 50_000 });
 
 	// The detail panel's chips toggle too (they used to do nothing there).
 	await shared

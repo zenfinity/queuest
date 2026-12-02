@@ -6,7 +6,8 @@
 	import { onMount, tick } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { initTheme } from '$lib/theme.svelte';
-	import { initSyncTriggers } from '$lib/sync';
+	import { initSyncTriggers, onSyncStatusChange } from '$lib/sync';
+	import { account } from '$lib/account.svelte';
 	import { initNetwork } from '$lib/network.svelte';
 	import { initServiceWorker } from '$lib/pwa';
 	import '$lib/motion.svelte';
@@ -190,6 +191,8 @@
 		// triggers unconditionally here just means enabling sync later doesn't
 		// also require wiring app-load/visibilitychange/debounce from scratch.
 		initSyncTriggers();
+		// Keeps the reactive account id (the drag handles' color) in step with sync (#338).
+		const stopAccountWatch = onSyncStatusChange((s) => (account.id = s.accountId));
 		// Optional Jellyfin library check: no-op unless configured on this
 		// device, throttled, and silent on failure (usually just off-tailnet).
 		import('$lib/jellyfin').then((m) => m.maybeAutoCheck());
@@ -217,6 +220,7 @@
 		window.addEventListener('resize', updateCurve);
 		updateCurve();
 		return () => {
+			stopAccountWatch();
 			stopNetwork();
 			window.removeEventListener('resize', fixViewport);
 			window.removeEventListener('resize', updateCurve);

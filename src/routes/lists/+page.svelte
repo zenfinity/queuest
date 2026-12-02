@@ -895,7 +895,7 @@
 					     the rename input in its place) is always visible; titles and
 					     management actions reveal on expand instead of sitting pinned
 					     above a separate accordion box. -->
-					<div class="rounded-xl border-2" style="border-color: {color}">
+					<div class="rounded-tl-xl border-t-2 border-l-2" style="border-color: {color}">
 						<div class="flex items-center gap-2.5 px-3 py-2.5 {isRenaming ? 'max-w-md' : ''}">
 							{#if isRenaming}
 								<!-- svelte-ignore a11y_autofocus -->
@@ -964,7 +964,7 @@
 
 						{#if isExpanded}
 							{@const sortedItems = currentOrderFor(collection)}
-							<div class="border-t border-gray-100 p-3 dark:border-gray-800/60">
+							<div class="border-t border-gray-100 py-3 pl-3 dark:border-gray-800/60">
 								{#if sortedItems.length === 0}
 									<p class="text-xs text-gray-400 dark:text-gray-600">
 										{stats.total === 0 ? 'Nothing here yet.' : 'Nothing matches these filters.'}
@@ -1000,6 +1000,7 @@
 										{budgetHours}
 										busy={listItemBusy}
 										dragBusy={reorderingCollections.has(collection)}
+										compact
 										chipsByItemId={chipsForPersonalList(collection, sortedItems)}
 										onToggle={toggle}
 										onRemove={(item) => removeFromList(item, collection)}

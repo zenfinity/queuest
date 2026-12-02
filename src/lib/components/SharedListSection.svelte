@@ -143,11 +143,12 @@
 		return (members.find((m) => m.userId === userId)?.email ?? '?').charAt(0).toUpperCase();
 	}
 
-	// Per-item border color: who added it, not which list it's in (#236) —
-	// the list's own `color` is used elsewhere (bounding border, progress
-	// bars), not here. Falls back to the same neutral gray the list color
-	// itself falls back to when there's no id to hash.
-	function itemBorderColor(item: CollectionItem): string {
+	// Who added it, as a color, not which list it's in (#236) — the list's own
+	// `color` is used elsewhere (its border), not here. The detail panel's "Added
+	// by" dot uses this; the cards show the same color on the drag handle (#338).
+	// Falls back to the same neutral gray the list color itself falls back to when
+	// there's no id to hash.
+	function addedByColor(item: CollectionItem): string {
 		return item.added_by_account_id ? memberColor(item.added_by_account_id) : '#9ca3af';
 	}
 
@@ -794,11 +795,11 @@
 			onOpenDetail={openDetailFromView}
 			onReorder={handleViewReorder}
 			onDragStart={handleViewDragStart}
-			accentColor={(qi) => {
-				const item = byViewId.get(qi.id);
-				return item ? itemBorderColor(item) : null;
+			handleColor={(qi) => {
+				const adder = byViewId.get(qi.id)?.added_by_account_id;
+				return adder ? memberColor(adder) : null;
 			}}
-			cardTitle={(qi) =>
+			handleTitle={(qi) =>
 				`Added by ${memberLabel(byViewId.get(qi.id)?.added_by_account_id ?? null)}`}
 			badge={sharedBadge}
 			metaExtra={sharedMeta}
@@ -816,16 +817,17 @@
 			busy={busyIds}
 			chipsByItemId={chipsByViewId}
 			dragBusy={rankingBusy}
+			compact
 			onToggle={toggleWatchedFromView}
 			onRemove={async () => {}}
 			onOpenDetail={openDetailFromView}
 			onReorder={handleViewReorder}
 			onDragStart={handleViewDragStart}
-			accentColor={(qi) => {
-				const item = byViewId.get(qi.id);
-				return item ? itemBorderColor(item) : null;
+			handleColor={(qi) => {
+				const adder = byViewId.get(qi.id)?.added_by_account_id;
+				return adder ? memberColor(adder) : null;
 			}}
-			cardTitle={(qi) =>
+			handleTitle={(qi) =>
 				`Added by ${memberLabel(byViewId.get(qi.id)?.added_by_account_id ?? null)}`}
 			highlight={(qi) => {
 				const item = byViewId.get(qi.id);
@@ -841,7 +843,7 @@
 	{/if}
 {/snippet}
 
-<div class="rounded-xl border-2" style="border-color: {color}">
+<div class="rounded-tl-xl border-t-2 border-l-2" style="border-color: {color}">
 	{#if isRenaming && nameSlot}
 		<div class="flex max-w-md items-center gap-2 px-3 py-2.5">
 			{@render nameSlot()}
@@ -878,7 +880,7 @@
 	{/if}
 
 	{#if expanded}
-		<div class="border-t border-gray-100 p-3 dark:border-gray-800/60">
+		<div class="border-t border-gray-100 py-3 pl-3 dark:border-gray-800/60">
 			{@render content()}
 		</div>
 		{#if footerActions}
@@ -901,7 +903,7 @@
 			addedByEmail: di.added_by_account_id
 				? (members.find((m) => m.userId === di.added_by_account_id)?.email ?? 'A member')
 				: null,
-			addedByColor: itemBorderColor(di),
+			addedByColor: addedByColor(di),
 			in_library_at: inLibraryForMe(di),
 			inLibraryElsewhere: inLibraryElsewhere(di)
 		}}

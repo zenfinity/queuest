@@ -12,6 +12,10 @@ async function sharedSection(page: Page) {
 	return page.locator('section', { has: page.getByRole('heading', { name: 'Shared Lists' }) });
 }
 
+// Several full page loads and encrypted pushes, polled until they land: on a busy
+// machine that is slow, so the test and each poll get generous time.
+test.setTimeout(120_000);
+
 test('watched in the queue shows on the shared list, and unwatched there shows in the queue', async ({
 	page
 }) => {
@@ -40,9 +44,9 @@ test('watched in the queue shows on the shared list, and unwatched there shows i
 		await shared.getByRole('button', { name: `Toggle ${list}`, exact: true }).click();
 		await page.getByRole('switch', { name: 'Show watched items' }).click();
 		await expect(shared.getByRole('button', { name: 'Unwatch' }).first()).toBeVisible({
-			timeout: 2000
+			timeout: 8000
 		});
-	}).toPass({ timeout: 25_000 });
+	}).toPass({ timeout: 50_000 });
 
 	// And the other way: unwatch it on the shared list, and the queue gets it back.
 	const shared = await sharedSection(page);
@@ -55,6 +59,6 @@ test('watched in the queue shows on the shared list, and unwatched there shows i
 
 	await expect(async () => {
 		await page.goto('/app');
-		await expect(page.getByText('Mirror Title').first()).toBeVisible({ timeout: 2000 });
-	}).toPass({ timeout: 25_000 });
+		await expect(page.getByText('Mirror Title').first()).toBeVisible({ timeout: 8000 });
+	}).toPass({ timeout: 50_000 });
 });

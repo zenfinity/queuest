@@ -9,13 +9,15 @@ const setWatched = vi.fn();
 const updateShowProgress = vi.fn();
 const getMeta = vi.fn();
 const setMeta = vi.fn();
+const deleteMeta = vi.fn();
 vi.mock('./db', () => ({
 	getAll: (...a: unknown[]) => getAll(...a),
 	getItemByTmdbId: (...a: unknown[]) => getItemByTmdbId(...a),
 	setWatched: (...a: unknown[]) => setWatched(...a),
 	updateShowProgress: (...a: unknown[]) => updateShowProgress(...a),
 	getMeta: (...a: unknown[]) => getMeta(...a),
-	setMeta: (...a: unknown[]) => setMeta(...a)
+	setMeta: (...a: unknown[]) => setMeta(...a),
+	deleteMeta: (...a: unknown[]) => deleteMeta(...a)
 }));
 
 const isSyncEnabled = vi.fn();
@@ -128,6 +130,89 @@ describe('planWatchedSync', () => {
 	});
 });
 
+describe('an explicit action beats the one-time backfill', () => {
+	const NOW = '2026-09-01T00:00:00.000Z';
+
+	beforeEach(() => {
+		for (const m of [
+			getAll,
+			setWatched,
+			getMeta,
+			setMeta,
+			deleteMeta,
+			isSyncEnabled,
+			getMyAccountId
+		])
+			m.mockReset();
+		isSyncEnabled.mockResolvedValue(true);
+		getMyAccountId.mockResolvedValue(ME);
+		deleteMeta.mockResolvedValue(undefined);
+		setMeta.mockResolvedValue(undefined);
+	});
+
+	it('plans a settled title as a plain mirror even in backfill mode: the queue wins', () => {
+		const plan = planWatchedSync(
+			[shared(1, { watch: { [ME]: T1 } }), shared(2, { watch: { [ME]: T1 } })],
+			[
+				{ key: 'movie:1', id: 7, watched_at: null },
+				{ key: 'movie:2', id: 8, watched_at: null }
+			],
+			ME,
+			'backfill',
+			NOW,
+			new Set(['movie:1'])
+		);
+		// movie:1 was acted on: Unwatch sticks. movie:2 is old divergence: watched wins.
+		expect(plan.clearShared).toEqual(['movie:1']);
+		expect(plan.setPersonal).toEqual([{ id: 8, key: 'movie:2', at: T1 }]);
+	});
+
+	it('records a title the person acts on while the backfill is pending, and stops once it is done', async () => {
+		for (const m of [getItemByTmdbId, setWatched, getMeta, setMeta]) m.mockReset();
+		getItemByTmdbId.mockResolvedValue(makeItem({ id: 7, tmdb_id: 1, watched_at: T1 }));
+
+		getMeta.mockResolvedValue(undefined);
+		await setQueueProgress({ tmdb_id: 1, media_type: 'movie', watched: true });
+		expect(setMeta).toHaveBeenCalledWith('watched_mirror_settled', JSON.stringify(['movie:1']));
+
+		setMeta.mockClear();
+		getMeta.mockResolvedValue('1'); // backfill done
+		await setQueueProgress({ tmdb_id: 1, media_type: 'movie', watched: true });
+		expect(setMeta).not.toHaveBeenCalled();
+	});
+
+	it('reconcile: an Unwatch made before the backfill finished is not undone by it', async () => {
+		getMeta.mockImplementation(async (key: string) =>
+			key === 'watched_mirror_settled' ? JSON.stringify(['movie:1']) : undefined
+		);
+		getAll.mockResolvedValue([makeItem({ id: 7, tmdb_id: 1, watched_at: null })]);
+		const pushed: Record<string, CollectionItem[]> = {};
+		syncCollectionItems.mockImplementation(
+			async (
+				id: string,
+				_dek: unknown,
+				current: CollectionItem[],
+				mutate: (m: CollectionItem[]) => CollectionItem[]
+			) => {
+				pushed[id] = mutate(current);
+				return pushed[id];
+			}
+		);
+
+		const changed = await reconcileWatched(
+			[{ collection: coll('A') as never, items: [shared(1, { watch: { [ME]: T1 } })] }],
+			{ complete: true }
+		);
+
+		expect(changed).toBe(false);
+		expect(setWatched).not.toHaveBeenCalled(); // the queue stays unwatched
+		expect(pushed.A[0].watch?.[ME]).toBeUndefined(); // and the stale shared mark is cleared
+		// The backfill is then complete, and the bookkeeping for it goes away.
+		expect(setMeta).toHaveBeenCalledWith('watched_mirror_backfilled', '1');
+		expect(deleteMeta).toHaveBeenCalledWith('watched_mirror_settled');
+	});
+});
+
 describe('planWatchedSync — season progress (#329)', () => {
 	const NOW = '2026-09-01T00:00:00.000Z';
 
@@ -215,6 +300,7 @@ describe('mirroring season progress (#329)', () => {
 			updateShowProgress,
 			getMeta,
 			setMeta,
+			deleteMeta,
 			isSyncEnabled,
 			listCollections,
 			getMyAccountId,
@@ -328,6 +414,7 @@ describe('mirrorWatchedEverywhere', () => {
 			setWatched,
 			getMeta,
 			setMeta,
+			deleteMeta,
 			isSyncEnabled,
 			listCollections,
 			getMyAccountId,
@@ -464,6 +551,7 @@ describe('reconcileWatched', () => {
 			setWatched,
 			getMeta,
 			setMeta,
+			deleteMeta,
 			isSyncEnabled,
 			getMyAccountId,
 			syncCollectionItems
@@ -471,6 +559,8 @@ describe('reconcileWatched', () => {
 			m.mockReset();
 		isSyncEnabled.mockResolvedValue(true);
 		getMyAccountId.mockResolvedValue(ME);
+		deleteMeta.mockResolvedValue(undefined);
+		setMeta.mockResolvedValue(undefined);
 		pushed = {};
 		syncCollectionItems.mockImplementation(
 			async (

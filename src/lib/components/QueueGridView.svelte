@@ -10,6 +10,8 @@
 	import { queueControls } from '$lib/queue-controls.svelte';
 	import type { ItemChips } from '$lib/queue-actions';
 	import { dragSession, endDragSession } from '$lib/drag-session.svelte';
+	import { account } from '$lib/account.svelte';
+	import { memberColor } from '$lib/queue-colors';
 	import DragHandle from './DragHandle.svelte';
 
 	let {
@@ -20,6 +22,7 @@
 		selectMode = false,
 		selected = new Set<number>(),
 		dragBusy = false,
+		compact = false,
 		onToggle,
 		onRemove,
 		removeLabel = 'Remove',
@@ -28,8 +31,8 @@
 		onReorder,
 		onDragStart,
 		seasonPicker,
-		accentColor,
-		cardTitle,
+		handleColor,
+		handleTitle,
 		highlight,
 		badge,
 		metaExtra,
@@ -51,6 +54,9 @@
 		 * otherwise always available (handles are persistent, not gated to
 		 * any particular sort mode — picking one up switches to Rank). */
 		dragBusy?: boolean;
+		/** Tighter gap between columns on phones (gap-2, not gap-3) — for list cards
+		 * that already give up width to a border and padding (#338). */
+		compact?: boolean;
 		onToggle: (item: WatchlistItem) => Promise<void>;
 		onRemove: (item: WatchlistItem) => Promise<void>;
 		/** What the ✕ button is called for assistive tech and the tooltip — a list
@@ -74,10 +80,11 @@
 		 * uses them for what only a shared list has: the member-color edge and
 		 * "Added by" tooltip, the New badge, watcher avatars, the ☆ ranking
 		 * button, and an owner-only two-tap ✕. */
-		/** Color of a 3px edge down the card's left side. */
-		accentColor?: (item: WatchlistItem) => string | null;
-		/** Tooltip for the whole card. */
-		cardTitle?: (item: WatchlistItem) => string | undefined;
+		/** Whose card this is, as the color of its drag handle (#338). Defaults to
+		 * your own member color; a shared list passes the member who added the title. */
+		handleColor?: (item: WatchlistItem) => string | null;
+		/** Tooltip for the drag handle, e.g. "Added by …". */
+		handleTitle?: (item: WatchlistItem) => string | undefined;
 		/** Rings the card (e.g. activity since you last looked). */
 		highlight?: (item: WatchlistItem) => boolean;
 		/** A small badge: over the poster's corner in the grid, beside the title in the list. */
@@ -93,6 +100,9 @@
 	} = $props();
 
 	let libraryPopupId: number | null = $state(null);
+	// Your own member color, for handles with no other owner (the queue, personal
+	// lists). Null with sync off, so the handle stays plain gray.
+	let ownColor = $derived(account.id ? memberColor(account.id) : null);
 
 	// Local mirror for the drag zone (#231) — svelte-dnd-action needs a plain
 	// array it can reorder live during a drag via onconsider, before anything
@@ -345,7 +355,12 @@
 		{/if}
 	</div>
 	{#if !selectMode}
-		<DragHandle variant="card" label={item.title} />
+		<DragHandle
+			variant="card"
+			label={item.title}
+			color={handleColor ? handleColor(item) : ownColor}
+			title={handleTitle?.(item)}
+		/>
 	{/if}
 {/snippet}
 
@@ -360,7 +375,9 @@
      at once: it's the layout container needed anyway, and now it has an
      actual rect to hit-test against. -->
 <div
-	class="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+	class="grid grid-cols-2 sm:gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 {compact
+		? 'gap-2'
+		: 'gap-3'}"
 	use:dragHandleZone={{
 		items: dndItems,
 		// Deliberately NOT the same flipDurationMs passed to animate:flip
@@ -386,7 +403,6 @@
 	onfinalize={handleDndFinalize}
 >
 	{#each dndItems as item (item.id)}
-		{@const edge = accentColor?.(item)}
 		<!-- Card click is a convenience only — the poster button inside cardContent
 		     (data-detail-trigger) is the real, keyboard-reachable trigger for the same
 		     action, so this div is deliberately not a second, nested interactive element. -->
@@ -400,8 +416,6 @@
 				: highlight?.(item)
 					? '!ring-2 !ring-orange-400/70'
 					: ''}"
-			style={edge ? `border-left: 3px solid ${edge}` : undefined}
-			title={cardTitle?.(item)}
 			onclick={(e) => {
 				e.stopPropagation();
 				if (selectMode) onToggleSelect?.(item);
