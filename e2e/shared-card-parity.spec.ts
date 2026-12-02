@@ -80,9 +80,17 @@ test('dragging a shared card by its handle still commits your ranking', async ({
 	await expect(shared.getByText('Drag One').first()).toBeVisible();
 	await expect(shared.getByText('Drag Two').first()).toBeVisible();
 
+	// The list chips load a moment after the cards and make them taller; measure
+	// the handles only once the layout has settled, or the mouse goes down in the
+	// wrong place.
+	await expect(shared.locator('span.rounded-full').first()).toBeVisible();
+
 	// Pick the first card up by its handle and drop it past the second.
 	const first = shared.getByRole('button', { name: /Drag to reorder/ }).first();
 	const last = shared.getByRole('button', { name: /Drag to reorder/ }).last();
+	// Mouse coordinates are viewport coordinates: the handles must be on screen.
+	await first.scrollIntoViewIfNeeded();
+	await last.scrollIntoViewIfNeeded();
 	const from = (await first.boundingBox())!;
 	const to = (await last.boundingBox())!;
 	await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
@@ -91,7 +99,9 @@ test('dragging a shared card by its handle still commits your ranking', async ({
 	await page.mouse.move(to.x + to.width / 2, to.y - 120, { steps: 12 });
 	await page.mouse.up();
 
-	// The drop became my ballot: both titles are now ranked, in the dropped order.
+	// The drop became my ballot: both titles are now ranked. Wait for that to land
+	// (the header counts them) before opening the panel that lists the ballot.
+	await expect(shared.getByText('2 ranked')).toBeVisible();
 	await shared.getByRole('button', { name: /Rankings/ }).click();
 	await expect(shared.getByText('Your ballot')).toBeVisible();
 	await expect(shared.getByRole('button', { name: /Drag to reorder Drag/ })).toHaveCount(4);
