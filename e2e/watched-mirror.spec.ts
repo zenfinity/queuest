@@ -47,6 +47,11 @@ test('watched in the queue shows on the shared list, and unwatched there shows i
 	// And the other way: unwatch it on the shared list, and the queue gets it back.
 	const shared = await sharedSection(page);
 	await shared.getByRole('button', { name: 'Unwatch' }).first().click();
+	// Let the toggle settle (the card flips once it has landed), then let the
+	// background mirror to other lists finish: it's fire-and-forget by design, so
+	// navigating away mid-write would test the browser's page unload, not the mirror.
+	await expect(shared.getByRole('button', { name: '✓ Watched' }).first()).toBeVisible();
+	await page.waitForLoadState('networkidle');
 
 	await expect(async () => {
 		await page.goto('/app');
