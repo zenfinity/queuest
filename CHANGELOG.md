@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.58.1] — 2026-12-02
+
+### docs: an architecture doc (#260), which also answers the code-tour request (#157)
+
+The subtle parts of the system lived only in inline comments and in whoever last worked on them. `docs/ARCHITECTURE.md` is a decision-heavy map rather than a per-file tour:
+
+- **The encryption model:** the four kinds of key and how they chain (passphrase → auth key and a random DEK wrapped per unlock method; the keypair for shared lists; per-list DEKs; invites carrying the key in the URL fragment; rotation on member removal), and what that rules out server-side.
+- **What the server can and can't see:** the plaintext columns, the ciphertext, and the consequence that "only the owner can remove" is a UI rule, not a server one.
+- **Identity:** `id` vs `itemKey` vs a shared item's key, why `syntheticId()` exists, and tombstones.
+- **The two merge engines and why they differ,** including the per-account field pattern that `watch`, `in_library`, `season_watch` and ballots follow.
+- **The shared-blob format guard and rolling upgrades,** and the deploy order for a database change.
+- **Keeping your own marks in step** between the queue and shared lists (#337, #329).
+- **The `sq:` synced/local partition rule,** server-side notes, how the tests are organized, and a checklist for common changes.
+
+It's linked from the README and from `CLAUDE.md`, since the latter is what an agent reads first. No code changes.
+
 ## [1.58.0] — 2026-12-02
 
 ### feat: Select mode and bulk actions inside lists

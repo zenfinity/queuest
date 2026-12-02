@@ -1,5 +1,9 @@
 # CLAUDE.md
 
+## Architecture
+
+Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) before changing sync, sharing, shared-list item fields, or what the server stores. It covers the encryption model, the two merge engines, the shared-blob format guard, and the checklist for common changes.
+
 ## Server-side / production caution
 
 Be conservative with actions that touch production infrastructure — the live Cloudflare D1 database, KV namespaces, Workers deployments, DNS, or account settings — even when they seem safe (e.g. additive-only DDL like `CREATE TABLE IF NOT EXISTS`).

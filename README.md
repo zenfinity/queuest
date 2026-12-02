@@ -121,6 +121,8 @@ Can't agree on what to watch? Everyone can **rank their top 5 picks**, and Queue
 
 ## Development
 
+New to the codebase? Start with [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): how the encryption, the two merge engines, and what the server can see fit together, and the rules that keep them working.
+
 ```bash
 npm install
 npm run dev
