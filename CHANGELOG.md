@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.59.0] — 2026-12-02
+
+### feat: Settings says when you last backed up, and what happens if you lose access
+
+The recovery story is built carefully at signup and then never mentioned again, but nobody loses a recovery code the day they get it. They lose it a year later, on a device they no longer own. These are the two cheapest useful pieces of #258, both informational and neither nagging:
+
+- **A "Last backup from this device" line** under Export Watchlist: *Never*, *Today*, *12 days ago*, *8 months ago*. It's amber when there's never been one or the last was 90 or more days ago, and updates the moment a download succeeds. It's this device's own record (`sq:last-export`, a device-local key: it describes a file on this device, and the key partition test now covers it), so it doesn't follow the account.
+- **A "What if I lose access?" disclosure** that says it plainly: without sync your queue exists only in this browser and a backup file is the only other copy; with sync it's also encrypted in your account, a recovery code gets you back in if you forget the passphrase, and if you lose both nobody can recover it, by design, so a backup is the one copy that depends on neither; backups don't include shared lists.
+
+Not done here: the second option in the issue, a one-time dismissible nudge once a queue holds real investment. It needs a threshold and a dismiss state, so I held it until the first two have been seen in use.
+
+Unit tests for the formatter and storage (including a garbled value and unavailable storage); an e2e spec that drives a real download and checks the line updates and survives a reload.
+
 ## [1.58.1] — 2026-12-02
 
 ### docs: an architecture doc (#260), which also answers the code-tour request (#157)

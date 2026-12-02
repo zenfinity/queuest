@@ -40,6 +40,7 @@
 		type LibraryCheckResult
 	} from '$lib/jellyfin';
 	import Button from '$lib/components/Button.svelte';
+	import { getLastExport, markExported, describeLastBackup } from '$lib/backup-status';
 	import pkg from '../../../package.json';
 
 	const VERSION = pkg.version;
@@ -50,6 +51,9 @@
 	let exporting = $state(false);
 	let exportDone = $state(false);
 	let exportError = $state('');
+	// When this device last downloaded a backup (#258), shown next to the button.
+	let lastExport = $state<string | null>(getLastExport());
+	let lastBackup = $derived(describeLastBackup(lastExport));
 
 	async function doExport() {
 		if (!exportPassphrase) return;
@@ -66,6 +70,8 @@
 			URL.revokeObjectURL(url);
 			exportPassphrase = '';
 			exportDone = true;
+			markExported();
+			lastExport = getLastExport();
 		} catch (e) {
 			exportError = e instanceof Error ? e.message : 'Could not export your queue.';
 		} finally {
@@ -901,6 +907,34 @@
 		{#if exportDone}
 			<p class="text-xs text-teal-600 dark:text-teal-400">✓ File downloaded.</p>
 		{/if}
+		<p
+			class="text-xs {lastBackup.stale
+				? 'text-amber-700 dark:text-amber-400'
+				: 'text-gray-500 dark:text-gray-400'}"
+			data-testid="last-backup"
+		>
+			Last backup from this device: <span class="font-medium">{lastBackup.text}</span>
+		</p>
+		<details class="text-xs text-gray-600 dark:text-gray-400">
+			<summary
+				class="cursor-pointer select-none font-medium text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300"
+			>
+				What if I lose access?
+			</summary>
+			<div class="mt-1.5 space-y-1.5 leading-relaxed">
+				<p>
+					<span class="font-medium">Without sync,</span> your queue exists only in this browser. Clearing
+					site data, or losing the device, loses it. A backup file is the only other copy.
+				</p>
+				<p>
+					<span class="font-medium">With sync,</span> it's also stored encrypted in your account. If you
+					forget your passphrase, your recovery code gets you back in. If you lose both, nobody, including
+					us, can recover it. That's the price of encryption only you can open. A backup file is the one
+					copy that doesn't depend on either.
+				</p>
+				<p>Backups don't include shared lists; those live only in the cloud, through sync.</p>
+			</div>
+		</details>
 		{#if exportError}
 			<p class="text-xs text-red-600 dark:text-red-400">{exportError}</p>
 		{/if}

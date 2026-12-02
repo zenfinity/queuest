@@ -13,6 +13,8 @@
 //   sq:import-missed            — leftover diagnostics from the last CSV import
 //   sq:dismiss-cancel           — per-provider alert dismissals (device-local)
 //   sq:budget-callout-dismissed — first-visit callout state
+//   sq:last-export              — when this device last downloaded a backup
+//                                 file (#258): describes a file on this device
 //   sq:shared-list-colors       — per-device color swatches for shared lists;
 //                                 unlike sq:queue:colors (personal lists),
 //                                 not wired into buildPrefs/applyPrefs, so it
@@ -83,7 +85,8 @@ export const LOCAL_KEYS = [
 	'sq:import-missed',
 	'sq:dismiss-cancel',
 	'sq:budget-callout-dismissed',
-	'sq:shared-list-colors'
+	'sq:shared-list-colors',
+	'sq:last-export'
 ] as const;
 
 export const APP_STATE_VERSION = 3;
