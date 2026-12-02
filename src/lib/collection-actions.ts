@@ -554,6 +554,48 @@ export async function toggleCollectionWatched(
 }
 
 /**
+ * Sets or clears this account's own watch mark on several shared items in one
+ * write (#335). Only this account's entry on the chosen titles is touched, the
+ * same as toggling one (see setMyCollectionMark).
+ */
+export async function setCollectionWatchedMany(
+	collection: SharedCollection,
+	current: CollectionItem[],
+	targets: CollectionItem[],
+	myAccountId: string,
+	watched: boolean,
+	deps: CollectionActionDeps
+): Promise<CollectionItem[] | null> {
+	deps.setBusy(true);
+	deps.setError('');
+	try {
+		const dekB64 = await openCollectionKey(collection.wrappedKey);
+		const dek = await importDek(dekB64, false);
+		const chosen = new Set(targets.map((t) => itemKey(t)));
+		const now = nowIso();
+		return await syncCollectionItems(
+			collection.id,
+			dek,
+			current,
+			(merged) =>
+				merged.map((i) => {
+					if (!chosen.has(itemKey(i))) return i;
+					const watch = { ...(i.watch ?? {}) };
+					if (watched) watch[myAccountId] = now;
+					else delete watch[myAccountId];
+					return { ...i, watch };
+				}),
+			collection.memberDekVersion
+		);
+	} catch (e) {
+		deps.setError(e instanceof Error ? e.message : 'Could not save that. Try again.');
+		return null;
+	} finally {
+		deps.setBusy(false);
+	}
+}
+
+/**
  * Sets this account's own season progress on one shared item (#329): the
  * complete list of seasons it has watched, stamped now. Only this account's
  * entry is written — the same per-account shape and the same reasoning as
@@ -869,17 +911,28 @@ export async function removeItemFromSharedCollection(
 	item: CollectionItem,
 	deps: CollectionActionDeps
 ): Promise<CollectionItem[] | null> {
+	return removeItemsFromSharedCollection(collection, current, [item], deps);
+}
+
+/** Removes several items from a shared collection in one write (#335) — the same
+ * owner-only-in-the-UI rule as removing one. */
+export async function removeItemsFromSharedCollection(
+	collection: SharedCollection,
+	current: CollectionItem[],
+	targets: CollectionItem[],
+	deps: CollectionActionDeps
+): Promise<CollectionItem[] | null> {
 	deps.setBusy(true);
 	deps.setError('');
 	try {
 		const dekB64 = await openCollectionKey(collection.wrappedKey);
 		const dek = await importDek(dekB64, false);
+		const gone = new Set(targets.map((t) => itemKey(t)));
 		return await syncCollectionItems(
 			collection.id,
 			dek,
 			current,
-			(merged) =>
-				merged.filter((i) => i.tmdb_id !== item.tmdb_id || i.media_type !== item.media_type),
+			(merged) => merged.filter((i) => !gone.has(itemKey(i))),
 			collection.memberDekVersion
 		);
 	} catch (e) {

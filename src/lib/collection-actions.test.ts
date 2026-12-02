@@ -16,6 +16,8 @@ import {
 	loadCollectionItems,
 	toggleCollectionWatched,
 	setCollectionSeasons,
+	setCollectionWatchedMany,
+	removeItemsFromSharedCollection,
 	markSharedInLibrary,
 	setCollectionItemNote,
 	renameSharedCollection,
@@ -516,6 +518,90 @@ describe('loadCollectionItems / toggleCollectionWatched', () => {
 
 		expect(result![0].watch?.[ALICE]).toBeUndefined();
 		expect(result![0].watch?.[BOB]).toBeTruthy();
+	});
+
+	describe('bulk actions on shared items (#335)', () => {
+		it('marks several titles watched for me in one write, leaving others’ marks and other titles alone', async () => {
+			const withBob = seedItem(21);
+			withBob.watch = { [BOB]: '2026-08-02T00:00:00.000Z' };
+			const { mock, stored } = stubViewFetch([seedItem(20), withBob, seedItem(22)]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			const putsBefore = mock.mock.calls.filter(
+				([, i]) => (i as RequestInit)?.method === 'PUT'
+			).length;
+			const result = await setCollectionWatchedMany(
+				collection(),
+				items,
+				[items[0], items[1]],
+				ALICE,
+				true,
+				noop
+			);
+
+			const byId = Object.fromEntries(
+				(stored() as { tmdb_id: number; watch: Record<string, string> }[]).map((i) => [
+					i.tmdb_id,
+					i.watch
+				])
+			);
+			expect(byId[20][ALICE]).toBeTruthy();
+			expect(byId[21][ALICE]).toBeTruthy();
+			expect(byId[21][BOB]).toBe('2026-08-02T00:00:00.000Z');
+			expect(byId[22]?.[ALICE]).toBeUndefined();
+			expect(result).toHaveLength(3);
+			// One push for all of them.
+			const putsAfter = mock.mock.calls.filter(
+				([, i]) => (i as RequestInit)?.method === 'PUT'
+			).length;
+			expect(putsAfter - putsBefore).toBe(1);
+		});
+
+		it('clears only my own mark when marking unwatched', async () => {
+			const seeded = seedItem(23);
+			seeded.watch = { [ALICE]: '2026-08-01T00:00:00.000Z', [BOB]: '2026-08-02T00:00:00.000Z' };
+			const { mock } = stubViewFetch([seeded]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			const result = await setCollectionWatchedMany(collection(), items, items, ALICE, false, noop);
+
+			expect(result![0].watch?.[ALICE]).toBeUndefined();
+			expect(result![0].watch?.[BOB]).toBeTruthy();
+		});
+
+		it('removes several titles from the list in one write', async () => {
+			const { mock, stored } = stubViewFetch([seedItem(30), seedItem(31), seedItem(32)]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			const result = await removeItemsFromSharedCollection(
+				collection(),
+				items,
+				[items[0], items[2]],
+				noop
+			);
+
+			expect(result!.map((i) => i.tmdb_id)).toEqual([31]);
+			expect((stored() as { tmdb_id: number }[]).map((i) => i.tmdb_id)).toEqual([31]);
+		});
+
+		it('reports a failed write instead of throwing', async () => {
+			const { deps, err } = capture();
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async () => new Response('{}', { status: 500 }))
+			);
+			const result = await removeItemsFromSharedCollection(
+				collection(),
+				[],
+				[seedItem(1) as never],
+				deps
+			);
+			expect(result).toBeNull();
+			expect(err()).not.toBe('');
+		});
 	});
 
 	describe('setCollectionSeasons (#329)', () => {

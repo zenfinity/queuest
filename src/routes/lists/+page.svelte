@@ -51,6 +51,9 @@
 	import {
 		listCollections,
 		buildItemChips,
+		bulkAddToCollection,
+		bulkRemoveFromCollection,
+		bulkSetWatched,
 		addCollectionItemToQueue,
 		type ItemChips,
 		sortByRank,
@@ -77,6 +80,7 @@
 	import { queueControls, SORT_DEFAULT_DIR, setSortBy } from '$lib/queue-controls.svelte';
 	import type { SortKey, ViewKey } from '$lib/queue-controls.svelte';
 	import SharedListSection from '$lib/components/SharedListSection.svelte';
+	import ListSelectBar from '$lib/components/ListSelectBar.svelte';
 	import DetailPanel from '$lib/components/DetailPanel.svelte';
 	import SeasonChips from '$lib/components/SeasonChips.svelte';
 	import ChooseListDialog from '$lib/components/ChooseListDialog.svelte';
@@ -456,6 +460,38 @@
 	// opening and cancelling adds nothing.
 	let chooseListSource = $state<CollectionItem | null>(null);
 
+	// ── Select mode inside a personal list (#335) ────────────────────────────
+	// One list at a time is in select mode; the selection is that list's titles.
+	let selectingList = $state<string | null>(null);
+	let selectedIds = new SvelteSet<number>();
+	let bulkBusy = $state(false);
+
+	function exitSelect() {
+		selectingList = null;
+		selectedIds.clear();
+	}
+	function startSelect(name: string) {
+		exitSelect();
+		selectingList = name;
+	}
+	function toggleSelected(item: WatchlistItem) {
+		if (selectedIds.has(item.id)) selectedIds.delete(item.id);
+		else selectedIds.add(item.id);
+	}
+	/** Runs a bulk action on the selected titles of one list, then leaves select mode. */
+	async function runBulk(
+		listItems: WatchlistItem[],
+		act: (targets: WatchlistItem[]) => Promise<void>
+	) {
+		bulkBusy = true;
+		try {
+			await act(listItems.filter((i) => selectedIds.has(i.id)));
+		} finally {
+			bulkBusy = false;
+		}
+		exitSelect();
+	}
+
 	const listActionDeps: QueueActionDeps = {
 		setItems: (next) => {
 			items = next;
@@ -553,6 +589,7 @@
 	function toggleExpanded(name: string) {
 		if (expandedCollections.has(name)) {
 			expandedCollections.delete(name);
+			if (selectingList === name) exitSelect();
 			if (deleteArmed === name) deleteArmed = null;
 			if (promoteArmed === name) promoteArmed = null;
 			if (readOnlyLinkFor === name) readOnlyLinkFor = null;
@@ -1025,6 +1062,62 @@
 						{#if isExpanded}
 							{@const sortedItems = currentOrderFor(collection)}
 							<div class="border-t border-gray-100 py-3 pl-3 dark:border-gray-800/60">
+								{#if sortedItems.length > 0}
+									<div class="mb-2 flex justify-end">
+										<button
+											onclick={() =>
+												selectingList === collection ? exitSelect() : startSelect(collection)}
+											class="text-xs font-medium {selectingList === collection
+												? 'text-orange-500'
+												: 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'}"
+										>
+											{selectingList === collection ? 'Cancel' : 'Select'}
+										</button>
+									</div>
+								{/if}
+								{#if selectingList === collection}
+									<ListSelectBar
+										count={selectedIds.size}
+										busy={bulkBusy}
+										assign={{
+											personal: collections.filter((n) => n !== collection),
+											shared: sharedCollections,
+											queueColors,
+											sharedColors: sharedListColors,
+											onAssign: (tags, sharedIds) =>
+												runBulk(sortedItems, async (targets) => {
+													for (const tag of tags)
+														await bulkAddToCollection(targets, tag, listActionDeps);
+													for (const id of sharedIds) {
+														const coll = sharedCollections.find((c) => c.id === id);
+														if (coll)
+															await addItemsToSharedCollection(coll, targets, collectionActionDeps);
+													}
+													if (sharedIds.length > 0) await loadSharedMembership();
+												})
+										}}
+										actions={[
+											{
+												label: 'Mark watched',
+												run: () =>
+													runBulk(sortedItems, (t) => bulkSetWatched(t, true, listActionDeps))
+											},
+											{
+												label: 'Mark unwatched',
+												run: () =>
+													runBulk(sortedItems, (t) => bulkSetWatched(t, false, listActionDeps))
+											},
+											{
+												label: 'Remove from list',
+												danger: true,
+												run: () =>
+													runBulk(sortedItems, (t) =>
+														bulkRemoveFromCollection(t, collection, listActionDeps)
+													)
+											}
+										]}
+									/>
+								{/if}
 								{#if sortedItems.length === 0}
 									<p class="text-xs text-gray-400 dark:text-gray-600">
 										{stats.total === 0 ? 'Nothing here yet.' : 'Nothing matches these filters.'}
@@ -1036,6 +1129,9 @@
 										busy={listItemBusy}
 										dragBusy={reorderingCollections.has(collection)}
 										chipsByItemId={chipsForPersonalList(collection, sortedItems)}
+										selectMode={selectingList === collection}
+										selected={selectedIds}
+										onToggleSelect={toggleSelected}
 										onToggle={toggle}
 										onRemove={(item) => removeFromList(item, collection)}
 										removeLabel="Remove from {collection}"
@@ -1062,6 +1158,9 @@
 										dragBusy={reorderingCollections.has(collection)}
 										compact
 										chipsByItemId={chipsForPersonalList(collection, sortedItems)}
+										selectMode={selectingList === collection}
+										selected={selectedIds}
+										onToggleSelect={toggleSelected}
 										onToggle={toggle}
 										onRemove={(item) => removeFromList(item, collection)}
 										removeLabel="Remove from {collection}"

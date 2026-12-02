@@ -23,6 +23,8 @@
 		listMembers,
 		loadCollectionItems,
 		toggleCollectionWatched,
+		setCollectionWatchedMany,
+		removeItemsFromSharedCollection,
 		setCollectionSeasons,
 		setCollectionInLibrary,
 		removeItemFromSharedCollection,
@@ -52,6 +54,8 @@
 	import type { SharedListContext } from '$lib/shared-list-context';
 	import QueueGridView from '$lib/components/QueueGridView.svelte';
 	import SeasonChips from '$lib/components/SeasonChips.svelte';
+	import ListSelectBar from '$lib/components/ListSelectBar.svelte';
+	import { SvelteSet } from 'svelte/reactivity';
 	import QueueListView from '$lib/components/QueueListView.svelte';
 
 	let {
@@ -284,6 +288,70 @@
 			void mirrorWatchedEverywhere([target], { exceptCollectionId: collection.id });
 		}
 		togglingKey = '';
+	}
+
+	// ── Select mode and bulk actions (#335) ──────────────────────────────────
+	let selectMode = $state(false);
+	let selectedViewIds = new SvelteSet<number>();
+	let bulkBusy = $state(false);
+	let selectedItems = $derived(items.filter((i) => selectedViewIds.has(syntheticId(i))));
+
+	function exitSelect() {
+		selectMode = false;
+		selectedViewIds.clear();
+	}
+	function toggleSelectedFromView(qi: WatchlistItem) {
+		if (selectedViewIds.has(qi.id)) selectedViewIds.delete(qi.id);
+		else selectedViewIds.add(qi.id);
+	}
+	async function runBulk(act: (targets: CollectionItem[]) => Promise<void>) {
+		bulkBusy = true;
+		try {
+			await act(selectedItems);
+		} finally {
+			bulkBusy = false;
+		}
+		exitSelect();
+	}
+
+	// Your mark on the selected titles, in one write to this list. As with a
+	// single toggle (#337), the queue rows go first, locally, then this list,
+	// then any other shared list with the titles.
+	async function bulkWatched(watched: boolean) {
+		await runBulk(async (targets) => {
+			if (!myUserId || targets.length === 0) return;
+			const marks = targets.map((t) => ({
+				tmdb_id: t.tmdb_id,
+				media_type: t.media_type,
+				watched
+			}));
+			for (const mark of marks) await setQueueProgress(mark);
+			const result = await setCollectionWatchedMany(
+				collection,
+				items,
+				targets,
+				myUserId,
+				watched,
+				noop
+			);
+			if (result) {
+				items = result;
+				void mirrorWatchedEverywhere(marks, { exceptCollectionId: collection.id });
+			}
+		});
+	}
+
+	async function bulkCopyToQueue() {
+		await runBulk(async (targets) => {
+			for (const item of targets) await addCollectionItemToQueue(item, queueActionDeps, myUserId);
+		});
+	}
+
+	async function bulkRemoveFromList() {
+		await runBulk(async (targets) => {
+			const result = await removeItemsFromSharedCollection(collection, items, targets, noop);
+			if (result) items = result;
+		});
 	}
 
 	async function removeItemAction(item: CollectionItem) {
@@ -772,21 +840,54 @@
 {#snippet content()}
 	{#if loaded && items.length > 0}
 		<div class="mb-3">
-			<button
-				onclick={() => (showRankings = !showRankings)}
-				class="flex items-center gap-1.5 text-xs font-medium text-gray-500 transition-colors hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300"
-				aria-expanded={showRankings}
-			>
-				<span class="transition-transform {showRankings ? 'rotate-90' : ''}">▸</span>
-				🏆 Rankings
-				{#if tally.length > 0}
-					<span class="text-gray-400 dark:text-gray-600">· {tally.length} ranked</span>
+			<div class="flex items-center justify-between gap-2">
+				<button
+					onclick={() => (showRankings = !showRankings)}
+					class="flex items-center gap-1.5 text-xs font-medium text-gray-500 transition-colors hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300"
+					aria-expanded={showRankings}
+				>
+					<span class="transition-transform {showRankings ? 'rotate-90' : ''}">▸</span>
+					🏆 Rankings
+					{#if tally.length > 0}
+						<span class="text-gray-400 dark:text-gray-600">· {tally.length} ranked</span>
+					{/if}
+				</button>
+				{#if visibleItems.length > 0}
+					<button
+						onclick={() => (selectMode ? exitSelect() : (selectMode = true))}
+						class="shrink-0 text-xs font-medium {selectMode
+							? 'text-orange-500'
+							: 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'}"
+					>
+						{selectMode ? 'Cancel' : 'Select'}
+					</button>
 				{/if}
-			</button>
+			</div>
 			{#if showRankings}
 				{@render rankingsPanel()}
 			{/if}
 		</div>
+		{#if selectMode}
+			<ListSelectBar
+				count={selectedViewIds.size}
+				busy={bulkBusy}
+				actions={[
+					{ label: 'Mark watched', run: () => bulkWatched(true) },
+					{ label: 'Mark unwatched', run: () => bulkWatched(false) },
+					{ label: 'Copy to my queue', run: bulkCopyToQueue },
+					...(collection.role === 'owner'
+						? [
+								{
+									label: 'Remove from list',
+									danger: true,
+									confirm: true,
+									run: bulkRemoveFromList
+								}
+							]
+						: [])
+				]}
+			/>
+		{/if}
 	{/if}
 	{#if loading}
 		<p class="text-sm text-gray-500 dark:text-gray-400">Loading…</p>
@@ -801,6 +902,9 @@
 			items={shownItems}
 			{budgetHours}
 			busy={busyIds}
+			{selectMode}
+			selected={selectedViewIds}
+			onToggleSelect={toggleSelectedFromView}
 			chipsByItemId={chipsByViewId}
 			dragBusy={rankingBusy}
 			onToggle={toggleWatchedFromView}
@@ -828,6 +932,9 @@
 			items={shownItems}
 			{budgetHours}
 			busy={busyIds}
+			{selectMode}
+			selected={selectedViewIds}
+			onToggleSelect={toggleSelectedFromView}
 			chipsByItemId={chipsByViewId}
 			dragBusy={rankingBusy}
 			compact

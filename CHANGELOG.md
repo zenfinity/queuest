@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.58.0] — 2026-12-02
+
+### feat: Select mode and bulk actions inside lists
+
+The queue has **Select** with bulk actions; lists had none, so acting on several titles in a list meant doing it one at a time. Every expanded list now has **Select**, with a bar of actions that fit the list. One list is in select mode at a time, tapping a card or row selects it, and collapsing the list or tapping **Cancel** leaves select mode.
+
+- **Personal lists:** **Mark watched** / **Mark unwatched**, **Remove from list** (takes the selection off *this* list only, per #330; the titles stay in your queue and other lists), and **Assign** to other lists: your other personal lists and your shared lists, picked as chips and committed together, like the queue's bar.
+- **Shared lists:** **Mark watched** / **Mark unwatched** (your own mark, in one write to the list; your queue rows and any other shared list with the titles follow, as in #337), **Copy to my queue** (carrying your own marks, as in #332), and for the owner **Remove from list**, which asks for a second tap since it removes the titles for everyone.
+- The two new bulk writes to a shared list, `setCollectionWatchedMany` and `removeItemsFromSharedCollection`, each make **one push** for the whole selection rather than one per title.
+- The bar is one component, `ListSelectBar.svelte`, used by both kinds of list.
+- Unit tests for the two bulk actions (one write, only your own mark touched, a failed write reported); an e2e spec on each kind of list.
+
 ## [1.57.0] — 2026-12-02
 
 ### feat: shared lists can see and change which of your lists a title is in
