@@ -1,11 +1,6 @@
 import type { PageServerLoad } from './$types';
 import type { SearchResult } from '$lib/types';
-import {
-	searchMulti,
-	searchPerson,
-	getPersonCombinedCredits,
-	SEARCH_RESULTS_CAP
-} from '$lib/tmdb';
+import { searchMulti, searchPerson, getPersonCombinedCredits, SEARCH_RESULTS_CAP } from '$lib/tmdb';
 import { env } from '$env/dynamic/private';
 import { hydrateSearchResult } from '$lib/server/search-hydrate';
 
