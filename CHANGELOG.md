@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.50.0] — 2026-12-02
+
+### feat: "More results" on search · fix: expired sign-in is surfaced · fix: recovery code Copy button
+
+- **More results (#319).** Search showed the top 8 matches and stopped. When there are more, a **More results** button now loads the next 8 under the ones you have, as many times as you like. Each batch is fetched from a new endpoint, `GET /api/search-more?q=&offset=`, and hydrated exactly like the first screenful (providers and runtime). It's same-origin only, rate limited to 20 a minute because each title costs two more TMDB calls, capped at 5 TMDB pages per query, and the button hides when the results run out. Searching again resets it. The hydrate step moved to `lib/server/search-hydrate.ts` so the page and the endpoint share it.
+- **An expired sign-in is now said out loud (#320).** When the server stopped accepting a device's session, the shared-list requests failed silently: the Lists page rendered "No shared lists yet" and the only trace was a "Sync GET failed: 401" in Settings. Now:
+  - Sync and every shared-list request (`apiFetch`, wrapping `fetch` for those calls) report a 401 to one place, `markSessionExpired()`, which sets `sessionExpired` on the sync status. It does nothing on a device with sync off, so a signed-out visitor's 401 isn't called an expiry.
+  - A banner on every page except Settings says sync and shared lists are paused, that your saved titles are safe on the device, and links to **Sign in again**.
+  - Settings shows a passphrase field right in the sync status ("Sign in again"), with no sign-out first. The next good sync clears the flag.
+  - The Lists page shows why the shared lists didn't load instead of the empty state, keeps whatever it had already loaded rather than wiping it, and offers **Try again** for other failures.
+- **The recovery code's Copy button (#318)** was small gray text that looked disabled, gave no sign it had worked, and did nothing where the clipboard API isn't available. It's now a bordered **Copy code** button that turns into **Copied ✓**, falls back to the legacy copy path, and says so if neither works, and tapping the code selects all of it. The same helper (`lib/clipboard.ts`) now backs the invite, read-only and whole-queue link copy buttons on the Lists page, which used to throw on a refused clipboard.
+- New e2e specs for the expired session and the copy button; unit tests for `copyText`, the 401 handling in sync and shared-list loading, `searchMultiPage` and the new endpoint.
+
 ## [1.49.2] — 2026-12-02
 
 ### fix: ✕ in a personal list only removes the title from that list; the list header stays accurate

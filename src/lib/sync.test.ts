@@ -5,7 +5,16 @@ import { APP_STATE_VERSION, type BackupItem } from './app-state';
 import * as db from './db';
 import { generateShareKey, encryptBytesWithDek, importDek } from './crypto';
 import { gzip } from './gzip';
-import { mergeItems, enableSyncWithDek, isSyncEnabled, disableSync, syncNow } from './sync';
+import {
+	mergeItems,
+	enableSyncWithDek,
+	isSyncEnabled,
+	disableSync,
+	syncNow,
+	getSyncStatus,
+	markSessionExpired,
+	SESSION_EXPIRED_MESSAGE
+} from './sync';
 
 const reportFailure = vi.fn();
 vi.mock('./report-failure', () => ({
@@ -370,6 +379,53 @@ describe('syncNow', () => {
 		vi.stubGlobal('fetch', fetchSpy);
 		await syncNow();
 		expect(fetchSpy).not.toHaveBeenCalled();
+	});
+
+	it('a 401 flags the session as expired, with a message that says what to do (#320)', async () => {
+		const dek = await generateShareKey();
+		await enableSyncWithDek(dek, 'user@example.com');
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(
+				async () => new Response(JSON.stringify({ error: 'Sign in required' }), { status: 401 })
+			)
+		);
+
+		await expect(syncNow()).rejects.toThrow(SESSION_EXPIRED_MESSAGE);
+
+		expect(getSyncStatus()).toMatchObject({
+			sessionExpired: true,
+			status: 'error',
+			error: SESSION_EXPIRED_MESSAGE
+		});
+	});
+
+	it('a later successful cycle clears the expired flag', async () => {
+		const dek = await generateShareKey();
+		await enableSyncWithDek(dek, 'user@example.com');
+		await markSessionExpired();
+		expect(getSyncStatus().sessionExpired).toBe(true);
+
+		vi.stubGlobal(
+			'fetch',
+			mockFetchSequence([
+				async () => new Response(new ArrayBuffer(0), { headers: { 'X-Sync-Version': '0' } }),
+				async () =>
+					new Response(JSON.stringify({ version: 1 }), {
+						status: 200,
+						headers: { Date: new Date().toUTCString() }
+					})
+			])
+		);
+		await syncNow();
+
+		expect(getSyncStatus().sessionExpired).toBe(false);
+		expect(getSyncStatus().status).toBe('idle');
+	});
+
+	it("markSessionExpired does nothing when sync isn't on (a signed-out 401 isn't an expiry)", async () => {
+		await markSessionExpired();
+		expect(getSyncStatus().sessionExpired).toBe(false);
 	});
 
 	it('pushes local state as the first-ever sync (empty remote, version 0)', async () => {

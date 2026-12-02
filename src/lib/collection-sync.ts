@@ -12,6 +12,7 @@
 // merge correctness that's easy to state because there is no local cache to
 // go stale. Worth revisiting if offline collection editing is ever wanted.
 import { itemKey, type WatchlistItem } from './types';
+import { apiFetch } from './api-fetch';
 import { parseBackupItemPublic, type BackupItem } from './app-state';
 import { decryptBytesWithDek, encryptBytesWithDek } from './crypto';
 import { gzip, gunzip } from './gzip';
@@ -228,7 +229,7 @@ async function pullCollectionBlob(
 	dek: CryptoKey,
 	expectedDekVersion?: number
 ): Promise<PulledCollectionBlob> {
-	const res = await fetch(collectionBlobUrl(collectionId), { credentials: 'same-origin' });
+	const res = await apiFetch(collectionBlobUrl(collectionId), { credentials: 'same-origin' });
 	if (!res.ok) throw new Error(`Collection sync GET failed: ${res.status}`);
 
 	const version = Number(res.headers.get('X-Sync-Version') ?? '0');
@@ -281,7 +282,7 @@ async function pushCollectionBlob(
 	const compressed = await gzip(new TextEncoder().encode(payload));
 	const ciphertext = await encryptBytesWithDek(compressed, dek);
 
-	const res = await fetch(`${collectionBlobUrl(collectionId)}?version=${expectedVersion}`, {
+	const res = await apiFetch(`${collectionBlobUrl(collectionId)}?version=${expectedVersion}`, {
 		method: 'PUT',
 		credentials: 'same-origin',
 		headers: { 'Content-Type': 'application/octet-stream' },

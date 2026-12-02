@@ -27,6 +27,7 @@ import { isConstraintError } from './http';
 import { getOrAssignColor, getQueueColors, setQueueColor, sharedListColor } from './queue-colors';
 import { ensureKeypair } from './keypair';
 import { throwIfNotOk } from './http';
+import { apiFetch } from './api-fetch';
 import {
 	syncCollectionItems,
 	syncCollectionBallots,
@@ -89,7 +90,7 @@ export async function listCollections(deps: CollectionActionDeps): Promise<Share
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await fetch('/api/collections');
+		const res = await apiFetch('/api/collections');
 		await throwIfNotOk(res);
 		const all = ((await res.json()) as { collections: SharedCollection[] }).collections;
 		// Lists the owner deleted: keep their titles as a plain personal list,
@@ -124,7 +125,7 @@ export async function createCollection(
 		const dek = await generateShareKey();
 		const wrappedKey = await wrapKeyForMember(dek, publicKey);
 
-		const res = await fetch('/api/collections', {
+		const res = await apiFetch('/api/collections', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ name, wrappedKey })
@@ -155,7 +156,7 @@ export async function createInvite(
 	try {
 		const dek = await openCollectionKey(collection.wrappedKey);
 
-		const res = await fetch(`/api/collections/${collection.id}/invites`, { method: 'POST' });
+		const res = await apiFetch(`/api/collections/${collection.id}/invites`, { method: 'POST' });
 		await throwIfNotOk(res);
 		const { token } = (await res.json()) as { token: string };
 
@@ -183,7 +184,7 @@ export async function listInvites(
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await fetch(`/api/collections/${collectionId}/invites`);
+		const res = await apiFetch(`/api/collections/${collectionId}/invites`);
 		await throwIfNotOk(res);
 		return ((await res.json()) as { invites: OutstandingInvite[] }).invites;
 	} catch (e) {
@@ -202,7 +203,7 @@ export async function revokeInvite(
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await fetch(
+		const res = await apiFetch(
 			`/api/collections/${collectionId}/invites?id=${encodeURIComponent(inviteId)}`,
 			{ method: 'DELETE' }
 		);
@@ -233,7 +234,7 @@ export async function joinCollection(
 		const publicKey = await ensureKeypair(personalDek);
 		const wrappedKey = await wrapKeyForMember(dek, publicKey);
 
-		const res = await fetch(`/api/collections/invites/${encodeURIComponent(token)}`, {
+		const res = await apiFetch(`/api/collections/invites/${encodeURIComponent(token)}`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ wrappedKey })
@@ -255,7 +256,7 @@ export async function listMembers(
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await fetch(`/api/collections/${collectionId}/members`);
+		const res = await apiFetch(`/api/collections/${collectionId}/members`);
 		await throwIfNotOk(res);
 		return ((await res.json()) as { members: CollectionMember[] }).members;
 	} catch (e) {
@@ -310,7 +311,7 @@ export async function removeMemberAndRotate(
 		// Re-encrypt the payload under the new key. An empty collection has no
 		// blob yet; a minimal ciphertext still needs writing so the stored
 		// generation matches the members' new keys.
-		const current = await fetch(`/api/collections/${collection.id}/blob`);
+		const current = await apiFetch(`/api/collections/${collection.id}/blob`);
 		await throwIfNotOk(current);
 		const currentBytes = await current.arrayBuffer();
 
@@ -328,7 +329,7 @@ export async function removeMemberAndRotate(
 			wrappedKeys[m.userId] = await wrapKeyForMember(newDek, m.publicKey as string);
 		}
 
-		const res = await fetch(`/api/collections/${collection.id}/members`, {
+		const res = await apiFetch(`/api/collections/${collection.id}/members`, {
 			method: 'DELETE',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ userId: removeUserId, blob: reencrypted, wrappedKeys })
@@ -379,7 +380,7 @@ export async function promoteCollection(
 		const dekB64 = await generateShareKey();
 		const wrappedKey = await wrapKeyForMember(dekB64, publicKey);
 
-		const res = await fetch('/api/collections', {
+		const res = await apiFetch('/api/collections', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ name, wrappedKey })
@@ -665,7 +666,7 @@ export async function renameSharedCollection(
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await fetch(`/api/collections/${collection.id}`, {
+		const res = await apiFetch(`/api/collections/${collection.id}`, {
 			method: 'PATCH',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ name })
@@ -694,7 +695,7 @@ export async function setSharedCollectionColor(
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await fetch(`/api/collections/${collection.id}`, {
+		const res = await apiFetch(`/api/collections/${collection.id}`, {
 			method: 'PATCH',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ color })
@@ -896,7 +897,7 @@ export async function keepTitlesAsPersonalList(
 }
 
 async function leaveMembership(collectionId: string): Promise<void> {
-	const res = await fetch(`/api/collections/${encodeURIComponent(collectionId)}/membership`, {
+	const res = await apiFetch(`/api/collections/${encodeURIComponent(collectionId)}/membership`, {
 		method: 'DELETE'
 	});
 	await throwIfNotOk(res);
@@ -945,7 +946,7 @@ export async function deleteSharedCollection(
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await fetch(`/api/collections/${encodeURIComponent(collection.id)}`, {
+		const res = await apiFetch(`/api/collections/${encodeURIComponent(collection.id)}`, {
 			method: 'DELETE'
 		});
 		await throwIfNotOk(res);

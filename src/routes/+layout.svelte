@@ -14,6 +14,7 @@
 	import QueueDock from '$lib/components/QueueDock.svelte';
 	import DragActionBar from '$lib/components/DragActionBar.svelte';
 	import UpdateBanner from '$lib/components/UpdateBanner.svelte';
+	import SessionBanner from '$lib/components/SessionBanner.svelte';
 
 	let { children } = $props();
 
@@ -341,6 +342,8 @@
 			<QueueDock floating={true} showLanes={!isListsPage} />
 		</div>
 	{/if}
+
+	<SessionBanner />
 
 	<main
 		class="mx-auto max-w-5xl px-3 py-4 sm:px-4 sm:py-8"

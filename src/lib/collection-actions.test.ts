@@ -1121,6 +1121,29 @@ describe('deleting and leaving shared lists', () => {
 		expect(takeDemotedListNotices()).toEqual([{ name: 'Movie night', reason: 'deleted' }]);
 	});
 
+	it('a 401 listing shared lists reports the error and flags the session as expired (#320)', async () => {
+		const { getSyncStatus, disableSync } = await import('./sync');
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ error: 'Sign in required' }), {
+						status: 401,
+						headers: { 'Content-Type': 'application/json' }
+					})
+			)
+		);
+		const { deps, err } = capture();
+
+		const result = await listCollections(deps);
+
+		expect(result).toEqual([]);
+		expect(err()).toBe('Sign in required');
+		await vi.waitFor(() => expect(getSyncStatus().sessionExpired).toBe(true));
+		expect(getSyncStatus().status).toBe('error');
+		await disableSync();
+	});
+
 	it('lists a live list as usual without touching it', async () => {
 		const { mock, calls } = stubServer({ items: [sharedItem(11)] });
 		vi.stubGlobal('fetch', mock);

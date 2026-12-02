@@ -14,6 +14,7 @@
 	import { onMount } from 'svelte';
 	import { getAll, renameCollectionTag, clearCollectionTag } from '$lib/db';
 	import { isSyncEnabled } from '$lib/sync';
+	import { copyText } from '$lib/clipboard';
 	import {
 		listCollections as listSharedCollections,
 		promoteCollection,
@@ -168,11 +169,21 @@
 		await absorbDemotions();
 	}
 
+	// Why the last load of the shared lists failed, or '' (#320). A failed load
+	// used to come back as an empty list and render as "No shared lists yet" —
+	// indistinguishable from really having none (an expired sign-in did exactly
+	// that). Now it keeps whatever was already showing and says what went wrong.
+	let sharedLoadError = $state('');
+
 	async function loadSharedCollections() {
-		sharedCollections = await listSharedCollections({
+		let loadError = '';
+		const loaded = await listSharedCollections({
 			setBusy: () => {},
-			setError: () => {}
+			setError: (e) => (loadError = e)
 		});
+		sharedLoadError = loadError;
+		if (loadError) return;
+		sharedCollections = loaded;
 		await absorbDemotions();
 		// Fire off per-list "what's new" checks in the background — each is
 		// a decrypt, so this shouldn't block the list itself from rendering.
@@ -318,7 +329,7 @@
 
 	async function copyInviteLink() {
 		if (!inviteLink) return;
-		await navigator.clipboard.writeText(inviteLink);
+		if (!(await copyText(inviteLink))) return;
 		inviteCopied = true;
 		setTimeout(() => (inviteCopied = false), 2000);
 	}
@@ -578,7 +589,7 @@
 
 	async function copyReadOnlyLink() {
 		if (!readOnlyLinkUrl) return;
-		await navigator.clipboard.writeText(readOnlyLinkUrl);
+		if (!(await copyText(readOnlyLinkUrl))) return;
 		readOnlyLinkCopied = true;
 		setTimeout(() => (readOnlyLinkCopied = false), 2000);
 	}
@@ -627,7 +638,7 @@
 
 	async function copyWholeQueueLink() {
 		if (!wholeQueueLinkUrl) return;
-		await navigator.clipboard.writeText(wholeQueueLinkUrl);
+		if (!(await copyText(wholeQueueLinkUrl))) return;
 		wholeQueueLinkCopied = true;
 		setTimeout(() => (wholeQueueLinkCopied = false), 2000);
 	}
@@ -1285,9 +1296,28 @@
 				</div>
 			{/each}
 
-			{#if sharedCollections.length === 0}
+			{#if sharedLoadError}
+				<div
+					role="alert"
+					class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
+				>
+					{#if sharedLoadError === 'Sign in required'}
+						Your sign-in expired, so your shared lists can't be loaded.
+						<a href={resolve('/settings#sync')} class="font-medium underline">Sign in again</a>
+					{:else}
+						Couldn't load your shared lists: {sharedLoadError}
+						<button
+							type="button"
+							onclick={() => loadSharedCollections()}
+							class="ml-1 font-medium underline">Try again</button
+						>
+					{/if}
+				</div>
+			{/if}
+
+			{#if sharedCollections.length === 0 && !sharedLoadError}
 				<p class="text-sm text-gray-400 dark:text-gray-600">No shared lists yet.</p>
-			{:else}
+			{:else if sharedCollections.length > 0}
 				<div class="space-y-2">
 					{#each sharedCollections as coll (coll.id)}
 						{@const isRenamingShared = renamingSharedId === coll.id}

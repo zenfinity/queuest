@@ -134,6 +134,49 @@ export async function searchMulti(query: string, apiKey: string) {
 	return primary;
 }
 
+/** TMDB serves 500 pages at most; this bounds how far "More results" will
+ * ever page for one query, so a vague search can't walk the whole catalog. */
+const MAX_SEARCH_PAGES = 5;
+
+/**
+ * One window of a search's results, for "More results" (#319). Builds the same
+ * ordered list searchMulti does (page 1 in TMDB's order, with page 2's extras
+ * popularity-ranked when page 1 is short — #200), then keeps pulling further
+ * pages in TMDB's own order until it can fill `offset + count` or runs out.
+ * `hasMore` is true only when another title is known to exist past the window.
+ */
+export async function searchMultiPage(
+	query: string,
+	apiKey: string,
+	offset: number,
+	count: number
+): Promise<{ results: Record<string, unknown>[]; hasMore: boolean }> {
+	const first = await fetchMultiSearchPage(query, apiKey, 1);
+	const all = toMovieOrTv(first.results);
+	const totalPages = Math.min(first.totalPages, MAX_SEARCH_PAGES);
+	let page = 1;
+
+	if (all.length < SEARCH_RESULTS_CAP && totalPages > 1) {
+		const second = await fetchMultiSearchPage(query, apiKey, 2);
+		all.push(
+			...toMovieOrTv(second.results).sort(
+				(a, b) => (Number(b.popularity) || 0) - (Number(a.popularity) || 0)
+			)
+		);
+		page = 2;
+	}
+	while (all.length <= offset + count && page < totalPages) {
+		page++;
+		const next = await fetchMultiSearchPage(query, apiKey, page);
+		all.push(...toMovieOrTv(next.results));
+	}
+
+	return {
+		results: all.slice(offset, offset + count),
+		hasMore: all.length > offset + count
+	};
+}
+
 // ── Cast/crew search (#62) ──────────────────────────────────────────────────
 
 export interface PersonMatch {

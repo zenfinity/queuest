@@ -116,6 +116,52 @@
 
 	let query = $state(page.url.searchParams.get('q') ?? '');
 
+	// ── "More results" (#319) ────────────────────────────────────────────────
+	// The server load returns the first screenful; further ones come from
+	// /api/search-more and are appended here. Reset whenever a new search loads,
+	// since they belong to the query that fetched them.
+	let moreResults = $state<SearchResult[]>([]);
+	let moreExhausted = $state(false);
+	let moreLoading = $state(false);
+	let moreError = $state('');
+	let moreForQuery = '';
+	$effect(() => {
+		if (data.query !== moreForQuery) {
+			moreForQuery = data.query;
+			moreResults = [];
+			moreExhausted = false;
+			moreError = '';
+		}
+	});
+	let allResults = $derived([...data.results, ...moreResults]);
+	let canLoadMore = $derived(data.hasMore && !moreExhausted);
+
+	async function loadMore() {
+		if (moreLoading) return;
+		moreLoading = true;
+		moreError = '';
+		const forQuery = data.query;
+		try {
+			const res = await fetch(
+				`/api/search-more?q=${encodeURIComponent(forQuery)}&offset=${allResults.length}`
+			);
+			if (!res.ok) throw new Error(String(res.status));
+			const body = (await res.json()) as { results: SearchResult[]; hasMore: boolean };
+			// A newer search replaced this one while it was in flight — drop it.
+			if (forQuery !== data.query) return;
+			const seen = new Set(allResults.map((r) => `${r.media_type}:${r.id}`));
+			moreResults = [
+				...moreResults,
+				...body.results.filter((r) => !seen.has(`${r.media_type}:${r.id}`))
+			];
+			if (!body.hasMore) moreExhausted = true;
+		} catch {
+			moreError = "Couldn't load more results. Try again.";
+		} finally {
+			moreLoading = false;
+		}
+	}
+
 	// ── Live suggestions dropdown (#63) ──────────────────────────────────────
 	let formEl: HTMLFormElement | undefined = $state();
 	let suggestions: SearchSuggestion[] = $state([]);
@@ -637,10 +683,25 @@
 				<h2 class="section-heading">Search results</h2>
 			{/if}
 			<div class="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-3 md:grid-cols-4">
-				{#each data.results as result (result.id)}
+				{#each allResults as result (`${result.media_type}:${result.id}`)}
 					{@render resultCard(result)}
 				{/each}
 			</div>
+			{#if canLoadMore || moreError}
+				<div class="flex flex-col items-center gap-2 py-2">
+					{#if moreError}
+						<p class="text-xs text-red-500" role="alert">{moreError}</p>
+					{/if}
+					<button
+						type="button"
+						onclick={loadMore}
+						disabled={moreLoading || !network.online}
+						class="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-800 transition-colors hover:bg-gray-50 disabled:opacity-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 dark:hover:bg-gray-700"
+					>
+						{moreLoading ? 'Loading…' : 'More results'}
+					</button>
+				</div>
+			{/if}
 		{/if}
 	{:else if data.error}
 		<div class="py-12 text-center xs:py-20">
