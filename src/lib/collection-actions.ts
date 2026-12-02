@@ -37,7 +37,7 @@ import {
 	type BallotEntry
 } from './collection-sync';
 import { itemKey, hasActiveTag, soloTagMap, type WatchlistItem } from './types';
-import { getSyncStatus, restoreSyncState } from './sync';
+import { getSyncStatus, restoreSyncState, setAccountId } from './sync';
 
 export interface CollectionActionDeps {
 	setBusy: (busy: boolean) => void;
@@ -84,6 +84,42 @@ export async function openCollectionKey(wrappedKey: string): Promise<string> {
 	const priv = await getUserPrivateKey();
 	if (!priv) throw new Error('This device is missing your account key. Sign in again.');
 	return unwrapKeyForMember(wrappedKey, priv);
+}
+
+/**
+ * This account's own user id — what per-member marks on shared items are keyed
+ * by. Looked up from the lists it already holds: the owner's id on any list it
+ * owns, otherwise its own row in a member roster. Resolved once and kept on the
+ * sync status (#337), so a later action doesn't pay a roster fetch per list.
+ * Null when signed out, or when it can't be told from the lists given.
+ */
+export async function getMyAccountId(
+	collections: SharedCollection[],
+	emailHint?: string
+): Promise<string | null> {
+	const known = getSyncStatus().accountId;
+	if (known) return known;
+
+	let id = collections.find((c) => c.role === 'owner')?.ownerUserId;
+	if (!id) {
+		let email = emailHint ?? getSyncStatus().email;
+		if (!email) {
+			await restoreSyncState();
+			email = getSyncStatus().email;
+		}
+		if (!email) return null;
+		const quiet: CollectionActionDeps = { setBusy: () => {}, setError: () => {} };
+		for (const collection of collections) {
+			id = (await listMembers(collection.id, quiet)).find((m) => m.email === email)?.userId;
+			if (id) break;
+		}
+	}
+	if (!id) return null;
+	// Only remember it when it's provably this device's signed-in account, not
+	// an email a caller supplied for someone else's lookup.
+	const signedIn = getSyncStatus().email;
+	if (signedIn && (emailHint === undefined || emailHint === signedIn)) setAccountId(id);
+	return id;
 }
 
 export async function listCollections(deps: CollectionActionDeps): Promise<SharedCollection[]> {
@@ -535,11 +571,7 @@ export async function markSharedInLibrary(
 	let marked = 0;
 	for (const collection of await listCollections(quiet)) {
 		try {
-			// Same account-id lookup SharedListSection uses.
-			const myId =
-				collection.role === 'owner'
-					? collection.ownerUserId
-					: (await listMembers(collection.id, quiet)).find((m) => m.email === myEmail)?.userId;
+			const myId = await getMyAccountId([collection], myEmail);
 			if (!myId) continue;
 			const needsMark = (i: CollectionItem) =>
 				!i.deleted_at && !i.in_library?.[myId] && isInLibrary(i);

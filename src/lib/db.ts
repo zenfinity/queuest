@@ -570,9 +570,11 @@ async function mutateItem(
 	});
 }
 
-export async function setWatched(id: number, watched: boolean): Promise<void> {
+/** `at` lets a caller carry an existing watched timestamp across (#337: a mark
+ * made on a shared list becoming the queue's) instead of restamping it now. */
+export async function setWatched(id: number, watched: boolean, at?: string): Promise<void> {
 	return mutateItem(id, (item, now) => {
-		item.watched_at = watched ? now : null;
+		item.watched_at = watched ? (at ?? now) : null;
 	});
 }
 

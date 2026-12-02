@@ -12,7 +12,7 @@
 	// bigger, riskier change than duplicating the card shell here. Season-level
 	// toggling and select-mode aren't offered — neither is wired up for shared
 	// items yet.
-	import type { Snippet } from 'svelte';
+	import { onMount, type Snippet } from 'svelte';
 	import { dragHandleZone, dragHandle, TRIGGERS } from 'svelte-dnd-action';
 	import { flip } from 'svelte/animate';
 	import { itemKey } from '$lib/types';
@@ -36,6 +36,11 @@
 	import { bordaTally } from '$lib/ranking';
 	import { memberColor } from '$lib/queue-colors';
 	import { getSyncStatus } from '$lib/sync';
+	import {
+		mirrorWatchedEverywhere,
+		setQueueWatched,
+		WATCHED_MIRRORED_EVENT
+	} from '$lib/watched-mirror';
 	import { getLastViewed, markViewed, hasNewActivity } from '$lib/collection-activity';
 	import { addCollectionItemToQueue, type QueueActionDeps } from '$lib/queue-actions';
 	import {
@@ -179,6 +184,24 @@
 		await markViewed(collection.id);
 	}
 
+	// Another list's toggle (or a reconcile) can have changed your mark on a title
+	// that's in this list too (#337) — re-read quietly so it doesn't show stale.
+	// Skipped while this list is mid-toggle: that path updates `items` itself.
+	onMount(() => {
+		const refresh = async () => {
+			if (!loaded || loading || togglingKey) return;
+			const state = await loadCollectionItems(collection, {
+				setBusy: () => {},
+				setError: () => {}
+			});
+			if (togglingKey) return;
+			items = state.items;
+			ballots = state.ballots;
+		};
+		window.addEventListener(WATCHED_MIRRORED_EVENT, refresh);
+		return () => window.removeEventListener(WATCHED_MIRRORED_EVENT, refresh);
+	});
+
 	async function toggleOpen() {
 		expanded = !expanded;
 		if (expanded) await load();
@@ -189,6 +212,16 @@
 		const key = itemKey(item);
 		const currentlyWatched = watchedByMe(item);
 		togglingKey = key;
+		const target = {
+			tmdb_id: item.tmdb_id,
+			media_type: item.media_type,
+			watched: !currentlyWatched
+		};
+		// Your mark on this title follows you everywhere (#337). The queue row goes
+		// first, locally and instantly: it's the source of truth, so if the page
+		// closes before the network write below lands, the next reconcile pushes
+		// the queue's state to this list rather than undoing what you just did.
+		await setQueueWatched(target);
 		const result = await toggleCollectionWatched(
 			collection,
 			items,
@@ -197,7 +230,12 @@
 			!currentlyWatched,
 			noop
 		);
-		if (result) items = result;
+		if (result) {
+			items = result;
+			// ...and onto any other shared list that has the title. This list was
+			// just written, so it's skipped.
+			void mirrorWatchedEverywhere([target], { exceptCollectionId: collection.id });
+		}
 		togglingKey = '';
 	}
 

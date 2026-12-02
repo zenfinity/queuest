@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { LIBRARY_MARKED_EVENT } from '$lib/jellyfin';
+	import { WATCHED_MIRRORED_EVENT, reconcileWatched } from '$lib/watched-mirror';
 	import { onMount } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { resolve } from '$app/paths';
@@ -47,6 +48,7 @@
 		type SharedCollection,
 		type CollectionActionDeps
 	} from '$lib/collection-actions';
+	import type { CollectionItem } from '$lib/collection-sync';
 	import { isSyncEnabled } from '$lib/sync';
 	import { services, ensureSubscribedLoaded } from '$lib/services.svelte';
 	import { queueControls, SORT_DEFAULT_DIR, setSortBy } from '$lib/queue-controls.svelte';
@@ -494,10 +496,19 @@
 	// banner on the whole Queue page, matching lists/+page.svelte's
 	// loadActivityCount precedent.
 	async function loadSharedMembership() {
-		const silentDeps: CollectionActionDeps = { setBusy: () => {}, setError: () => {} };
 		const grouped: Record<string, { id: string; name: string; color: string }[]> = {};
+		const loaded: { collection: SharedCollection; items: CollectionItem[] }[] = [];
+		let complete = true;
 		for (const coll of sharedCollections) {
-			const { items: collItems } = await loadCollectionItems(coll, silentDeps);
+			let failed = false;
+			const { items: collItems } = await loadCollectionItems(coll, {
+				setBusy: () => {},
+				setError: (e) => {
+					if (e) failed = true;
+				}
+			});
+			if (failed) complete = false;
+			else loaded.push({ collection: coll, items: collItems });
 			const color = sharedListColors[coll.id] ?? sharedListColor(coll);
 			for (const ci of collItems) {
 				const key = itemKey(ci);
@@ -505,6 +516,10 @@
 			}
 		}
 		sharedMembership = new Map(Object.entries(grouped));
+		// Every list is in hand: bring my own watched marks on them in line with
+		// the queue (#337). It announces on WATCHED_MIRRORED_EVENT if it changed
+		// the queue, which reloads below.
+		void reconcileWatched(loaded, { complete });
 	}
 
 	onMount(() => {
@@ -533,6 +548,8 @@
 		// A background Jellyfin check (see +layout.svelte) can mark titles
 		// after this page has loaded; reload so their badges show.
 		window.addEventListener(LIBRARY_MARKED_EVENT, reload);
+		// A watched mark made on a shared list can change this queue (#337).
+		window.addEventListener(WATCHED_MIRRORED_EVENT, reload);
 
 		Promise.all([reload(), ensureSubscribedLoaded()]).then(() => {
 			loaded = true;
@@ -546,6 +563,7 @@
 		return () => {
 			window.removeEventListener('beforeunload', onBeforeUnload);
 			window.removeEventListener(LIBRARY_MARKED_EVENT, reload);
+			window.removeEventListener(WATCHED_MIRRORED_EVENT, reload);
 			// Avoids a one-frame stale-dock window when navigating to /lists,
 			// which sets these independently on its own mount (#273) — queueControls
 			// is a module-level singleton that outlives this page's own lifecycle.

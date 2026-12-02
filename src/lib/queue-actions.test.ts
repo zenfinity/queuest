@@ -2,6 +2,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { WatchlistItem } from './types';
 import { makeItem } from './test-fixtures';
 
+const mirrorWatchedEverywhere = vi.fn();
+vi.mock('./watched-mirror', () => ({
+	mirrorWatchedEverywhere: (...args: unknown[]) => mirrorWatchedEverywhere(...args)
+}));
+
 const getAll = vi.fn();
 const addItem = vi.fn();
 const setWatched = vi.fn();
@@ -82,6 +87,7 @@ function makeDeps() {
 }
 
 beforeEach(() => {
+	mirrorWatchedEverywhere.mockReset();
 	getAll.mockReset();
 	addItem.mockReset();
 	setWatched.mockReset();
@@ -134,6 +140,32 @@ describe('toggleWatched', () => {
 		expect(onSuccess).toHaveBeenCalledOnce();
 		expect(state.items[0].watched_at).not.toBeNull();
 		expect(state.busy.has(5)).toBe(false); // cleared even though busy was set mid-flight
+	});
+
+	it('mirrors the new state onto the shared lists that have the title (#337)', async () => {
+		const { deps } = makeDeps();
+		const item = makeItem({ id: 5, tmdb_id: 42, media_type: 'tv', watched_at: null });
+		setWatched.mockResolvedValue(undefined);
+		getAll.mockResolvedValue([]);
+
+		await toggleWatched(item, deps);
+		expect(mirrorWatchedEverywhere).toHaveBeenLastCalledWith([
+			{ tmdb_id: 42, media_type: 'tv', watched: true }
+		]);
+
+		await toggleWatched({ ...item, watched_at: '2026-01-01T00:00:00.000Z' }, deps);
+		expect(mirrorWatchedEverywhere).toHaveBeenLastCalledWith([
+			{ tmdb_id: 42, media_type: 'tv', watched: false }
+		]);
+	});
+
+	it('does not mirror a change that failed to save locally', async () => {
+		const { deps } = makeDeps();
+		setWatched.mockRejectedValue(new Error('storage full'));
+
+		await toggleWatched(makeItem({ id: 5 }), deps);
+
+		expect(mirrorWatchedEverywhere).not.toHaveBeenCalled();
 	});
 
 	it('sets an error and still clears busy state when setWatched throws', async () => {
@@ -769,6 +801,24 @@ describe('bulkSetWatched', () => {
 		expect(setWatched).toHaveBeenCalledWith(1, true);
 		expect(setWatched).toHaveBeenCalledWith(2, true);
 		expect(getAll).toHaveBeenCalledTimes(1);
+	});
+
+	it('mirrors every selected title onto the shared lists in one pass (#337)', async () => {
+		const { deps } = makeDeps();
+		const items = [
+			makeItem({ id: 1, tmdb_id: 10, media_type: 'movie' }),
+			makeItem({ id: 2, tmdb_id: 20, media_type: 'tv' })
+		];
+		setWatched.mockResolvedValue(undefined);
+		getAll.mockResolvedValue([]);
+
+		await bulkSetWatched(items, false, deps);
+
+		expect(mirrorWatchedEverywhere).toHaveBeenCalledOnce();
+		expect(mirrorWatchedEverywhere).toHaveBeenCalledWith([
+			{ tmdb_id: 10, media_type: 'movie', watched: false },
+			{ tmdb_id: 20, media_type: 'tv', watched: false }
+		]);
 	});
 
 	it('surfaces an error and still clears busy state', async () => {

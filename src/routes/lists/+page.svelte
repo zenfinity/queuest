@@ -15,6 +15,8 @@
 	import { getAll, renameCollectionTag, clearCollectionTag } from '$lib/db';
 	import { isSyncEnabled } from '$lib/sync';
 	import { copyText } from '$lib/clipboard';
+	import { WATCHED_MIRRORED_EVENT, reconcileWatched } from '$lib/watched-mirror';
+	import type { CollectionItem } from '$lib/collection-sync';
 	import {
 		listCollections as listSharedCollections,
 		promoteCollection,
@@ -219,10 +221,19 @@
 	// Powers DetailPanel's shared-list chips (#287) — mirrors
 	// app/+page.svelte's loadSharedMembership exactly.
 	async function loadSharedMembership() {
-		const silentDeps: CollectionActionDeps = { setBusy: () => {}, setError: () => {} };
 		const grouped: Record<string, { id: string; name: string; color: string }[]> = {};
+		const loaded: { collection: SharedCollection; items: CollectionItem[] }[] = [];
+		let complete = true;
 		for (const coll of sharedCollections) {
-			const { items: collItems } = await loadCollectionItems(coll, silentDeps);
+			let failed = false;
+			const { items: collItems } = await loadCollectionItems(coll, {
+				setBusy: () => {},
+				setError: (e) => {
+					if (e) failed = true;
+				}
+			});
+			if (failed) complete = false;
+			else loaded.push({ collection: coll, items: collItems });
 			const color = sharedListColors[coll.id] ?? sharedListColor(coll);
 			for (const ci of collItems) {
 				const key = itemKey(ci);
@@ -230,6 +241,16 @@
 			}
 		}
 		sharedMembership = new Map(Object.entries(grouped));
+		// Bring my own watched marks on these lists in line with my queue (#337);
+		// announces on WATCHED_MIRRORED_EVENT if it changed the queue.
+		void reconcileWatched(loaded, { complete });
+	}
+
+	// A watched mark made on a shared list can change the queue, and the reverse
+	// (#337) — re-read the personal items so the lists above reflect it.
+	async function reloadPersonalItems() {
+		items = await getAll();
+		collections = listCollections(items, Object.keys(queueColors));
 	}
 
 	// Promotion is the only way a shared list is born (#145) — there is no
@@ -756,7 +777,10 @@
 
 		ensureSubscribedLoaded();
 
+		window.addEventListener(WATCHED_MIRRORED_EVENT, reloadPersonalItems);
+
 		return () => {
+			window.removeEventListener(WATCHED_MIRRORED_EVENT, reloadPersonalItems);
 			queueControls.ready = false;
 			queueControls.hasItems = false;
 		};

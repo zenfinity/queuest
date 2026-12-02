@@ -3,6 +3,7 @@ import { remainingRuntime } from './progress';
 import type { SortKey, ServiceFilterKey } from './queue-controls.svelte';
 import type { CollectionItem } from './collection-sync';
 import { isConstraintError } from './http';
+import { mirrorWatchedEverywhere } from './watched-mirror';
 import {
 	getAll,
 	addItem,
@@ -70,9 +71,13 @@ export async function toggleWatched(
 ): Promise<void> {
 	deps.setBusy(item.id, true);
 	try {
-		await setWatched(item.id, !item.watched_at);
+		const watched = !item.watched_at;
+		await setWatched(item.id, watched);
 		onSuccess?.();
 		await reloadQueue(deps);
+		// Your mark on any shared list with this title follows (#337). Not awaited:
+		// it's network work the person shouldn't wait on, and it's silent on failure.
+		void mirrorWatchedEverywhere([{ tmdb_id: item.tmdb_id, media_type: item.media_type, watched }]);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not update this title.');
 	} finally {
@@ -532,6 +537,9 @@ export async function bulkSetWatched(
 			await setWatched(item.id, watched);
 		}
 		await reloadQueue(deps);
+		void mirrorWatchedEverywhere(
+			items.map((item) => ({ tmdb_id: item.tmdb_id, media_type: item.media_type, watched }))
+		);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not update watched status.');
 	} finally {

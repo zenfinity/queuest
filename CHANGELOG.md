@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.52.0] — 2026-12-02
+
+### fix: watched in your queue and on your shared lists stay in step
+
+Marking a title watched in your queue didn't change your mark on the shared lists that have it, so other members never saw your initial among the watchers; marking it watched in a shared list didn't change your queue either. That broke #274's rule, "watched anywhere means watched everywhere", where everywhere means one person's memberships of a title and a shared list is one of those. Shared lists still keep each person's marks separate; this only links *your own* two records. It adds no new fields, so it doesn't depend on #336's guard.
+
+- **Queue → shared lists.** `toggleWatched` and the bulk Watched/Unwatched now also set or clear your `watch` entry on every shared list that has the title, in one pass per list (`mirrorWatchedEverywhere` in the new `lib/watched-mirror.ts`). It runs in the background, is silent on failure, and only touches your own entry.
+- **Shared list → queue.** Toggling watched on a shared card updates your queue row first (local and instant, so closing the page mid-write can't undo it), then the shared list, then any other shared lists with the title. A title that isn't in your queue still mirrors between shared lists.
+- **Reconcile on load.** Mirror writes are network pushes and can fail or happen offline, so whenever the Queue or Lists page loads your shared lists it also pushes your entry wherever it disagrees with your queue (the queue wins, so Unwatch sticks). `planWatchedSync` is the one pure rule behind all of this.
+- **One-time backfill.** The first reconcile on a device is watched-wins in both directions, so nobody loses a mark they only made in one place; it's recorded only if every list loaded and wrote cleanly, and after that the queue wins. (If a mirror write failed after an Unwatch on another device before this device's first run, that device's backfill can bring the mark back once.)
+- **Mounted views refresh.** A mirror that changes something announces it (`queuest:watched-mirrored`), so an open queue, personal lists and open shared lists reload instead of showing the old mark.
+- **Your account id is resolved once** (`getMyAccountId`, kept on the sync status as `accountId`) instead of per list per action; the Jellyfin shared-list pass uses it too. `setWatched` can carry an existing timestamp so a mark made on a shared list keeps its time in the queue.
+- Unit tests for the plan, the mirror, the reconcile and the queue hooks; an e2e spec runs queue → shared list → queue through real encrypted pushes.
+
 ## [1.51.0] — 2026-12-02
 
 ### feat: shared lists refuse writes from builds too old to keep a newer field

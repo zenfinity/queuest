@@ -56,6 +56,12 @@ export interface SyncStatus {
 	 * shared list). Everything that needs the account is paused until the person
 	 * signs in again; local data is untouched (#320). */
 	sessionExpired: boolean;
+	/** This account's own user id, once something has had to look it up (#337).
+	 * The client is only ever told its email at sign-in; the id shows up as
+	 * `ownerUserId` on lists it owns and in each list's member roster, and is
+	 * what shared items key per-member marks (`watch`, `in_library`) by. Held
+	 * here so it's resolved once, not once per list per action. */
+	accountId: string | null;
 }
 
 let status: SyncStatus = {
@@ -63,7 +69,8 @@ let status: SyncStatus = {
 	lastSyncedAt: null,
 	error: '',
 	email: null,
-	sessionExpired: false
+	sessionExpired: false,
+	accountId: null
 };
 const statusListeners: ((s: SyncStatus) => void)[] = [];
 
@@ -113,7 +120,20 @@ export async function enableSyncWithDek(dekB64url: string, email: string): Promi
 		// Swallowed deliberately — see above.
 	}
 
-	updateStatus({ email, status: 'idle', error: '', sessionExpired: false });
+	// A different account signing in on this device must not inherit the last
+	// one's id.
+	updateStatus({
+		email,
+		status: 'idle',
+		error: '',
+		sessionExpired: false,
+		...(status.email !== email ? { accountId: null } : {})
+	});
+}
+
+/** Remembers this account's user id once it's been worked out (#337). */
+export function setAccountId(accountId: string): void {
+	updateStatus({ accountId });
 }
 
 export const SESSION_EXPIRED_MESSAGE = 'Your sign-in expired. Sign in again to resume syncing.';
@@ -145,7 +165,8 @@ export async function disableSync(): Promise<void> {
 		status: 'idle',
 		error: '',
 		lastSyncedAt: null,
-		sessionExpired: false
+		sessionExpired: false,
+		accountId: null
 	});
 }
 
