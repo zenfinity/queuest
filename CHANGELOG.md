@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.49.2] — 2026-12-02
+
+### fix: ✕ in a personal list only removes the title from that list; the list header stays accurate
+
+Two bugs on the Lists page, both in how a personal list behaves once it's expanded.
+
+- **✕ no longer deletes the title from your queue (#330).** On a card or row inside a personal list, ✕ (and the detail panel's remove button) used the queue's remove, which soft-deleted the whole title: gone from the queue and from every other list it was in. Now ✕ takes the title off *that list only* and says so: its label is "Remove from {list}". Deleting from the queue entirely is still possible from the detail panel, as a separate "Delete from queue…" button that needs a second tap to confirm.
+- **The header's count and runtime stay live and match what the list shows (#331).** "12 titles · ~31h" was stored state that only a few handlers refreshed, so it went stale after removing a title or toggling a season, and it counted watched or filtered-out titles the list wasn't displaying. It's now computed from the same visible set as the list body (`visibleInList` / `summarizeList` in `queue-actions.ts`), the way the queue's summary line and shared-list headers already work. The "Nothing here yet" and share-warning copy still talk about the whole list.
+- `QueueGridView` and `QueueListView` take an optional `removeLabel` so a page can say what ✕ does.
+- New e2e spec `e2e/list-remove.spec.ts` covers both: removing from a list leaves the title in the queue, and the header drops as titles are removed or marked watched.
+
 ## [1.49.1] — 2026-11-21
 
 ### perf: rate limiting no longer writes to KV on every request

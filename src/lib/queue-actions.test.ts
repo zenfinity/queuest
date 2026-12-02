@@ -41,6 +41,8 @@ const {
 	sortByRank,
 	sortByField,
 	filterByService,
+	visibleInList,
+	summarizeList,
 	addItemToCollection,
 	removeItemFromCollection,
 	clearItemCollections,
@@ -397,6 +399,55 @@ describe('filterByService', () => {
 		expect(
 			filterByService([withA, withB, noProviders], 'not-subscribed', new Set([1])).map((i) => i.id)
 		).toEqual([2]);
+	});
+});
+
+describe('visibleInList / summarizeList (#331)', () => {
+	const AT = '2026-01-01T00:00:00.000Z';
+	const provider = { provider_id: 1, provider_name: 'A', logo_path: '' };
+	const view = {
+		showWatched: true,
+		serviceFilter: 'all' as const,
+		subscribedIds: new Set<number>()
+	};
+	const items = [
+		makeItem({ id: 1, queue_tags: { Drama: { at: AT } }, runtime_minutes: 100 }),
+		makeItem({
+			id: 2,
+			queue_tags: { Drama: { at: AT } },
+			runtime_minutes: 50,
+			watched_at: '2026-02-01T00:00:00.000Z'
+		}),
+		makeItem({ id: 3, queue_tags: { Other: { at: AT } }, runtime_minutes: 70 }),
+		makeItem({
+			id: 4,
+			queue_tags: { Drama: { at: AT } },
+			runtime_minutes: 30,
+			providers: [provider]
+		})
+	];
+
+	it('returns only the titles tagged with the list', () => {
+		expect(visibleInList(items, 'Drama', view).map((i) => i.id)).toEqual([1, 2, 4]);
+	});
+
+	it('leaves watched titles out when they are hidden, so the header stops counting them', () => {
+		const hidden = visibleInList(items, 'Drama', { ...view, showWatched: false });
+		expect(hidden.map((i) => i.id)).toEqual([1, 4]);
+		expect(summarizeList(hidden)).toEqual({ count: 2, runtime: 130 });
+	});
+
+	it('applies the service filter', () => {
+		const subscribed = visibleInList(items, 'Drama', {
+			...view,
+			serviceFilter: 'subscribed',
+			subscribedIds: new Set([1])
+		});
+		expect(subscribed.map((i) => i.id)).toEqual([4]);
+	});
+
+	it('summarizes an empty list as zero', () => {
+		expect(summarizeList([])).toEqual({ count: 0, runtime: 0 });
 	});
 });
 

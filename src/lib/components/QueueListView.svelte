@@ -22,6 +22,7 @@
 		dragBusy = false,
 		onToggle,
 		onRemove,
+		removeLabel = 'Remove',
 		onOpenDetail,
 		onToggleSelect,
 		onReorder,
@@ -44,6 +45,9 @@
 		dragBusy?: boolean;
 		onToggle: (item: WatchlistItem) => Promise<void>;
 		onRemove: (item: WatchlistItem) => Promise<void>;
+		/** What the ✕ button is called for assistive tech and the tooltip — a list
+		 * page passes "Remove from {list}" since there ✕ only unlists (#330). */
+		removeLabel?: string;
 		onOpenDetail: (item: WatchlistItem) => void;
 		onToggleSelect?: (item: WatchlistItem) => void;
 		/** Fires once a drag gesture settles, with the full new order. */
@@ -168,7 +172,8 @@
 						e.stopPropagation();
 						onRemove(item);
 					}}
-					aria-label="Remove">✕</button
+					aria-label={removeLabel}
+					title={removeLabel}>✕</button
 				>
 			</div>
 		{/if}

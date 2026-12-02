@@ -47,7 +47,8 @@
 		listCollections,
 		sortByRank,
 		sortByField,
-		filterByService,
+		visibleInList,
+		summarizeList,
 		reorderCollectionItems,
 		snapshotTagRankLocally,
 		moveCollectionItemToEdge,
@@ -62,7 +63,7 @@
 		type QueueActionDeps
 	} from '$lib/queue-actions';
 	import { startDragSession, type DragAction } from '$lib/drag-session.svelte';
-	import { DEFAULT_BUDGET_HOURS, releaseChip, remainingRuntime, hms } from '$lib/progress';
+	import { DEFAULT_BUDGET_HOURS, releaseChip, hms } from '$lib/progress';
 	import { readNumber } from '$lib/storage';
 	import { services, ensureSubscribedLoaded } from '$lib/services.svelte';
 	import { queueControls, SORT_DEFAULT_DIR, setSortBy } from '$lib/queue-controls.svelte';
@@ -145,7 +146,6 @@
 		items = await getAll();
 		queueColors = getQueueColors();
 		collections = listCollections(items, Object.keys(queueColors));
-		updateCounts();
 	}
 
 	async function removeSharedList(coll: SharedCollection) {
@@ -249,7 +249,6 @@
 				// is the correct, intended state, not a leftover to clean up.
 				items = await getAll();
 				collections = listCollections(items, Object.keys(queueColors));
-				updateCounts();
 			}
 		} finally {
 			promoting = false;
@@ -366,8 +365,21 @@
 	let loaded = $state(false);
 	let queueColors = $state<Record<string, string>>({});
 	let collections = $state<string[]>([]);
-	let collectionCounts = $state<Record<string, number>>({});
-	let collectionRuntimes = $state<Record<string, number>>({});
+	// Header count/runtime per list, derived from `items` and the same filters the
+	// list body applies (#331) — so it can't go stale after a remove or a
+	// season toggle, and it never counts titles the list is hiding. `total` is
+	// every title in the list regardless of filters, for the copy that has to
+	// talk about the whole list (empty state, promote warning).
+	const listStats = $derived.by(() => {
+		const stats: Record<string, { count: number; runtime: number; total: number }> = {};
+		for (const collection of collections) {
+			stats[collection] = {
+				...summarizeList(visibleFor(collection)),
+				total: items.filter((i) => hasActiveTag(i, collection)).length
+			};
+		}
+		return stats;
+	});
 	let items = $state<WatchlistItem[]>([]);
 	let renamingCollection = $state<string | null>(null);
 	let renameInput = $state('');
@@ -392,6 +404,12 @@
 	let reorderError = $state('');
 	let budgetHours = $state(DEFAULT_BUDGET_HOURS);
 	let detailItem = $state<WatchlistItem | null>(null);
+	// The list the open detail panel was opened from — what its ✕ acts on
+	// (#330). Null when nothing is open.
+	let detailListTag = $state<string | null>(null);
+	// Arms the "delete from my queue entirely" action in the panel footer —
+	// that's the destructive one, so it takes a second tap.
+	let deleteFromQueueArmed = $state(false);
 	// Separate from detailItem — see app/+page.svelte's identical state for why.
 	let chooseListItem = $state<WatchlistItem | null>(null);
 	let releasePopupId: number | null = $state(null);
@@ -417,14 +435,16 @@
 	// The filtered+sorted order a given personal list is currently showing —
 	// pulled out of the template's own {@const} so the drag-start snapshot
 	// below (and the template) share one definition.
+	function visibleFor(tag: string): WatchlistItem[] {
+		return visibleInList(items, tag, {
+			showWatched: queueControls.watchedOn,
+			serviceFilter: queueControls.serviceFilter,
+			subscribedIds: services.ids
+		});
+	}
+
 	function currentOrderFor(tag: string): WatchlistItem[] {
-		const filtered = filterByService(
-			(queueControls.watchedOn ? items : items.filter((i) => !i.watched_at)).filter((i) =>
-				hasActiveTag(i, tag)
-			),
-			queueControls.serviceFilter,
-			services.ids
-		);
+		const filtered = visibleFor(tag);
 		return queueControls.sortBy === 'rank'
 			? sortByRank(filtered, tag, queueControls.sortDir)
 			: sortByField(filtered, queueControls.sortBy, queueControls.sortDir);
@@ -506,8 +526,24 @@
 	async function toggle(item: WatchlistItem) {
 		await toggleWatched(item, listActionDeps);
 	}
-	async function remove(item: WatchlistItem) {
+	// ✕ inside a list means "take it off THIS list" (#330) — the title stays in
+	// the queue and in every other list. Deleting it from the queue entirely is
+	// a separate, explicitly worded action in the detail panel.
+	async function removeFromList(item: WatchlistItem, tag: string) {
+		await removeItemFromCollection(item, tag, listActionDeps);
+	}
+	async function deleteFromQueue(item: WatchlistItem) {
 		await removeQueueItem(item, listActionDeps);
+	}
+	function openDetail(item: WatchlistItem, tag: string) {
+		detailItem = item;
+		detailListTag = tag;
+		deleteFromQueueArmed = false;
+	}
+	function closeDetail() {
+		detailItem = null;
+		detailListTag = null;
+		deleteFromQueueArmed = false;
 	}
 	async function toggleSeason(item: WatchlistItem, seasonNum: number) {
 		await toggleSeasonProgress(item, seasonNum, listActionDeps);
@@ -621,7 +657,6 @@
 		}
 		updateCollectionColor(name, queueColors[name] ?? '#888888');
 		collections = listCollections(items, Object.keys(queueColors));
-		updateCounts();
 		newCollectionInput = '';
 	}
 
@@ -654,7 +689,6 @@
 			renameCollectionColor(oldName, newName);
 			queueColors = getQueueColors();
 			collections = listCollections(items, Object.keys(queueColors));
-			updateCounts();
 			renamingCollection = null;
 			renameInput = '';
 		} finally {
@@ -678,23 +712,10 @@
 			deleteCollectionColor(name);
 			queueColors = getQueueColors();
 			collections = listCollections(items, Object.keys(queueColors));
-			updateCounts();
 			deleteArmed = null;
 		} finally {
 			manageBusy = false;
 		}
-	}
-
-	function updateCounts() {
-		const counts: Record<string, number> = {};
-		const runtimes: Record<string, number> = {};
-		for (const collection of collections) {
-			const inList = items.filter((i) => hasActiveTag(i, collection));
-			counts[collection] = inList.length;
-			runtimes[collection] = inList.reduce((s, i) => s + remainingRuntime(i), 0);
-		}
-		collectionCounts = counts;
-		collectionRuntimes = runtimes;
 	}
 
 	onMount(() => {
@@ -719,7 +740,6 @@
 		(async () => {
 			items = await getAll();
 			collections = listCollections(items, Object.keys(queueColors));
-			updateCounts();
 			loaded = true;
 		})();
 
@@ -853,7 +873,8 @@
 			<div class="space-y-2">
 				{#each collections as collection (collection)}
 					{@const color = queueColors[collection] ?? '#888888'}
-					{@const count = collectionCounts[collection] ?? 0}
+					{@const stats = listStats[collection] ?? { count: 0, runtime: 0, total: 0 }}
+					{@const count = stats.count}
 					{@const isRenaming = renamingCollection === collection}
 					{@const isDeleting = deleteArmed === collection}
 					{@const isPromoting = promoteArmed === collection}
@@ -917,7 +938,7 @@
 									</span>
 									<span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
 										{count} title{count === 1 ? '' : 's'}{count > 0
-											? ` · ~${hms(collectionRuntimes[collection] ?? 0)}`
+											? ` · ~${hms(stats.runtime)}`
 											: ''}
 									</span>
 								</button>
@@ -936,7 +957,7 @@
 							<div class="border-t border-gray-100 p-3 dark:border-gray-800/60">
 								{#if sortedItems.length === 0}
 									<p class="text-xs text-gray-400 dark:text-gray-600">
-										{count === 0 ? 'Nothing here yet.' : 'Nothing matches these filters.'}
+										{stats.total === 0 ? 'Nothing here yet.' : 'Nothing matches these filters.'}
 									</p>
 								{:else if queueControls.viewMode === 'list'}
 									<QueueListView
@@ -945,8 +966,9 @@
 										busy={listItemBusy}
 										dragBusy={reorderingCollections.has(collection)}
 										onToggle={toggle}
-										onRemove={remove}
-										onOpenDetail={(item) => (detailItem = item)}
+										onRemove={(item) => removeFromList(item, collection)}
+										removeLabel="Remove from {collection}"
+										onOpenDetail={(item) => openDetail(item, collection)}
 										onReorder={async (newOrder) => {
 											reorderingCollections.add(collection);
 											try {
@@ -968,8 +990,9 @@
 										busy={listItemBusy}
 										dragBusy={reorderingCollections.has(collection)}
 										onToggle={toggle}
-										onRemove={remove}
-										onOpenDetail={(item) => (detailItem = item)}
+										onRemove={(item) => removeFromList(item, collection)}
+										removeLabel="Remove from {collection}"
+										onOpenDetail={(item) => openDetail(item, collection)}
 										onReorder={async (newOrder) => {
 											reorderingCollections.add(collection);
 											try {
@@ -1079,11 +1102,9 @@
 										Share “{collection}” with other people?
 									</p>
 									<p class="mt-1 text-gray-700 dark:text-gray-300">
-										Its {collectionCounts[collection] ?? 0} title{(collectionCounts[collection] ??
-											0) === 1
-											? ''
-											: 's'} also join a new shared list — they stay in “{collection}” here too. The
-										shared copy lives online, reachable only through this account —
+										Its {stats.total} title{stats.total === 1 ? '' : 's'} also join a new shared list
+										— they stay in “{collection}” here too. The shared copy lives online, reachable
+										only through this account —
 										<span class="font-medium"
 											>if you lose both your passphrase and your recovery code, that copy is gone
 											for good.</span
@@ -1563,7 +1584,7 @@
 		{budgetHours}
 		showSeasons={true}
 		onToggleSeason={(seasonNum) => toggleSeason(di, seasonNum)}
-		onClose={() => (detailItem = null)}
+		onClose={closeDetail}
 		{queueColors}
 		onChooseLists={() => (chooseListItem = di)}
 		onSetNote={async (notes) => {
@@ -1590,13 +1611,30 @@
 					detailItem = items.find((i) => i.id === item.id) ?? null;
 				}}>{item.watched_at ? '↩ Unwatch' : '✓ Watched'}</button
 			>
+			{#if detailListTag}
+				{@const tag = detailListTag}
+				<button
+					class="rounded-lg bg-gray-100 px-4 py-2 text-sm text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400"
+					disabled={listItemBusy.has(item.id)}
+					onclick={async () => {
+						await removeFromList(di, tag);
+						closeDetail();
+					}}>✕ Remove from {tag}</button
+				>
+			{/if}
 			<button
 				class="rounded-lg bg-gray-100 px-4 py-2 text-sm text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400"
 				disabled={listItemBusy.has(item.id)}
 				onclick={async () => {
-					await remove(di);
-					detailItem = null;
-				}}>✕ Remove</button
+					if (!deleteFromQueueArmed) {
+						deleteFromQueueArmed = true;
+						return;
+					}
+					await deleteFromQueue(di);
+					closeDetail();
+				}}
+				title="Deletes it from your queue and every list it's in"
+				>{deleteFromQueueArmed ? 'Confirm: delete from queue' : 'Delete from queue…'}</button
 			>
 		{/snippet}
 	</DetailPanel>
@@ -1604,9 +1642,8 @@
 
 <!-- ── Choose List dialog (#294-drag) — see app/+page.svelte's identical
      block for why this is separate from detailItem/DetailPanel above.
-     Tag-mutating closures also call updateCounts() so the per-list
-     count/runtime badges (#285) stay live without collapsing/reopening
-     the card. -->
+     The per-list count/runtime badges (#285) are derived from `items`, so
+     tag changes here keep them live without collapsing/reopening the card. -->
 {#if chooseListItem}
 	{@const cli = chooseListItem}
 	<ChooseListDialog
@@ -1618,21 +1655,18 @@
 			const fresh = items.find((i) => i.id === cli.id) ?? null;
 			chooseListItem = fresh;
 			if (detailItem?.id === cli.id) detailItem = fresh;
-			updateCounts();
 		}}
 		onRemoveTag={async (tag) => {
 			await removeItemFromCollection(cli, tag, listActionDeps);
 			const fresh = items.find((i) => i.id === cli.id) ?? null;
 			chooseListItem = fresh;
 			if (detailItem?.id === cli.id) detailItem = fresh;
-			updateCounts();
 		}}
 		onClearTags={async () => {
 			await clearItemCollections(cli, listActionDeps);
 			const fresh = items.find((i) => i.id === cli.id) ?? null;
 			chooseListItem = fresh;
 			if (detailItem?.id === cli.id) detailItem = fresh;
-			updateCounts();
 		}}
 		{sharedCollections}
 		activeSharedCollectionIds={sharedMembership.get(itemKey(cli))?.map((c) => c.id) ?? []}

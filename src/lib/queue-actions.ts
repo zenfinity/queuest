@@ -1,4 +1,4 @@
-import { activeQueueTags, type WatchlistItem } from './types';
+import { activeQueueTags, hasActiveTag, type WatchlistItem } from './types';
 import { remainingRuntime } from './progress';
 import type { SortKey, ServiceFilterKey } from './queue-controls.svelte';
 import type { CollectionItem } from './collection-sync';
@@ -205,6 +205,38 @@ export function filterByService(
 		(item) =>
 			item.providers.length > 0 && !item.providers.some((p) => subscribedIds.has(p.provider_id))
 	);
+}
+
+/**
+ * The titles a personal list is currently showing: everything tagged with the
+ * list, minus watched ones when they're hidden, narrowed by the service
+ * filter. One definition for the list body and its header (#331) so the count
+ * and runtime never describe titles the list isn't displaying.
+ */
+export function visibleInList(
+	items: WatchlistItem[],
+	tag: string,
+	view: {
+		showWatched: boolean;
+		serviceFilter: ServiceFilterKey;
+		subscribedIds: ReadonlySet<number>;
+	}
+): WatchlistItem[] {
+	const tagged = items.filter((i) => hasActiveTag(i, tag));
+	return filterByService(
+		view.showWatched ? tagged : tagged.filter((i) => !i.watched_at),
+		view.serviceFilter,
+		view.subscribedIds
+	);
+}
+
+/** Header numbers for a set of visible titles: how many, and the runtime still
+ * to watch across them. */
+export function summarizeList(visible: WatchlistItem[]): { count: number; runtime: number } {
+	return {
+		count: visible.length,
+		runtime: visible.reduce((sum, i) => sum + remainingRuntime(i), 0)
+	};
 }
 
 /**
