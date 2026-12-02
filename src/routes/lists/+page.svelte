@@ -17,6 +17,8 @@
 	import { copyText } from '$lib/clipboard';
 	import { WATCHED_MIRRORED_EVENT, reconcileWatched } from '$lib/watched-mirror';
 	import type { CollectionItem } from '$lib/collection-sync';
+	import type { SharedListContext } from '$lib/shared-list-context';
+	import { account } from '$lib/account.svelte';
 	import {
 		listCollections as listSharedCollections,
 		promoteCollection,
@@ -49,6 +51,7 @@
 	import {
 		listCollections,
 		buildItemChips,
+		addCollectionItemToQueue,
 		type ItemChips,
 		sortByRank,
 		sortByField,
@@ -447,6 +450,11 @@
 	let deleteFromQueueArmed = $state(false);
 	// Separate from detailItem — see app/+page.svelte's identical state for why.
 	let chooseListItem = $state<WatchlistItem | null>(null);
+	// Set when the dialog was opened from a shared list for a title that isn't in
+	// your queue (#332): `chooseListItem` is then a stand-in (negative id), and
+	// your queue copy is only made the moment you actually pick a list, so
+	// opening and cancelling adds nothing.
+	let chooseListSource = $state<CollectionItem | null>(null);
 
 	const listActionDeps: QueueActionDeps = {
 		setItems: (next) => {
@@ -606,6 +614,58 @@
 			queueColors,
 			{ sharedId: coll.id }
 		);
+	}
+
+	// What the shared lists' detail panels and drag bars need to offer the same
+	// list controls the queue has (#332).
+	const sharedListContext: SharedListContext = {
+		get queueColors() {
+			return queueColors;
+		},
+		get sharedCollections() {
+			return sharedCollections;
+		},
+		get sharedListColors() {
+			return sharedListColors;
+		},
+		membershipOf: (item) => {
+			const key = itemKey(item);
+			const row = personalByKey.get(key);
+			return {
+				personal: row ? activeQueueTags(row) : [],
+				sharedIds: (sharedMembership.get(key) ?? []).map((c) => c.id)
+			};
+		},
+		chooseLists: (item) => {
+			const row = personalByKey.get(itemKey(item));
+			if (row) {
+				chooseListSource = null;
+				chooseListItem = row;
+				return;
+			}
+			// Not in your queue: a stand-in carrying your own marks, so assigning it
+			// to another shared list seeds that list's entry from them.
+			chooseListSource = item;
+			chooseListItem = {
+				...item,
+				id: -1,
+				watched_at: account.id ? (item.watch?.[account.id] ?? null) : null,
+				watched_seasons: account.id ? (item.season_watch?.[account.id]?.seasons ?? []) : [],
+				in_library_at: account.id ? (item.in_library?.[account.id] ?? null) : null,
+				queue_tags: undefined
+			};
+		}
+	};
+
+	// The queue copy a dialog change needs: the real row, or — for a stand-in — a
+	// new one made from the shared title (carrying your own marks), once.
+	async function queueRowFor(cli: WatchlistItem): Promise<WatchlistItem | null> {
+		if (cli.id >= 0) return cli;
+		const source = chooseListSource;
+		if (!source) return null;
+		await addCollectionItemToQueue(source, listActionDeps, account.id);
+		chooseListSource = null;
+		return items.find((i) => itemKey(i) === itemKey(source)) ?? null;
 	}
 
 	// ── Read-only link ───────────────────────────────────────────────────────
@@ -1326,6 +1386,7 @@
 						<SharedListSection
 							collection={coll}
 							chipsFor={(item) => chipsForSharedItem(coll, item)}
+							listContext={sharedListContext}
 							color={sharedListColors[coll.id] ?? '#9ca3af'}
 							{budgetHours}
 							isRenaming={isRenamingShared}
@@ -1684,18 +1745,23 @@
 		existingCollections={collections}
 		{queueColors}
 		onAddTag={async (tag) => {
-			await addItemToCollection(cli, tag, listActionDeps);
-			const fresh = items.find((i) => i.id === cli.id) ?? null;
+			// A stand-in (a shared title not in your queue) gets its queue copy now.
+			const target = await queueRowFor(cli);
+			if (!target) return;
+			await addItemToCollection(target, tag, listActionDeps);
+			const fresh = items.find((i) => i.id === target.id) ?? null;
 			chooseListItem = fresh;
-			if (detailItem?.id === cli.id) detailItem = fresh;
+			if (detailItem?.id === target.id) detailItem = fresh;
 		}}
 		onRemoveTag={async (tag) => {
+			if (cli.id < 0) return; // nothing in your queue to untag yet
 			await removeItemFromCollection(cli, tag, listActionDeps);
 			const fresh = items.find((i) => i.id === cli.id) ?? null;
 			chooseListItem = fresh;
 			if (detailItem?.id === cli.id) detailItem = fresh;
 		}}
 		onClearTags={async () => {
+			if (cli.id < 0) return;
 			await clearItemCollections(cli, listActionDeps);
 			const fresh = items.find((i) => i.id === cli.id) ?? null;
 			chooseListItem = fresh;
@@ -1710,6 +1776,9 @@
 			const ok = await addItemsToSharedCollection(coll, [cli], collectionActionDeps);
 			if (ok) await loadSharedMembership();
 		}}
-		onClose={() => (chooseListItem = null)}
+		onClose={() => {
+			chooseListItem = null;
+			chooseListSource = null;
+		}}
 	/>
 {/if}

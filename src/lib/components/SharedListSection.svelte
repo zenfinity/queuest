@@ -49,6 +49,7 @@
 	import { startDragSession, type DragAction } from '$lib/drag-session.svelte';
 	import DetailPanel from '$lib/components/DetailPanel.svelte';
 	import RankingHint from '$lib/components/RankingHint.svelte';
+	import type { SharedListContext } from '$lib/shared-list-context';
 	import QueueGridView from '$lib/components/QueueGridView.svelte';
 	import SeasonChips from '$lib/components/SeasonChips.svelte';
 	import QueueListView from '$lib/components/QueueListView.svelte';
@@ -59,6 +60,7 @@
 		budgetHours,
 		footerActions,
 		chipsFor,
+		listContext,
 		isRenaming = false,
 		nameSlot,
 		newCount
@@ -76,6 +78,10 @@
 		// shared. Supplied by the Lists page, which is what knows your queue and
 		// your other shared lists; without it, cards show no chips.
 		chipsFor?: (item: CollectionItem) => ItemChips;
+		// Lets the detail panel show and change which lists a title is in, and adds
+		// "Add to list" to the drag bar (#332), as in the queue. Supplied by the
+		// Lists page; without it the panel has no List section.
+		listContext?: SharedListContext;
 		// Small "N new" activity badge shown next to the name in the header
 		// (#273 follow-up) — purely presentational, caller-computed, so it
 		// stays visible even while collapsed rather than hiding behind
@@ -506,6 +512,13 @@
 					release(() => pushBallot([itemKey(item), ...myBallot.filter((k) => k !== itemKey(item))]))
 			}
 		];
+		if (listContext) {
+			actions.push({
+				label: 'Add to list',
+				icon: '📁',
+				run: () => release(() => listContext.chooseLists(item))
+			});
+		}
 		if (myBallot.includes(itemKey(item))) {
 			actions.push({
 				label: 'Remove from my ballot',
@@ -905,8 +918,14 @@
 				: null,
 			addedByColor: addedByColor(di),
 			in_library_at: inLibraryForMe(di),
-			inLibraryElsewhere: inLibraryElsewhere(di)
+			inLibraryElsewhere: inLibraryElsewhere(di),
+			activeQueueTags: listContext?.membershipOf(di).personal
 		}}
+		queueColors={listContext?.queueColors}
+		sharedCollections={listContext?.sharedCollections}
+		activeSharedCollectionIds={listContext?.membershipOf(di).sharedIds}
+		sharedListColors={listContext?.sharedListColors}
+		onChooseLists={listContext ? () => listContext.chooseLists(di) : undefined}
 		{budgetHours}
 		showSeasons={true}
 		onToggleSeason={myUserId ? (n) => toggleSeason(di, n) : undefined}

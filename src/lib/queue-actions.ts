@@ -606,7 +606,8 @@ export async function bulkRemove(items: WatchlistItem[], deps: QueueActionDeps):
  * across identities and adds the rest. Season progress is per member on a
  * shared list (#329), so the new queue row starts from this account's own
  * `season_watch` entry when `myAccountId` is given — not from nothing, and
- * never from anyone else's.
+ * never from anyone else's — and a watched mark of mine on the list comes
+ * along too.
  */
 export async function addCollectionItemToQueue(
 	item: CollectionItem,
@@ -615,7 +616,7 @@ export async function addCollectionItemToQueue(
 ): Promise<void> {
 	try {
 		const {
-			watch: _watch,
+			watch,
 			in_library: _inLibrary,
 			in_library_at: _inLibraryAt,
 			season_watch,
@@ -630,8 +631,9 @@ export async function addCollectionItemToQueue(
 			...rest,
 			watched_seasons: myAccountId ? [...(season_watch?.[myAccountId]?.seasons ?? [])] : []
 		};
+		let id: number | null = null;
 		try {
-			await addItem(payload);
+			id = (await addItem(payload))?.id ?? null;
 		} catch (e) {
 			if (!isConstraintError(e)) throw e;
 			// Same precedent as add-actions.ts's addAndPlace: identity is
@@ -642,9 +644,14 @@ export async function addCollectionItemToQueue(
 			// revive rather than a silent no-op (see reviveItem in db.ts).
 			const existing = await getItemByTmdbId(rest.tmdb_id, rest.media_type);
 			if (existing?.deleted_at) {
-				await reviveItem(existing.id, payload);
+				id = (await reviveItem(existing.id, payload))?.id ?? existing.id;
 			}
 		}
+		// Carry my own watched mark across (#337). A queue row that looks unwatched
+		// while my entry on a shared list says watched would be "reconciled" the
+		// wrong way — the queue is the source of truth — and clear that mark.
+		const myWatchedAt = myAccountId ? watch?.[myAccountId] : undefined;
+		if (id !== null && myWatchedAt) await setWatched(id, true, myWatchedAt);
 		await reloadQueue(deps);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not add this title to your queue.');

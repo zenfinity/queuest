@@ -990,6 +990,48 @@ describe('addCollectionItemToQueue', () => {
 		expect(passed).not.toHaveProperty('season_watch');
 	});
 
+	it('carries my own watched mark into the new queue row, so the reconcile does not clear it (#337)', async () => {
+		const { deps } = makeDeps();
+		const collectionItem = makeCollectionItem({
+			tmdb_id: 44,
+			watch: {
+				me: '2026-01-02T00:00:00.000Z',
+				other: '2026-01-03T00:00:00.000Z'
+			}
+		});
+		addItem.mockResolvedValue({ id: 9 });
+		getAll.mockResolvedValue([]);
+
+		await addCollectionItemToQueue(collectionItem, deps, 'me');
+
+		expect(setWatched).toHaveBeenCalledWith(9, true, '2026-01-02T00:00:00.000Z');
+	});
+
+	it('carries it through the revive path too, and carries nothing without my mark', async () => {
+		const { deps } = makeDeps();
+		const watchedByMe = makeCollectionItem({
+			tmdb_id: 45,
+			watch: { me: '2026-01-02T00:00:00.000Z' }
+		});
+		addItem.mockRejectedValue(new DOMException('dup', 'ConstraintError'));
+		getItemByTmdbId.mockResolvedValue({
+			id: 7,
+			tmdb_id: 45,
+			media_type: 'movie',
+			deleted_at: '2024-01-01T00:00:00.000Z'
+		});
+		reviveItem.mockResolvedValue({ id: 7 });
+		getAll.mockResolvedValue([]);
+
+		await addCollectionItemToQueue(watchedByMe, deps, 'me');
+		expect(setWatched).toHaveBeenCalledWith(7, true, '2026-01-02T00:00:00.000Z');
+
+		setWatched.mockClear();
+		await addCollectionItemToQueue(makeCollectionItem({ watch: { other: 'x' } }), deps, 'me');
+		await addCollectionItemToQueue(watchedByMe, deps); // no account id
+		expect(setWatched).not.toHaveBeenCalled();
+	});
+
 	it('starts from nothing when there is no account id or no entry of mine', async () => {
 		const { deps } = makeDeps();
 		const collectionItem = makeCollectionItem({

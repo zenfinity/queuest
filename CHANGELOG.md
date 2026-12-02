@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.57.0] — 2026-12-02
+
+### feat: shared lists can see and change which of your lists a title is in
+
+Opening a title from the queue or a personal list shows a **List** section in its detail panel: chips for every list it's in, plus **Choose lists →**. Opening one from a **shared** list showed none, so from there you couldn't see whether a title was in your queue or any of your lists, or add it to one. The only way into your queue was the drag bar's **Copy to my queue** tile.
+
+- **The same List section on a shared title's panel:** chips for your personal lists that have it (from your queue row, if it's there) and your shared lists, and **Choose lists →** opens the same dialog as the queue's.
+- **A title that isn't in your queue yet works.** Picking a personal list for it makes your copy first, the way Copy to my queue does, and then tags it. Opening the dialog and cancelling adds nothing: the copy is only made when you actually pick a list. You can also assign it to another shared list from there.
+- **An "Add to list" tile on the shared drag bar,** next to Copy to my queue and the ballot tiles, as in the queue.
+- **Copying a shared title into your queue now keeps your watched mark.** Copy to my queue (and the new path above) used to start the queue row unwatched. Since #337 the queue is the source of truth for your mark, so loading the shared lists would then have cleared your watched mark on that list. The copy now carries your own mark across (and only yours).
+- The Lists page supplies what the shared list needs (your lists, your other shared lists, the Choose lists dialog) through one `SharedListContext`, instead of threading each piece down separately.
+- Not done, left as the issue's open question: whether "in my queue" should be its own chip or state in this section.
+- New e2e spec: take a title out of your queue so it lives only on a shared list, open it from there, cancel the dialog (nothing is added), then pick one of your lists and see your copy appear in it. Unit tests for the watched carry-over, including the revive path.
+
 ## [1.56.0] — 2026-12-02
 
 ### feat: the drag handle says whose title it is; tighter lists on phones
