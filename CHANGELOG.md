@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.55.0] — 2026-12-02
+
+### feat: list cards show the other lists a title is in
+
+Queue cards show which lists a title is also in: filled chips for personal lists, outlined chips for shared ones. Cards on the Lists page showed none, in personal and shared lists alike, so you couldn't tell what else a title belonged to without opening it. They now show the same chip row.
+
+- **Personal lists** pass the queue's chip data to the grid and list views. **Shared lists** show the title's personal lists (from your queue row, if it's there) and your other shared lists that have it. A title that isn't in your queue just has no personal chips.
+- **The list you're looking at is left out**, since a chip for "this list" inside it is noise. A promoted personal list and its shared twin are different things, so each still shows as a chip on the other's cards.
+- The chip logic moved out of the queue page into `buildItemChips` in `queue-actions.ts`, which the queue page now also uses.
+- New unit tests for it, and an e2e spec checking the chips on both kinds of list card.
+
 ## [1.54.0] — 2026-12-02
 
 ### feat: season progress on shared lists is yours, and visible to the list

@@ -7,6 +7,7 @@
 	import { activeQueueTags, itemKey, type WatchlistItem } from '$lib/types';
 	import {
 		reloadQueue,
+		buildItemChips,
 		toggleWatched,
 		removeQueueItem,
 		toggleSeasonProgress,
@@ -387,16 +388,7 @@
 			new Map<number, ItemChips>(
 				visibleItems.map((item) => [
 					item.id,
-					{
-						personal: activeQueueTags(item).map((name) => ({
-							name,
-							color: queueColors[name] ?? '#f97316'
-						})),
-						shared: (sharedMembership.get(itemKey(item)) ?? []).map((c) => ({
-							name: c.name,
-							color: c.color
-						}))
-					}
+					buildItemChips(item, sharedMembership.get(itemKey(item)) ?? [], queueColors)
 				])
 			)
 	);

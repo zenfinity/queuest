@@ -47,6 +47,7 @@ const {
 	sortByField,
 	filterByService,
 	visibleInList,
+	buildItemChips,
 	summarizeList,
 	addItemToCollection,
 	removeItemFromCollection,
@@ -453,6 +454,42 @@ describe('filterByService', () => {
 		expect(
 			filterByService([withA, withB, noProviders], 'not-subscribed', new Set([1])).map((i) => i.id)
 		).toEqual([2]);
+	});
+});
+
+describe('buildItemChips (#333)', () => {
+	const AT = '2026-01-01T00:00:00.000Z';
+	const item = makeItem({
+		queue_tags: { Drama: { at: AT }, Comedy: { at: AT }, Gone: { at: AT, deleted: true } }
+	});
+	const colors = { Drama: '#111111' };
+	const shared = [
+		{ id: 's1', name: 'Movie night', color: '#222222' },
+		{ id: 's2', name: 'Date night', color: '#333333' }
+	];
+
+	it('lists active personal lists (with a fallback color) and shared lists, as separate clusters', () => {
+		const chips = buildItemChips(item, shared, colors);
+		expect(chips.personal).toEqual([
+			{ name: 'Drama', color: '#111111' },
+			{ name: 'Comedy', color: '#f97316' }
+		]);
+		expect(chips.shared).toEqual([
+			{ name: 'Movie night', color: '#222222' },
+			{ name: 'Date night', color: '#333333' }
+		]);
+	});
+
+	it('leaves out the list the card is being shown in', () => {
+		const chips = buildItemChips(item, shared, colors, { personal: 'Drama', sharedId: 's1' });
+		expect(chips.personal.map((c) => c.name)).toEqual(['Comedy']);
+		expect(chips.shared.map((c) => c.name)).toEqual(['Date night']);
+	});
+
+	it('a title that is not in the queue has no personal chips', () => {
+		const chips = buildItemChips(null, shared, colors);
+		expect(chips.personal).toEqual([]);
+		expect(chips.shared).toHaveLength(2);
 	});
 });
 

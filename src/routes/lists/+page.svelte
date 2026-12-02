@@ -48,6 +48,8 @@
 	} from '$lib/queue-colors';
 	import {
 		listCollections,
+		buildItemChips,
+		type ItemChips,
 		sortByRank,
 		sortByField,
 		visibleInList,
@@ -581,6 +583,31 @@
 		await toggleSeasonProgress(item, seasonNum, listActionDeps);
 	}
 
+	// List chips on the cards (#333): the lists a title is also in, personal
+	// (filled) and shared (outlined), same as the queue's. The list being viewed
+	// is left out — a chip for "this list" inside it is just noise.
+	let personalByKey = $derived(new Map(items.map((i) => [itemKey(i), i])));
+
+	function chipsForPersonalList(tag: string, listItems: WatchlistItem[]): Map<number, ItemChips> {
+		return new Map(
+			listItems.map((item) => [
+				item.id,
+				buildItemChips(item, sharedMembership.get(itemKey(item)) ?? [], queueColors, {
+					personal: tag
+				})
+			])
+		);
+	}
+
+	function chipsForSharedItem(coll: SharedCollection, item: CollectionItem): ItemChips {
+		return buildItemChips(
+			personalByKey.get(itemKey(item)) ?? null,
+			sharedMembership.get(itemKey(item)) ?? [],
+			queueColors,
+			{ sharedId: coll.id }
+		);
+	}
+
 	// ── Read-only link ───────────────────────────────────────────────────────
 	// The account-free counterpart to Share/promote: a disposable, one-way
 	// snapshot link — no sign-in for the creator or the recipient, nothing to
@@ -948,6 +975,7 @@
 										{budgetHours}
 										busy={listItemBusy}
 										dragBusy={reorderingCollections.has(collection)}
+										chipsByItemId={chipsForPersonalList(collection, sortedItems)}
 										onToggle={toggle}
 										onRemove={(item) => removeFromList(item, collection)}
 										removeLabel="Remove from {collection}"
@@ -972,6 +1000,7 @@
 										{budgetHours}
 										busy={listItemBusy}
 										dragBusy={reorderingCollections.has(collection)}
+										chipsByItemId={chipsForPersonalList(collection, sortedItems)}
 										onToggle={toggle}
 										onRemove={(item) => removeFromList(item, collection)}
 										removeLabel="Remove from {collection}"
@@ -1295,6 +1324,7 @@
 						{@const isRenamingShared = renamingSharedId === coll.id}
 						<SharedListSection
 							collection={coll}
+							chipsFor={(item) => chipsForSharedItem(coll, item)}
 							color={sharedListColors[coll.id] ?? '#9ca3af'}
 							{budgetHours}
 							isRenaming={isRenamingShared}

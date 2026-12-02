@@ -41,7 +41,11 @@
 		WATCHED_MIRRORED_EVENT
 	} from '$lib/watched-mirror';
 	import { getLastViewed, markViewed, hasNewActivity } from '$lib/collection-activity';
-	import { addCollectionItemToQueue, type QueueActionDeps } from '$lib/queue-actions';
+	import {
+		addCollectionItemToQueue,
+		type ItemChips,
+		type QueueActionDeps
+	} from '$lib/queue-actions';
 	import { startDragSession, type DragAction } from '$lib/drag-session.svelte';
 	import DetailPanel from '$lib/components/DetailPanel.svelte';
 	import RankingHint from '$lib/components/RankingHint.svelte';
@@ -54,6 +58,7 @@
 		color,
 		budgetHours,
 		footerActions,
+		chipsFor,
 		isRenaming = false,
 		nameSlot,
 		newCount
@@ -67,6 +72,10 @@
 		// info/color-picker) into the card without this component exposing any
 		// of its internal state.
 		footerActions?: Snippet;
+		// The list chips for a title (#333): the other lists it's in, personal and
+		// shared. Supplied by the Lists page, which is what knows your queue and
+		// your other shared lists; without it, cards show no chips.
+		chipsFor?: (item: CollectionItem) => ItemChips;
 		// Small "N new" activity badge shown next to the name in the header
 		// (#273 follow-up) — purely presentational, caller-computed, so it
 		// stays visible even while collapsed rather than hiding behind
@@ -426,6 +435,11 @@
 		};
 	}
 	let viewItems = $derived(visibleItems.map(toViewItem));
+	let chipsByViewId = $derived(
+		new Map<number, ItemChips>(
+			chipsFor ? visibleItems.map((item) => [syntheticId(item), chipsFor(item)]) : []
+		)
+	);
 	let byViewId = $derived(new Map(items.map((i) => [syntheticId(i), i])));
 	// Which items have an action in flight, as the views' numeric ids.
 	let busyIds = $derived(
@@ -773,6 +787,7 @@
 			items={shownItems}
 			{budgetHours}
 			busy={busyIds}
+			chipsByItemId={chipsByViewId}
 			dragBusy={rankingBusy}
 			onToggle={toggleWatchedFromView}
 			onRemove={async () => {}}
@@ -799,6 +814,7 @@
 			items={shownItems}
 			{budgetHours}
 			busy={busyIds}
+			chipsByItemId={chipsByViewId}
 			dragBusy={rankingBusy}
 			onToggle={toggleWatchedFromView}
 			onRemove={async () => {}}

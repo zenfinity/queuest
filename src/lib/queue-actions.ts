@@ -52,6 +52,36 @@ export interface ItemChips {
 	shared: Chip[];
 }
 
+/** A shared list a title is in, as the chips need it. */
+export interface SharedListRef {
+	id: string;
+	name: string;
+	color: string;
+}
+
+/**
+ * The list chips for one title (#274 PR2, #333): personal lists from its own
+ * `queue_tags`, shared lists from what's been loaded of them. `exceptPersonal`
+ * and `exceptSharedId` leave out the list the card is being shown in — a chip
+ * saying "this list" inside that list is just noise. Pass `null` for a title
+ * that isn't in the queue: it has no personal lists.
+ */
+export function buildItemChips(
+	item: WatchlistItem | null,
+	shared: SharedListRef[],
+	queueColors: Record<string, string>,
+	except: { personal?: string; sharedId?: string } = {}
+): ItemChips {
+	return {
+		personal: (item ? activeQueueTags(item) : [])
+			.filter((name) => name !== except.personal)
+			.map((name) => ({ name, color: queueColors[name] ?? '#f97316' })),
+		shared: shared
+			.filter((c) => c.id !== except.sharedId)
+			.map((c) => ({ name: c.name, color: c.color }))
+	};
+}
+
 export async function reloadQueue(
 	deps: Pick<QueueActionDeps, 'setItems' | 'setError'>
 ): Promise<void> {
