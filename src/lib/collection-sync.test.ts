@@ -3,6 +3,7 @@ import { generateShareKey, importDek } from './crypto';
 import { gzip } from './gzip';
 import {
 	mergeCollectionWatch,
+	mergeCollectionSeasonWatch,
 	mergeCollectionItem,
 	mergeCollectionItems,
 	mergeCollectionBallots,
@@ -643,5 +644,66 @@ describe('the blob format guard (#336)', () => {
 		await expect(syncCollectionBallots(COLL, dek, {}, (b) => b)).rejects.toBeInstanceOf(
 			CollectionUpdateRequiredError
 		);
+	});
+});
+
+describe('mergeCollectionSeasonWatch (#329)', () => {
+	const e = (seasons: number[], at: string) => ({ seasons, at });
+
+	it('takes the newer entry whole within one account, so clearing a season sticks', () => {
+		const merged = mergeCollectionSeasonWatch(
+			{ [ALICE]: e([1, 2], '2026-08-01T00:00:00Z') },
+			{ [ALICE]: e([1], '2026-08-02T00:00:00Z') }
+		)!;
+		// Not a union: S2 was unmarked on the newer side and stays unmarked.
+		expect(merged[ALICE].seasons).toEqual([1]);
+	});
+
+	it('an empty list with a newer stamp beats a stale non-empty one', () => {
+		const merged = mergeCollectionSeasonWatch(
+			{ [ALICE]: e([1, 2, 3], '2026-08-01T00:00:00Z') },
+			{ [ALICE]: e([], '2026-08-05T00:00:00Z') }
+		)!;
+		expect(merged[ALICE].seasons).toEqual([]);
+	});
+
+	it('does not let one member’s progress touch another’s', () => {
+		const merged = mergeCollectionSeasonWatch(
+			{ [ALICE]: e([1], '2026-08-01T00:00:00Z') },
+			{ [BOB]: e([2, 3], '2026-08-01T00:00:01Z') }
+		)!;
+		expect(merged[ALICE].seasons).toEqual([1]);
+		expect(merged[BOB].seasons).toEqual([2, 3]);
+	});
+
+	it('keeps the local side on equal stamps, and handles either side being absent', () => {
+		const at = '2026-08-01T00:00:00Z';
+		expect(
+			mergeCollectionSeasonWatch({ [ALICE]: e([1], at) }, { [ALICE]: e([2], at) })![ALICE].seasons
+		).toEqual([1]);
+		expect(mergeCollectionSeasonWatch(undefined, { [ALICE]: e([1], at) })).toEqual({
+			[ALICE]: e([1], at)
+		});
+		expect(mergeCollectionSeasonWatch(undefined, undefined)).toBeUndefined();
+	});
+
+	it('is part of the item merge, independent of which side wins the rest of the fields', () => {
+		const older = item({
+			updated_at: '2026-08-01T00:00:00.000Z',
+			season_watch: { [ALICE]: e([1], '2026-08-03T00:00:00.000Z') }
+		});
+		const newer = item({
+			updated_at: '2026-08-02T00:00:00.000Z',
+			title: 'Renamed',
+			season_watch: { [BOB]: e([2], '2026-08-01T00:00:00.000Z') }
+		});
+		const merged = mergeCollectionItem(older, newer);
+		expect(merged.title).toBe('Renamed');
+		expect(merged.season_watch?.[ALICE]?.seasons).toEqual([1]);
+		expect(merged.season_watch?.[BOB]?.seasons).toEqual([2]);
+	});
+
+	it('this build writes format 2, which is what makes older builds refuse the list', () => {
+		expect(COLLECTION_FORMAT).toBe(2);
 	});
 });

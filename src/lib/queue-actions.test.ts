@@ -263,6 +263,28 @@ describe('toggleSeasonProgress', () => {
 		expect(state.items).toEqual(reloaded);
 	});
 
+	it('mirrors the new season list onto the shared lists that have the title (#329)', async () => {
+		const { deps } = makeDeps();
+		const item = makeItem({ id: 2, tmdb_id: 55, media_type: 'tv', watched_seasons: [1] });
+		updateShowProgress.mockResolvedValue(undefined);
+		getAll.mockResolvedValue([]);
+
+		await toggleSeasonProgress(item, 2, deps);
+
+		expect(mirrorWatchedEverywhere).toHaveBeenCalledWith([
+			{ tmdb_id: 55, media_type: 'tv', seasons: [1, 2] }
+		]);
+	});
+
+	it('does not mirror a season change that failed to save locally', async () => {
+		const { deps } = makeDeps();
+		updateShowProgress.mockRejectedValue(new Error('write failed'));
+
+		await toggleSeasonProgress(makeItem({ id: 2, media_type: 'tv' }), 1, deps);
+
+		expect(mirrorWatchedEverywhere).not.toHaveBeenCalled();
+	});
+
 	it('surfaces a failure as an error message', async () => {
 		const { state, deps } = makeDeps();
 		const item = makeItem({ id: 2, media_type: 'tv' });
@@ -908,6 +930,43 @@ describe('addCollectionItemToQueue', () => {
 		expect(state.error).toBe('');
 		expect(reviveItem).not.toHaveBeenCalled();
 		expect(getAll).toHaveBeenCalledOnce();
+	});
+
+	it('seeds the new queue row from my own season_watch entry, never anyone else’s (#329)', async () => {
+		const { deps } = makeDeps();
+		const collectionItem = makeCollectionItem({
+			tmdb_id: 43,
+			media_type: 'tv',
+			watched_seasons: [9], // the retired group array: must not be used
+			season_watch: {
+				me: { seasons: [1, 2], at: '2026-01-02T00:00:00.000Z' },
+				other: { seasons: [3, 4], at: '2026-01-02T00:00:00.000Z' }
+			}
+		});
+		addItem.mockResolvedValue({ id: 9 });
+		getAll.mockResolvedValue([]);
+
+		await addCollectionItemToQueue(collectionItem, deps, 'me');
+
+		const passed = addItem.mock.calls[0][0];
+		expect(passed.watched_seasons).toEqual([1, 2]);
+		expect(passed).not.toHaveProperty('season_watch');
+	});
+
+	it('starts from nothing when there is no account id or no entry of mine', async () => {
+		const { deps } = makeDeps();
+		const collectionItem = makeCollectionItem({
+			media_type: 'tv',
+			season_watch: { other: { seasons: [3], at: '2026-01-02T00:00:00.000Z' } }
+		});
+		addItem.mockResolvedValue({ id: 9 });
+		getAll.mockResolvedValue([]);
+
+		await addCollectionItemToQueue(collectionItem, deps);
+		await addCollectionItemToQueue(collectionItem, deps, 'me');
+
+		expect(addItem.mock.calls[0][0].watched_seasons).toEqual([]);
+		expect(addItem.mock.calls[1][0].watched_seasons).toEqual([]);
 	});
 
 	it('revives a tombstoned (previously removed) row instead of leaving it deleted', async () => {

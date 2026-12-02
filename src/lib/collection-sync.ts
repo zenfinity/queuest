@@ -11,7 +11,7 @@
 // second tombstone-and-replace machinery to keep in sync with sync.ts's, and
 // merge correctness that's easy to state because there is no local cache to
 // go stale. Worth revisiting if offline collection editing is ever wanted.
-import { itemKey, type WatchlistItem } from './types';
+import { itemKey, type WatchlistItem, type SeasonWatchEntry } from './types';
 import { apiFetch } from './api-fetch';
 import { parseBackupItemPublic, type BackupItem } from './app-state';
 import { decryptBytesWithDek, encryptBytesWithDek } from './crypto';
@@ -50,6 +50,29 @@ export function mergeCollectionWatch(
 	return merged;
 }
 
+/**
+ * Per-account season progress (#329), merged the way mergeCollectionBallots
+ * merges ballots: per account, whichever side's entry is newer wins whole. A
+ * member's seasons are one set of facts about them, and only they (on their
+ * own devices) ever write their entry, so "newer replaces older" is right —
+ * and unlike a union, clearing a season sticks. Equal stamps keep the local
+ * side. Other accounts' entries pass through untouched.
+ */
+export function mergeCollectionSeasonWatch(
+	local: Record<string, SeasonWatchEntry> | undefined,
+	remote: Record<string, SeasonWatchEntry> | undefined
+): Record<string, SeasonWatchEntry> | undefined {
+	if (!local) return remote;
+	if (!remote) return local;
+	const merged: Record<string, SeasonWatchEntry> = Object.create(null);
+	for (const key of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+		const l = local[key];
+		const r = remote[key];
+		merged[key] = !l ? r : !r ? l : r.at > l.at ? r : l;
+	}
+	return merged;
+}
+
 type MergeCandidate = BackupItem;
 
 /**
@@ -81,6 +104,7 @@ export function mergeCollectionItem(
 
 	const watch = mergeCollectionWatch(local.watch, remote.watch);
 	const in_library = mergeCollectionWatch(local.in_library, remote.in_library);
+	const season_watch = mergeCollectionSeasonWatch(local.season_watch, remote.season_watch);
 	const added_by_account_id = local.added_by_account_id ?? remote.added_by_account_id ?? null;
 
 	return {
@@ -89,6 +113,7 @@ export function mergeCollectionItem(
 		watched_seasons,
 		...(watch ? { watch } : {}),
 		...(in_library ? { in_library } : {}),
+		...(season_watch ? { season_watch } : {}),
 		added_by_account_id
 	};
 }
@@ -206,7 +231,7 @@ interface PulledCollectionBlob {
  * reload before they can edit again. The refused build loses nothing: it can
  * still view the list, and its write is rejected before anything is stored.
  */
-export const COLLECTION_FORMAT = 1;
+export const COLLECTION_FORMAT = 2;
 
 /**
  * The server refused a write because the list has moved to a newer blob format

@@ -15,6 +15,7 @@ import {
 	promoteCollection,
 	loadCollectionItems,
 	toggleCollectionWatched,
+	setCollectionSeasons,
 	markSharedInLibrary,
 	setCollectionItemNote,
 	renameSharedCollection,
@@ -347,6 +348,26 @@ describe('promoteCollection', () => {
 		expect(two.in_library).toBeUndefined();
 	});
 
+	it("turns personal season progress into the promoter's season_watch entry, not the group array (#329)", async () => {
+		const seeded = await seedLocal([{ tmdb_id: 1, queue_tag: 'Date night' }]);
+		const db = await dbMod();
+		await db.updateShowProgress(seeded[0].id, [2, 1]);
+		const items = await db.getAll();
+		const { mock, seeded: blobOf } = stubPromoteFetch();
+		vi.stubGlobal('fetch', mock);
+
+		const created = await promoteCollection('Date night', items, noop);
+
+		const { items: blob } = await decryptSeeded(blobOf()!, created!.wrappedKey);
+		const one = blob[0] as unknown as {
+			watched_seasons: number[];
+			season_watch?: Record<string, { seasons: number[] }>;
+		};
+		expect(one.watched_seasons).toEqual([]);
+		expect(Object.keys(one.season_watch ?? {})).toEqual([ALICE]);
+		expect(one.season_watch![ALICE].seasons).toEqual([1, 2]);
+	});
+
 	// #274: promotion is additive now, not a move — the personal copy stays
 	// exactly where it was, since under one-row-per-title there's nothing
 	// membership-shaped left to remove.
@@ -495,6 +516,53 @@ describe('loadCollectionItems / toggleCollectionWatched', () => {
 
 		expect(result![0].watch?.[ALICE]).toBeUndefined();
 		expect(result![0].watch?.[BOB]).toBeTruthy();
+	});
+
+	describe('setCollectionSeasons (#329)', () => {
+		it('writes only my own season entry, sorted and stamped, leaving others alone', async () => {
+			const seeded = seedItem(7);
+			(seeded as Record<string, unknown>).season_watch = {
+				[BOB]: { seasons: [1], at: '2026-08-02T00:00:00.000Z' }
+			};
+			const { mock, stored } = stubViewFetch([seeded]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			const result = await setCollectionSeasons(
+				collection(),
+				items,
+				items[0],
+				ALICE,
+				[3, 1, 3],
+				noop
+			);
+
+			const written = (
+				stored()[0] as { season_watch: Record<string, { seasons: number[]; at: string }> }
+			).season_watch;
+			expect(written[ALICE].seasons).toEqual([1, 3]);
+			expect(written[ALICE].at).toBeTruthy();
+			expect(written[BOB]).toEqual({ seasons: [1], at: '2026-08-02T00:00:00.000Z' });
+			expect(result![0].season_watch?.[ALICE]?.seasons).toEqual([1, 3]);
+		});
+
+		it('keeps an empty entry (with a stamp) when I clear my seasons, so clearing wins a merge', async () => {
+			const seeded = seedItem(8);
+			(seeded as Record<string, unknown>).season_watch = {
+				[ALICE]: { seasons: [1, 2], at: '2026-08-01T00:00:00.000Z' }
+			};
+			const { mock, stored } = stubViewFetch([seeded]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			await setCollectionSeasons(collection(), items, items[0], ALICE, [], noop);
+
+			const mine = (
+				stored()[0] as { season_watch: Record<string, { seasons: number[]; at: string }> }
+			).season_watch[ALICE];
+			expect(mine.seasons).toEqual([]);
+			expect(mine.at > '2026-08-01T00:00:00.000Z').toBe(true);
+		});
 	});
 
 	describe('markSharedInLibrary (Jellyfin check, shared-list pass)', () => {
@@ -1100,6 +1168,23 @@ describe('deleting and leaving shared lists', () => {
 		expect(byId[2].notes).toBe('my note'); // existing note kept
 		expect(byId[3].watched_at).toBeNull(); // Alice's watch mark is hers
 		expect(JSON.parse(localStorage.getItem('sq:queue:colors')!)['Movie night']).toBe('#123456');
+	});
+
+	it('carries my own season progress into a kept title, and never anyone else’s (#329)', async () => {
+		const db = await import('./db');
+		const items = [
+			sharedItem(1, {
+				season_watch: {
+					[BOB]: { seasons: [2, 1], at: '2026-08-02T00:00:00.000Z' },
+					[ALICE]: { seasons: [5], at: '2026-08-02T00:00:00.000Z' }
+				}
+			})
+		];
+
+		await keepTitlesAsPersonalList(items as never, 'Movie night', '#123456', BOB);
+
+		const [kept] = await db.getAll();
+		expect(kept.watched_seasons).toEqual([2, 1]);
 	});
 
 	it('listCollections turns an owner-deleted list into a plain list, leaves it, and hides it', async () => {

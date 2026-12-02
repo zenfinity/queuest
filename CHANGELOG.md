@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.54.0] — 2026-12-02
+
+### feat: season progress on shared lists is yours, and visible to the list
+
+On a shared list, TV titles had no season chips on their cards, and the detail panel's season chips did nothing. Behind that, a shared title had one `watched_seasons` array for the whole list: copied from whoever added it, frozen at that moment, and read by everyone as "the" progress. Per #274's rule, **watched anywhere means watched everywhere**, your season progress is one fact about you wherever the title appears, so it's now yours, and visible to the other members.
+
+- **Chips on shared cards and rows,** the same S1 / ✓S2 chips and next-season chip as the queue's (grid and list), showing *your* progress; tapping one toggles it. The shared card's remaining runtime and the list header use your progress too. The detail panel's chips toggle, and each season shows the initials of the members who've watched it, like the watcher avatars on cards.
+- **Same record as your queue.** When the title is in your queue, your queue's `watched_seasons` is the source of truth: toggling a season on a shared card, or in the queue or a personal list, changes it, and every shared list with the title gets your updated entry (the #337 mirror, extended). The queue row is written first and locally, so closing the page mid-write can't undo the tap; loading the shared lists also reconciles any list that disagrees. A title that's only on shared lists keeps your progress only there.
+- **Stored per member, merged per member.** A new `season_watch` field on shared items maps each account to `{ seasons, at }`. The newer entry per account wins whole (like ballots), so writing yours never touches anyone else's, and clearing a season sticks, which a union couldn't do (a note on the design: #329 sketched a bare `number[]`, but an array has no ordering signal to merge two of one person's devices, so each entry carries its own timestamp). Parsed through the same untrusted-input allowlist as `watch` (account keys checked, seasons whole numbers 0–1000, capped).
+- **Carry-over.** When a shared title enters your queue, `watched_seasons` starts from your own `season_watch` entry instead of empty: Copy to my queue, and a list being deleted or left. Never from anyone else's. Promoting a personal list seeds your entry from your queue progress, and the old group array is no longer written or read (values already in existing lists are simply ignored).
+- **Format 2.** This is the field the #336 guard exists for: the client now writes blob format 2 (`COLLECTION_FORMAT = 2`). Once someone on this build writes to a list, members on older builds can still view it but must reload before they can edit it. **This needs migration 0007 applied before this deploys** (it came with v1.51.0).
+- **One season chips component.** The chips markup was duplicated in the queue and Lists pages; it's now `SeasonChips.svelte`, used by both and by shared lists.
+- New e2e spec: tap a season on a shared card, see it in the queue; tap one in the queue, see it on the shared list; and the detail panel toggles.
+
 ## [1.53.0] — 2026-12-02
 
 ### refactor: shared lists use the queue's own cards and rows

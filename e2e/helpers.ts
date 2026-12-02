@@ -71,3 +71,32 @@ export async function seedItem(page: Page, title: string, queueTag?: string): Pr
 		{ t: title, tag: queueTag }
 	);
 }
+
+/** Like seedItem, but a TV title with two seasons, so season chips have something to show. */
+export async function seedTvItem(page: Page, title: string, queueTag?: string): Promise<void> {
+	await page.waitForFunction(() => Boolean((window as unknown as Partial<E2EGlobal>).__e2e));
+	await page.evaluate(
+		async ({ t, tag }: { t: string; tag: string | undefined }) => {
+			const { __e2e } = window as unknown as E2EGlobal;
+			await __e2e.addItem({
+				tmdb_id: Math.floor(Math.random() * 1_000_000),
+				media_type: 'tv',
+				title: t,
+				poster_path: null,
+				overview: null,
+				providers: [],
+				runtime_minutes: 45,
+				seasons: [1, 2].map((n) => ({
+					season_number: n,
+					episode_count: 8,
+					name: `Season ${n}`,
+					runtime_minutes: 360
+				})),
+				watched_seasons: [],
+				queue_tags: tag ? { [tag]: { at: new Date().toISOString() } } : undefined
+			});
+			await __e2e.syncNow();
+		},
+		{ t: title, tag: queueTag }
+	);
+}

@@ -114,6 +114,10 @@ export async function toggleSeasonProgress(
 	try {
 		await updateShowProgress(item.id, next);
 		await reloadQueue(deps);
+		// Your progress on any shared list with this title follows (#329).
+		void mirrorWatchedEverywhere([
+			{ tmdb_id: item.tmdb_id, media_type: item.media_type, seasons: next }
+		]);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not update season progress.');
 	}
@@ -569,19 +573,22 @@ export async function bulkRemove(items: WatchlistItem[], deps: QueueActionDeps):
  * WatchlistItem's own interface minus `id` (see types.ts's own doc comment
  * on why the collab-only fields live there instead of a separate type) — so
  * this just strips the collab-only/queue-specific fields that don't carry
- * across identities and adds the rest, resetting watched_seasons since a
- * shared list's viewing progress is the group's, not necessarily the
- * caller's own.
+ * across identities and adds the rest. Season progress is per member on a
+ * shared list (#329), so the new queue row starts from this account's own
+ * `season_watch` entry when `myAccountId` is given — not from nothing, and
+ * never from anyone else's.
  */
 export async function addCollectionItemToQueue(
 	item: CollectionItem,
-	deps: QueueActionDeps
+	deps: QueueActionDeps,
+	myAccountId?: string | null
 ): Promise<void> {
 	try {
 		const {
 			watch: _watch,
 			in_library: _inLibrary,
 			in_library_at: _inLibraryAt,
+			season_watch,
 			added_by_account_id: _addedBy,
 			queue_tags: _tags,
 			added_at: _addedAt,
@@ -589,7 +596,10 @@ export async function addCollectionItemToQueue(
 			updated_at: _updatedAt,
 			...rest
 		} = item;
-		const payload = { ...rest, watched_seasons: [] };
+		const payload = {
+			...rest,
+			watched_seasons: myAccountId ? [...(season_watch?.[myAccountId]?.seasons ?? [])] : []
+		};
 		try {
 			await addItem(payload);
 		} catch (e) {

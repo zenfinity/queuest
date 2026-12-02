@@ -23,6 +23,7 @@
 		listMembers,
 		loadCollectionItems,
 		toggleCollectionWatched,
+		setCollectionSeasons,
 		setCollectionInLibrary,
 		removeItemFromSharedCollection,
 		setCollectionItemNote,
@@ -36,7 +37,7 @@
 	import { getSyncStatus } from '$lib/sync';
 	import {
 		mirrorWatchedEverywhere,
-		setQueueWatched,
+		setQueueProgress,
 		WATCHED_MIRRORED_EVENT
 	} from '$lib/watched-mirror';
 	import { getLastViewed, markViewed, hasNewActivity } from '$lib/collection-activity';
@@ -45,6 +46,7 @@
 	import DetailPanel from '$lib/components/DetailPanel.svelte';
 	import RankingHint from '$lib/components/RankingHint.svelte';
 	import QueueGridView from '$lib/components/QueueGridView.svelte';
+	import SeasonChips from '$lib/components/SeasonChips.svelte';
 	import QueueListView from '$lib/components/QueueListView.svelte';
 
 	let {
@@ -144,11 +146,30 @@
 		return Boolean(myUserId && item.watch?.[myUserId]);
 	}
 
+	// Season progress on a shared list is per member (#329): what the chips and
+	// the remaining runtime show is YOUR entry. The group-wide array the old
+	// version read is retired.
+	function mySeasons(item: CollectionItem): number[] {
+		return myUserId ? (item.season_watch?.[myUserId]?.seasons ?? []) : [];
+	}
+
+	// Which members have watched each season, as initials, for the detail
+	// panel's Seasons section.
+	function seasonWatchersFor(item: CollectionItem): Record<number, string[]> {
+		const out: Record<number, string[]> = {};
+		for (const [userId, entry] of Object.entries(item.season_watch ?? {})) {
+			for (const season of entry.seasons) (out[season] ??= []).push(memberInitial(userId));
+		}
+		return out;
+	}
+
 	// remainingRuntime is typed for the full WatchlistItem but only reads
 	// media_type/seasons/runtime_minutes/watched_seasons — all present on a
 	// CollectionItem too (see the type comment on collection-sync.ts).
 	function rt(item: CollectionItem): number {
-		return remainingRuntime(item as unknown as Parameters<typeof remainingRuntime>[0]);
+		return remainingRuntime({ ...item, watched_seasons: mySeasons(item) } as unknown as Parameters<
+			typeof remainingRuntime
+		>[0]);
 	}
 
 	async function load() {
@@ -205,7 +226,7 @@
 		// first, locally and instantly: it's the source of truth, so if the page
 		// closes before the network write below lands, the next reconcile pushes
 		// the queue's state to this list rather than undoing what you just did.
-		await setQueueWatched(target);
+		await setQueueProgress(target);
 		const result = await toggleCollectionWatched(
 			collection,
 			items,
@@ -218,6 +239,32 @@
 			items = result;
 			// ...and onto any other shared list that has the title. This list was
 			// just written, so it's skipped.
+			void mirrorWatchedEverywhere([target], { exceptCollectionId: collection.id });
+		}
+		togglingKey = '';
+	}
+
+	// Toggles one season of YOUR progress (#329). Like watched (#337), the queue
+	// row goes first when the title is there — it's the source of truth — then
+	// your entry on this list, then any other shared list with the title.
+	async function toggleSeason(item: CollectionItem, seasonNumber: number) {
+		if (!myUserId) return;
+		const current = mySeasons(item);
+		const next = (
+			current.includes(seasonNumber)
+				? current.filter((n) => n !== seasonNumber)
+				: [...current, seasonNumber]
+		).sort((a, b) => a - b);
+		const target = { tmdb_id: item.tmdb_id, media_type: item.media_type, seasons: next };
+		togglingKey = itemKey(item);
+		await setQueueProgress(target);
+		const result = await setCollectionSeasons(collection, items, item, myUserId, next, noop);
+		if (result) {
+			items = result;
+			// The detail panel reads from detailItem, a snapshot; refresh it.
+			if (detailItem && itemKey(detailItem) === itemKey(item)) {
+				detailItem = result.find((i) => itemKey(i) === itemKey(item)) ?? detailItem;
+			}
 			void mirrorWatchedEverywhere([target], { exceptCollectionId: collection.id });
 		}
 		togglingKey = '';
@@ -374,6 +421,7 @@
 			...item,
 			id: syntheticId(item),
 			watched_at: myUserId ? (item.watch?.[myUserId] ?? null) : null,
+			watched_seasons: mySeasons(item),
 			in_library_at: Object.values(item.in_library ?? {})[0] ?? null
 		};
 	}
@@ -434,7 +482,7 @@
 			{
 				label: 'Copy to my queue',
 				icon: '📥',
-				run: () => release(() => addCollectionItemToQueue(item, queueActionDeps))
+				run: () => release(() => addCollectionItemToQueue(item, queueActionDeps, myUserId))
 			},
 			{
 				label: 'Move to top of my ballot',
@@ -523,6 +571,16 @@
 	{#if item}
 		{@render watcherAvatars(item, 'ring-2 ring-white dark:ring-gray-900')}
 	{/if}
+{/snippet}
+
+{#snippet sharedSeasons(qi: WatchlistItem)}
+	<SeasonChips
+		item={qi}
+		onToggle={(n) => {
+			const item = byViewId.get(qi.id);
+			if (item) toggleSeason(item, n);
+		}}
+	/>
 {/snippet}
 
 {#snippet sharedActionsBefore(qi: WatchlistItem)}
@@ -729,6 +787,7 @@
 				`Added by ${memberLabel(byViewId.get(qi.id)?.added_by_account_id ?? null)}`}
 			badge={sharedBadge}
 			metaExtra={sharedMeta}
+			seasonPicker={sharedSeasons}
 			actionsBefore={sharedActionsBefore}
 			removeAction={sharedRemove}
 			libraryTitle="On a list member's media server"
@@ -758,6 +817,7 @@
 			}}
 			badge={sharedBadge}
 			metaExtra={sharedMeta}
+			seasonPicker={sharedSeasons}
 			actionsBefore={sharedActionsBefore}
 			removeAction={sharedRemove}
 			libraryTitle="On a list member's media server"
@@ -821,6 +881,7 @@
 		item={{
 			...di,
 			id: syntheticId(di),
+			watched_seasons: mySeasons(di),
 			addedByEmail: di.added_by_account_id
 				? (members.find((m) => m.userId === di.added_by_account_id)?.email ?? 'A member')
 				: null,
@@ -830,6 +891,8 @@
 		}}
 		{budgetHours}
 		showSeasons={true}
+		onToggleSeason={myUserId ? (n) => toggleSeason(di, n) : undefined}
+		seasonWatchers={seasonWatchersFor(di)}
 		onClose={() => (detailItem = null)}
 		onSetNote={collection.role === 'owner' ? (notes) => setNoteAction(di, notes) : undefined}
 		onSetInLibrary={myUserId ? (inLibrary) => setInLibraryAction(di, inLibrary) : undefined}

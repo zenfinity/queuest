@@ -1,5 +1,5 @@
-// Keeps one person's watched mark in step between their queue and every shared
-// list that has the title (#337).
+// Keeps one person's progress — watched marks (#337) and season progress (#329)
+// — in step between their queue and every shared list that has the title.
 //
 // #274's rule is "watched anywhere means watched everywhere", across one
 // person's memberships of a title, and a shared list is one of those
@@ -13,10 +13,12 @@
 // When the title is in your queue, the queue is the source of truth and your
 // shared entries mirror it. Existing divergence gets one watched-wins backfill
 // per device, so nobody loses a mark they only made in one place; after that
-// the queue wins, or Unwatch would never stick.
+// the queue wins, or Unwatch would never stick. Season progress follows the same
+// rule without a backfill: its shared entry (`season_watch`) is new, so there is
+// no older divergence to protect.
 
 import { itemKey, type WatchlistItem } from './types';
-import { getAll, getItemByTmdbId, setWatched, getMeta, setMeta } from './db';
+import { getAll, getItemByTmdbId, setWatched, updateShowProgress, getMeta, setMeta } from './db';
 import { isSyncEnabled } from './sync';
 import { importDek } from './crypto';
 import {
@@ -38,7 +40,10 @@ const BACKFILL_META_KEY = 'watched_mirror_backfilled';
 export interface PersonalMark {
 	key: string;
 	id?: number;
-	watched_at: string | null;
+	/** Undefined means "not a fact I'm mirroring": leave the shared mark alone. */
+	watched_at?: string | null;
+	/** The seasons watched, when season progress is being mirrored. */
+	seasons?: number[];
 }
 
 export type WatchedSyncMode =
@@ -53,6 +58,18 @@ export interface WatchedPlan {
 	clearShared: string[];
 	/** Queue rows to mark watched (backfill only: shared was watched, queue wasn't). */
 	setPersonal: { id: number; key: string; at: string }[];
+	/** Shared-list season entries to write: my seasons, stamped. */
+	setSeasons: { key: string; seasons: number[]; at: string }[];
+}
+
+/** Season lists compared as sets: order and duplicates don't matter. */
+function normalizeSeasons(seasons: number[]): number[] {
+	return Array.from(new Set(seasons)).sort((a, b) => a - b);
+}
+function sameSeasons(a: number[], b: number[]): boolean {
+	const x = normalizeSeasons(a);
+	const y = normalizeSeasons(b);
+	return x.length === y.length && x.every((n, i) => n === y[i]);
 }
 
 /**
@@ -64,32 +81,40 @@ export function planWatchedSync(
 	shared: CollectionItem[],
 	personal: PersonalMark[],
 	myId: string,
-	mode: WatchedSyncMode
+	mode: WatchedSyncMode,
+	now: string = new Date().toISOString()
 ): WatchedPlan {
 	const byKey = new Map(personal.map((p) => [p.key, p]));
-	const plan: WatchedPlan = { setShared: [], clearShared: [], setPersonal: [] };
+	const plan: WatchedPlan = { setShared: [], clearShared: [], setPersonal: [], setSeasons: [] };
 	for (const item of shared) {
 		if (item.deleted_at) continue;
-		const mine = byKey.get(itemKey(item));
-		if (!mine) continue;
-		const sharedAt = item.watch?.[myId] ?? null;
-		const personalWatched = Boolean(mine.watched_at);
-		if (personalWatched === Boolean(sharedAt)) continue;
-
 		const key = itemKey(item);
-		if (personalWatched) {
-			plan.setShared.push({ key, at: mine.watched_at as string });
-		} else if (mode === 'backfill' && mine.id !== undefined) {
-			plan.setPersonal.push({ id: mine.id, key, at: sharedAt as string });
-		} else if (mode === 'mirror') {
-			plan.clearShared.push(key);
+		const mine = byKey.get(key);
+		if (!mine) continue;
+
+		if (mine.watched_at !== undefined) {
+			const sharedAt = item.watch?.[myId] ?? null;
+			const personalWatched = Boolean(mine.watched_at);
+			if (personalWatched !== Boolean(sharedAt)) {
+				if (personalWatched) {
+					plan.setShared.push({ key, at: mine.watched_at as string });
+				} else if (mode === 'backfill' && mine.id !== undefined) {
+					plan.setPersonal.push({ id: mine.id, key, at: sharedAt as string });
+				} else if (mode === 'mirror') {
+					plan.clearShared.push(key);
+				}
+			}
+		}
+
+		if (mine.seasons && !sameSeasons(mine.seasons, item.season_watch?.[myId]?.seasons ?? [])) {
+			plan.setSeasons.push({ key, seasons: normalizeSeasons(mine.seasons), at: now });
 		}
 	}
 	return plan;
 }
 
 function hasSharedWrites(plan: WatchedPlan): boolean {
-	return plan.setShared.length > 0 || plan.clearShared.length > 0;
+	return plan.setShared.length > 0 || plan.clearShared.length > 0 || plan.setSeasons.length > 0;
 }
 
 /** Pushes the shared-side part of a plan: one write per list, and only this
@@ -103,6 +128,7 @@ async function applyToList(
 	if (!hasSharedWrites(plan)) return;
 	const set = new Map(plan.setShared.map((s) => [s.key, s.at]));
 	const clear = new Set(plan.clearShared);
+	const seasons = new Map(plan.setSeasons.map((s) => [s.key, s]));
 	const dek = await importDek(await openCollectionKey(collection.wrappedKey), false);
 	await syncCollectionItems(
 		collection.id,
@@ -111,11 +137,26 @@ async function applyToList(
 		(merged) =>
 			merged.map((i) => {
 				const key = itemKey(i);
-				if (!set.has(key) && !clear.has(key)) return i;
-				const watch = { ...(i.watch ?? {}) };
-				if (set.has(key)) watch[myId] = set.get(key) as string;
-				else delete watch[myId];
-				return { ...i, watch };
+				let next = i;
+				if (set.has(key) || clear.has(key)) {
+					const watch = { ...(i.watch ?? {}) };
+					if (set.has(key)) watch[myId] = set.get(key) as string;
+					else delete watch[myId];
+					next = { ...next, watch };
+				}
+				const mine = seasons.get(key);
+				if (mine) {
+					// An empty list with a newer stamp is kept on purpose: it's how
+					// "I cleared my seasons" wins a merge against a stale copy.
+					next = {
+						...next,
+						season_watch: {
+							...(i.season_watch ?? {}),
+							[myId]: { seasons: mine.seasons, at: mine.at }
+						}
+					};
+				}
+				return next;
 			}),
 		collection.memberDekVersion
 	);
@@ -128,30 +169,43 @@ function announce(): void {
 export interface WatchedTarget {
 	tmdb_id: number;
 	media_type: 'movie' | 'tv';
-	watched: boolean;
+	/** Set to mirror a watched change. */
+	watched?: boolean;
+	/** Set to mirror a season-progress change: the complete list of watched seasons. */
+	seasons?: number[];
 }
 
 /**
- * Brings the queue row for a title (if there is one) to `watched`, locally and
- * at once. A change made on a shared list calls this *before* the network
- * write: the queue is the source of truth, so if the page is closed between the
- * two writes, the next reconcile pushes the queue's state to the list instead
- * of undoing what the person just did. Returns true if it changed the row.
+ * Brings the queue row for a title (if there is one) to the target state,
+ * locally and at once. A change made on a shared list calls this *before* the
+ * network write: the queue is the source of truth, so if the page is closed
+ * between the two writes, the next reconcile pushes the queue's state to the
+ * list instead of undoing what the person just did. Returns true if it changed
+ * the row.
  */
-export async function setQueueWatched(target: WatchedTarget): Promise<boolean> {
+export async function setQueueProgress(target: WatchedTarget): Promise<boolean> {
 	try {
 		const row = await getItemByTmdbId(target.tmdb_id, target.media_type);
-		if (!row || row.deleted_at || Boolean(row.watched_at) === target.watched) return false;
-		await setWatched(row.id, target.watched);
-		announce();
-		return true;
+		if (!row || row.deleted_at) return false;
+		let changed = false;
+		if (target.watched !== undefined && Boolean(row.watched_at) !== target.watched) {
+			await setWatched(row.id, target.watched);
+			changed = true;
+		}
+		if (target.seasons && !sameSeasons(target.seasons, row.watched_seasons ?? [])) {
+			await updateShowProgress(row.id, normalizeSeasons(target.seasons));
+			changed = true;
+		}
+		if (changed) announce();
+		return changed;
 	} catch {
 		return false;
 	}
 }
 
 /**
- * Makes "this title is (un)watched" true everywhere this account holds it:
+ * Makes "this title is (un)watched, at these seasons" true everywhere this
+ * account holds it:
  * brings its queue row into line if it has one, then sets or clears this
  * account's `watch` entry on every shared list that has it. Called after a
  * change in the queue (the row is already updated, so step one is a no-op) or
@@ -168,19 +222,26 @@ export async function mirrorWatchedEverywhere(
 
 		let personalChanged = false;
 		const marks: PersonalMark[] = [];
+		const now = new Date().toISOString();
 		for (const t of targets) {
 			const key = `${t.media_type}:${t.tmdb_id}`;
 			const row = await getItemByTmdbId(t.tmdb_id, t.media_type);
 			if (row && !row.deleted_at) {
-				if (Boolean(row.watched_at) !== t.watched) {
-					await setWatched(row.id, t.watched);
-					personalChanged = true;
-				}
+				if (await setQueueProgress(t)) personalChanged = true;
 				const fresh = (await getItemByTmdbId(t.tmdb_id, t.media_type)) ?? row;
-				marks.push({ key, id: fresh.id, watched_at: fresh.watched_at });
+				marks.push({
+					key,
+					id: fresh.id,
+					watched_at: fresh.watched_at,
+					seasons: fresh.watched_seasons ?? []
+				});
 			} else {
 				// Not in the queue: the shared lists are all there is to keep in step.
-				marks.push({ key, watched_at: t.watched ? new Date().toISOString() : null });
+				marks.push({
+					key,
+					...(t.watched !== undefined ? { watched_at: t.watched ? now : null } : {}),
+					...(t.seasons ? { seasons: normalizeSeasons(t.seasons) } : {})
+				});
 			}
 		}
 
@@ -235,7 +296,12 @@ export async function reconcileWatched(
 		const mode: WatchedSyncMode = backfilled ? 'mirror' : 'backfill';
 		const marks: PersonalMark[] = (await getAll())
 			.filter((i: WatchlistItem) => !i.deleted_at)
-			.map((i) => ({ key: itemKey(i), id: i.id, watched_at: i.watched_at }));
+			.map((i) => ({
+				key: itemKey(i),
+				id: i.id,
+				watched_at: i.watched_at,
+				seasons: i.watched_seasons ?? []
+			}));
 
 		let personalChanged = false;
 		let allApplied = opts.complete;

@@ -444,16 +444,26 @@ export async function promoteCollection(
 /**
  * Reshapes a personal queue item for a collection blob. Two fields change
  * meaning in the move: `watched_at` is a single user's fact, so it becomes
- * this account's entry in the per-member `watch` map, and authorship is
- * recorded explicitly since a shared item can no longer be assumed to be the
+ * this account's entry in the per-member `watch` map (season progress moves the
+ * same way, into `season_watch`), and authorship is recorded explicitly since a shared item can no longer be assumed to be the
  * reader's own. The local `id` and `queue_tags` are dropped — a collection
  * item's identity is `tmdb_id`+`media_type`, and its grouping is the
  * collection itself, not whatever personal lists it also happens to sit in.
  */
 function toCollectionItem(item: WatchlistItem, accountId: string): CollectionItem {
-	const { id: _id, queue_tags: _tags, watched_at, in_library_at, ...rest } = item;
+	const { id: _id, queue_tags: _tags, watched_at, in_library_at, watched_seasons, ...rest } = item;
 	return {
 		...rest,
+		// The group-wide season array is retired (#329): progress is per member,
+		// in `season_watch`. Nothing reads this one any more.
+		watched_seasons: [],
+		...(watched_seasons.length > 0
+			? {
+					season_watch: {
+						[accountId]: { seasons: [...watched_seasons].sort((a, b) => a - b), at: nowIso() }
+					}
+				}
+			: {}),
 		watched_at,
 		watch: watched_at ? { [accountId]: watched_at } : {},
 		// Same move as watched_at: a personal "on my server" mark becomes this
@@ -541,6 +551,48 @@ export async function toggleCollectionWatched(
 	deps: CollectionActionDeps
 ): Promise<CollectionItem[] | null> {
 	return setMyCollectionMark('watch', collection, current, item, myAccountId, watched, deps);
+}
+
+/**
+ * Sets this account's own season progress on one shared item (#329): the
+ * complete list of seasons it has watched, stamped now. Only this account's
+ * entry is written — the same per-account shape and the same reasoning as
+ * setMyCollectionMark — and an empty list is kept rather than deleted, since
+ * a newer stamp on "none" is what lets clearing win a merge against a stale
+ * copy.
+ */
+export async function setCollectionSeasons(
+	collection: SharedCollection,
+	current: CollectionItem[],
+	item: CollectionItem,
+	myAccountId: string,
+	seasons: number[],
+	deps: CollectionActionDeps
+): Promise<CollectionItem[] | null> {
+	deps.setBusy(true);
+	deps.setError('');
+	try {
+		const dekB64 = await openCollectionKey(collection.wrappedKey);
+		const dek = await importDek(dekB64, false);
+		const entry = { seasons: [...new Set(seasons)].sort((a, b) => a - b), at: nowIso() };
+		return await syncCollectionItems(
+			collection.id,
+			dek,
+			current,
+			(merged) =>
+				merged.map((i) =>
+					i.tmdb_id !== item.tmdb_id || i.media_type !== item.media_type
+						? i
+						: { ...i, season_watch: { ...(i.season_watch ?? {}), [myAccountId]: entry } }
+				),
+			collection.memberDekVersion
+		);
+	} catch (e) {
+		deps.setError(e instanceof Error ? e.message : 'Could not save that. Try again.');
+		return null;
+	} finally {
+		deps.setBusy(false);
+	}
 }
 
 /** Sets this account's own "On my media server" mark on one shared item. */
@@ -885,6 +937,7 @@ export async function keepTitlesAsPersonalList(
 		const {
 			watch,
 			in_library,
+			season_watch,
 			in_library_at: _inLibraryAt,
 			added_by_account_id: _addedBy,
 			queue_tags: _tags,
@@ -894,12 +947,12 @@ export async function keepTitlesAsPersonalList(
 			deleted_at: _deletedAt,
 			...rest
 		} = item;
-		// Season progress on a shared list is the group's, not necessarily
-		// this person's, so new personal copies start fresh (same as the
-		// "Copy to my queue" drop action, addCollectionItemToQueue).
+		// Season progress on a shared list is per member (#329): a new personal
+		// copy starts from this account's own entry, never anyone else's (same as
+		// the "Copy to my queue" drop action, addCollectionItemToQueue).
 		const payload = {
 			...rest,
-			watched_seasons: [],
+			watched_seasons: myId ? [...(season_watch?.[myId]?.seasons ?? [])] : [],
 			queue_tags: soloTagMap(listName, nowIso())
 		};
 		let id: number;
