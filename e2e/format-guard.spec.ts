@@ -34,10 +34,11 @@ test('a writer below the list’s format is refused with 426 and nothing is over
 	const version = Number(read.headers()['x-sync-version']);
 	const body = Buffer.alloc(64, 7);
 
-	// A newer build writes first and raises the list to format 2.
+	// The app wrote the list at its own format when it was promoted. A newer
+	// build than this one writes next and raises the list past it.
 	const newer = await page.request.put(`${url}?version=${version}`, {
 		data: body,
-		headers: { 'X-Collection-Format': '2', 'Content-Type': 'application/octet-stream' }
+		headers: { 'X-Collection-Format': '99', 'Content-Type': 'application/octet-stream' }
 	});
 	expect(newer.status()).toBe(200);
 
@@ -48,7 +49,7 @@ test('a writer below the list’s format is refused with 426 and nothing is over
 		headers: { 'Content-Type': 'application/octet-stream' }
 	});
 	expect(older.status()).toBe(426);
-	expect(older.headers()['x-collection-min-format']).toBe('2');
+	expect(older.headers()['x-collection-min-format']).toBe('99');
 
 	// Reading still works for everyone, and shows the newer build's write.
 	const after = await page.request.get(url);
@@ -59,7 +60,7 @@ test('a writer below the list’s format is refused with 426 and nothing is over
 	// A same-format writer with a stale version is still an ordinary conflict.
 	const stale = await page.request.put(`${url}?version=${version}`, {
 		data: body,
-		headers: { 'X-Collection-Format': '2', 'Content-Type': 'application/octet-stream' }
+		headers: { 'X-Collection-Format': '99', 'Content-Type': 'application/octet-stream' }
 	});
 	expect(stale.status()).toBe(409);
 });

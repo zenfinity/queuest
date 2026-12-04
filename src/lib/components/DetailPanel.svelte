@@ -57,7 +57,6 @@
 		budgetHours,
 		showSeasons,
 		onToggleSeason,
-		seasonWatchers,
 		onClose,
 		footer,
 		queueColors = {},
@@ -72,9 +71,6 @@
 		budgetHours: number;
 		showSeasons: boolean;
 		onToggleSeason?: (seasonNumber: number) => void;
-		/** Shared lists (#329): season number -> initials of the members who have
-		 * watched it, shown beside the chip. Omitted where progress is just yours. */
-		seasonWatchers?: Record<number, string[]>;
 		onClose: () => void;
 		footer: Snippet<[DetailPanelItem]>;
 		/** Colors for the personal-list chips below, keyed by list name. */
@@ -602,17 +598,6 @@
 									<span class="text-xs text-gray-500 dark:text-gray-400"
 										>{season.episode_count} eps</span
 									>
-									{#if seasonWatchers?.[season.season_number]?.length}
-										<div class="flex -space-x-1.5" title="Watched by">
-											{#each seasonWatchers[season.season_number] as initial, i (i)}
-												<span
-													class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-orange-200 text-[9px] font-semibold text-orange-800 ring-2 ring-white dark:bg-orange-900/50 dark:text-orange-300 dark:ring-gray-900"
-												>
-													{initial}
-												</span>
-											{/each}
-										</div>
-									{/if}
 								</div>
 							{/each}
 							{#if chip}

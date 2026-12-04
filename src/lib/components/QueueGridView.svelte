@@ -35,7 +35,6 @@
 		handleTitle,
 		highlight,
 		badge,
-		metaExtra,
 		actionsBefore,
 		removeAction,
 		libraryTitle = 'On your media server'
@@ -89,8 +88,6 @@
 		highlight?: (item: WatchlistItem) => boolean;
 		/** A small badge: over the poster's corner in the grid, beside the title in the list. */
 		badge?: Snippet<[WatchlistItem, 'grid' | 'row']>;
-		/** Appended to the type/providers row (e.g. who has watched it). */
-		metaExtra?: Snippet<[WatchlistItem]>;
 		/** Buttons placed before Watched in the action row. */
 		actionsBefore?: Snippet<[WatchlistItem]>;
 		/** Replaces the ✕ button entirely (it can render nothing). */
@@ -284,7 +281,6 @@
 					</div>
 				{/if}
 			{/if}
-			{#if metaExtra}{@render metaExtra(item)}{/if}
 		</div>
 		<!-- List chips (#274 PR2) — personal (filled) and shared-derived
 		     (outlined) rendered as visually distinct clusters, since a

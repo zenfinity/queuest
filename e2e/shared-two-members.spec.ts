@@ -7,7 +7,9 @@ import { uniqueEmail, signUp, seedItem } from './helpers';
 // to a unit test and obvious with a second person looking at the same list. So:
 // one account shares a list and invites another through the real invite link;
 // the second joins in their own browser; both see the same titles; and what one
-// marks watched shows up for the other.
+// marks watched is watched for the other (#342: a shared list has one watched
+// state, not one per member), reaches the owner's own queue, and unwatching it
+// sticks.
 
 async function sharedSection(page: Page) {
 	return page.locator('section', { has: page.getByRole('heading', { name: 'Shared Lists' }) });
@@ -20,7 +22,7 @@ async function expandShared(page: Page, list: string) {
 	return shared;
 }
 
-test('a second member joins a shared list, sees its titles, and their watched mark shows to the owner', async ({
+test('a second member’s watched mark is the whole list’s: the owner sees it, their queue follows, and an unwatch sticks', async ({
 	browser
 }) => {
 	test.setTimeout(120_000);
@@ -65,20 +67,46 @@ test('a second member joins a shared list, sees its titles, and their watched ma
 	await cardOne.getByRole('button', { name: '✓ Watched', exact: true }).click();
 	await expect(memberShared.getByText('Joint Title One')).not.toBeVisible();
 
-	// The owner, looking at the same list, sees the member's watcher avatar on that
-	// title. It is read from the list on open, so look until the push has landed.
+	// The owner, looking at the same list, sees it watched too: there is one
+	// watched state per title, so it is hidden for the owner as well, and the
+	// list says so. It is read from the list on open, so look until the push has
+	// landed. There is no per-member "Watched by" anywhere.
 	await expect(async () => {
 		shared = await expandShared(owner, list);
-		await expect(shared.getByText('Joint Title One').first()).toBeVisible({ timeout: 8000 });
-		// "Watched by" avatars: one entry (the member's), and the owner has not
-		// watched it themselves.
-		await expect(shared.getByTitle('Watched by').first()).toBeVisible({ timeout: 8000 });
+		await expect(shared.getByText('Joint Title Two').first()).toBeVisible({ timeout: 8000 });
+		await expect(shared.getByText('Joint Title One')).not.toBeVisible();
+		await expect(shared.getByRole('button', { name: '1 watched hidden' })).toBeVisible({
+			timeout: 8000
+		});
 	}).toPass({ timeout: 50_000 });
-	// The title the member did not touch has no watchers.
-	const cardTwo = shared
-		.locator('div', { has: owner.getByText('Joint Title Two', { exact: true }) })
+	await expect(shared.getByTitle('Watched by')).toHaveCount(0);
+
+	// The owner's own queue has the title too (it stayed there when the list was
+	// shared), and follows the list: it is watched, so the queue hides it.
+	await expect(async () => {
+		await owner.goto('/app');
+		await expect(owner.getByText('Joint Title Two').first()).toBeVisible({ timeout: 8000 });
+		await expect(owner.getByRole('button', { name: '1 watched hidden' })).toBeVisible({
+			timeout: 8000
+		});
+	}).toPass({ timeout: 50_000 });
+	await expect(owner.getByText('Joint Title One')).not.toBeVisible();
+
+	// The owner changes their mind in the queue. An unwatch sticks: it reaches the
+	// list, and the member, who marked it watched in the first place, sees the
+	// title unwatched again.
+	await owner.getByRole('button', { name: '1 watched hidden' }).click();
+	const ownerCardOne = owner
+		.locator('div', { has: owner.getByText('Joint Title One', { exact: true }) })
 		.last();
-	await expect(cardTwo.getByTitle('Watched by')).toHaveCount(0);
+	await ownerCardOne.getByRole('button', { name: /Unwatch/ }).click();
+	await expect(ownerCardOne.getByRole('button', { name: /Unwatch/ })).toHaveCount(0);
+	await owner.waitForLoadState('networkidle');
+
+	await expect(async () => {
+		const again = await expandShared(member, list);
+		await expect(again.getByText('Joint Title One').first()).toBeVisible({ timeout: 8000 });
+	}).toPass({ timeout: 50_000 });
 
 	await ownerContext.close();
 	await memberContext.close();

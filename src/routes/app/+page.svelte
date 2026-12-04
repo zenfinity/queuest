@@ -502,7 +502,6 @@
 	async function loadSharedMembership() {
 		const grouped: Record<string, { id: string; name: string; color: string }[]> = {};
 		const loaded: { collection: SharedCollection; items: CollectionItem[] }[] = [];
-		let complete = true;
 		for (const coll of sharedCollections) {
 			let failed = false;
 			const { items: collItems } = await loadCollectionItems(coll, {
@@ -511,8 +510,7 @@
 					if (e) failed = true;
 				}
 			});
-			if (failed) complete = false;
-			else loaded.push({ collection: coll, items: collItems });
+			if (!failed) loaded.push({ collection: coll, items: collItems });
 			const color = sharedListColors[coll.id] ?? sharedListColor(coll);
 			for (const ci of collItems) {
 				const key = itemKey(ci);
@@ -520,10 +518,11 @@
 			}
 		}
 		sharedMembership = new Map(Object.entries(grouped));
-		// Every list is in hand: bring my own watched marks on them in line with
-		// the queue (#337). It announces on WATCHED_MIRRORED_EVENT if it changed
-		// the queue, which reloads below.
-		void reconcileWatched(loaded, { complete });
+		// Every list is in hand: make each title's watched state and seasons agree
+		// with whichever holder, queue or list, changed them last (#337, #342). It
+		// announces on WATCHED_MIRRORED_EVENT if it changed the queue, which
+		// reloads below.
+		void reconcileWatched(loaded);
 	}
 
 	onMount(() => {

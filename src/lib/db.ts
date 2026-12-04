@@ -574,10 +574,17 @@ async function mutateItem(
  * made on a shared list becoming the queue's) instead of restamping it now.
  * Either way the row's `watched_state_at` records when the state changed (#342),
  * which is the one thing an unwatch has no `watched_at` to say. */
-export async function setWatched(id: number, watched: boolean, at?: string): Promise<void> {
+export async function setWatched(
+	id: number,
+	watched: boolean,
+	at?: string,
+	/** When this state was set, if not now: a state taken from a shared list
+	 * carries that list's stamp (#342), which is how an unwatch keeps its time. */
+	stateAt?: string
+): Promise<void> {
 	return mutateItem(id, (item, now) => {
 		item.watched_at = watched ? (at ?? now) : null;
-		item.watched_state_at = watched ? (at ?? now) : now;
+		item.watched_state_at = stateAt ?? (watched ? (at ?? now) : now);
 	});
 }
 
@@ -812,12 +819,18 @@ export async function setTagRank(tag: string, orderedIds: number[]): Promise<voi
 	});
 }
 
-export async function updateShowProgress(id: number, watchedSeasons: number[]): Promise<void> {
+export async function updateShowProgress(
+	id: number,
+	watchedSeasons: number[],
+	/** When this progress was set, if not now (a state taken from a shared list
+	 * carries that list's stamp, #342). */
+	at?: string
+): Promise<void> {
 	return mutateItem(id, (item, now) => {
 		item.watched_seasons = watchedSeasons;
 		// Stamped so a cleared season can win a sync merge instead of being
 		// unioned back by a stale copy (#342; see mergeSeasons in sync.ts).
-		item.watched_seasons_at = now;
+		item.watched_seasons_at = at ?? now;
 	});
 }
 

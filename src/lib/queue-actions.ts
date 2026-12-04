@@ -2,7 +2,11 @@ import { activeQueueTags, hasActiveTag, type WatchlistItem } from './types';
 import { remainingRuntime } from './progress';
 import type { HiddenCounts } from './hidden-titles';
 import type { SortKey, ServiceFilterKey } from './queue-controls.svelte';
-import type { CollectionItem } from './collection-sync';
+import {
+	effectiveSharedSeasons,
+	effectiveSharedWatch,
+	type CollectionItem
+} from './collection-sync';
 import { isConstraintError } from './http';
 import { mirrorWatchedEverywhere } from './watched-mirror';
 import {
@@ -622,23 +626,22 @@ export async function bulkRemove(items: WatchlistItem[], deps: QueueActionDeps):
  * WatchlistItem's own interface minus `id` (see types.ts's own doc comment
  * on why the collab-only fields live there instead of a separate type) — so
  * this just strips the collab-only/queue-specific fields that don't carry
- * across identities and adds the rest. Season progress is per member on a
- * shared list (#329), so the new queue row starts from this account's own
- * `season_watch` entry when `myAccountId` is given — not from nothing, and
- * never from anyone else's — and a watched mark of mine on the list comes
- * along too.
+ * across identities and adds the rest. Watched and season progress are the
+ * list's own (#342), so the new queue row starts from them, with their stamps,
+ * and agrees with the list from the moment it exists.
  */
 export async function addCollectionItemToQueue(
 	item: CollectionItem,
-	deps: QueueActionDeps,
-	myAccountId?: string | null
+	deps: QueueActionDeps
 ): Promise<void> {
 	try {
 		const {
-			watch,
+			watch: _watch,
 			in_library: _inLibrary,
 			in_library_at: _inLibraryAt,
-			season_watch,
+			season_watch: _seasonWatch,
+			shared_watch: _sharedWatch,
+			shared_seasons: _sharedSeasons,
 			added_by_account_id: _addedBy,
 			queue_tags: _tags,
 			added_at: _addedAt,
@@ -646,9 +649,11 @@ export async function addCollectionItemToQueue(
 			updated_at: _updatedAt,
 			...rest
 		} = item;
+		const seasons = effectiveSharedSeasons(item);
 		const payload = {
 			...rest,
-			watched_seasons: myAccountId ? [...(season_watch?.[myAccountId]?.seasons ?? [])] : []
+			watched_seasons: seasons ? [...seasons.seasons] : [],
+			...(seasons ? { watched_seasons_at: seasons.at } : {})
 		};
 		let id: number | null = null;
 		try {
@@ -666,11 +671,11 @@ export async function addCollectionItemToQueue(
 				id = (await reviveItem(existing.id, payload))?.id ?? existing.id;
 			}
 		}
-		// Carry my own watched mark across (#337). A queue row that looks unwatched
-		// while my entry on a shared list says watched would be "reconciled" the
-		// wrong way — the queue is the source of truth — and clear that mark.
-		const myWatchedAt = myAccountId ? watch?.[myAccountId] : undefined;
-		if (id !== null && myWatchedAt) await setWatched(id, true, myWatchedAt);
+		// Carry the list's watched state across (#337, #342), with its stamp. A queue
+		// row that looks unwatched while the list says watched would otherwise be
+		// reconciled the wrong way round.
+		const watched = effectiveSharedWatch(item);
+		if (id !== null && watched?.watched) await setWatched(id, true, watched.at);
 		await reloadQueue(deps);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not add this title to your queue.');

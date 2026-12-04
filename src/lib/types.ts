@@ -116,6 +116,18 @@ export interface WatchlistItem {
 	// and so that clearing it (an empty `seasons` with a newer `at`) wins a merge
 	// instead of being resurrected by a stale copy.
 	season_watch?: Record<string, SeasonWatchEntry>;
+	// The list-wide watched state (#342): one value for the whole list, the same
+	// for every member, replacing the per-account `watch` map above. It carries
+	// its own timestamp so that both "watched" and "unwatched" survive a merge
+	// (a bare flag can't express a clear): the newer `at` wins, and on a tie
+	// unwatched does. Absent on lists from before it existed; read it through
+	// effectiveSharedWatch in collection-sync.ts, which derives it from the legacy
+	// `watch` map until someone acts.
+	shared_watch?: SharedWatchEntry;
+	// The list-wide season progress (#342), the same idea for `season_watch`:
+	// the complete list of watched seasons, newest `at` wins whole, so clearing a
+	// season sticks. Read it through effectiveSharedSeasons.
+	shared_seasons?: SharedSeasonsEntry;
 	// Which account originally added this title. Attribution, not edit
 	// tracking — kept stable across merges rather than following whichever
 	// side wins the field-group LWW.
@@ -124,6 +136,18 @@ export interface WatchlistItem {
 
 /** One member's season progress on a shared item — see `season_watch`. */
 export interface SeasonWatchEntry {
+	seasons: number[];
+	at: string;
+}
+
+/** A shared item's list-wide watched state — see `shared_watch`. */
+export interface SharedWatchEntry {
+	watched: boolean;
+	at: string;
+}
+
+/** A shared item's list-wide season progress — see `shared_seasons`. */
+export interface SharedSeasonsEntry {
 	seasons: number[];
 	at: string;
 }

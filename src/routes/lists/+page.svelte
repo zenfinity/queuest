@@ -18,7 +18,11 @@
 	import { isSyncEnabled } from '$lib/sync';
 	import { copyText } from '$lib/clipboard';
 	import { WATCHED_MIRRORED_EVENT, reconcileWatched } from '$lib/watched-mirror';
-	import type { CollectionItem } from '$lib/collection-sync';
+	import {
+		effectiveSharedWatch,
+		sharedSeasonList,
+		type CollectionItem
+	} from '$lib/collection-sync';
 	import type { SharedListContext } from '$lib/shared-list-context';
 	import { account } from '$lib/account.svelte';
 	import {
@@ -257,7 +261,6 @@
 	async function loadSharedMembership() {
 		const grouped: Record<string, { id: string; name: string; color: string }[]> = {};
 		const loaded: { collection: SharedCollection; items: CollectionItem[] }[] = [];
-		let complete = true;
 		for (const coll of sharedCollections) {
 			let failed = false;
 			const { items: collItems } = await loadCollectionItems(coll, {
@@ -266,8 +269,7 @@
 					if (e) failed = true;
 				}
 			});
-			if (failed) complete = false;
-			else loaded.push({ collection: coll, items: collItems });
+			if (!failed) loaded.push({ collection: coll, items: collItems });
 			const color = sharedListColors[coll.id] ?? sharedListColor(coll);
 			for (const ci of collItems) {
 				const key = itemKey(ci);
@@ -275,9 +277,10 @@
 			}
 		}
 		sharedMembership = new Map(Object.entries(grouped));
-		// Bring my own watched marks on these lists in line with my queue (#337);
-		// announces on WATCHED_MIRRORED_EVENT if it changed the queue.
-		void reconcileWatched(loaded, { complete });
+		// Make each title's watched state and seasons agree with whichever holder,
+		// queue or list, changed them last (#337, #342); announces on
+		// WATCHED_MIRRORED_EVENT if it changed the queue.
+		void reconcileWatched(loaded);
 	}
 
 	// A watched mark made on a shared list can change the queue, and the reverse
@@ -715,14 +718,16 @@
 				chooseListItem = row;
 				return;
 			}
-			// Not in your queue: a stand-in carrying your own marks, so assigning it
-			// to another shared list seeds that list's entry from them.
+			// Not in your queue: a stand-in carrying the list's watched state and
+			// seasons (#342), so assigning it to another shared list seeds that
+			// list's entry from them.
 			chooseListSource = item;
+			const watched = effectiveSharedWatch(item);
 			chooseListItem = {
 				...item,
 				id: -1,
-				watched_at: account.id ? (item.watch?.[account.id] ?? null) : null,
-				watched_seasons: account.id ? (item.season_watch?.[account.id]?.seasons ?? []) : [],
+				watched_at: watched?.watched ? watched.at : null,
+				watched_seasons: sharedSeasonList(item),
 				in_library_at: account.id ? (item.in_library?.[account.id] ?? null) : null,
 				queue_tags: undefined
 			};
@@ -735,7 +740,7 @@
 		if (cli.id >= 0) return cli;
 		const source = chooseListSource;
 		if (!source) return null;
-		await addCollectionItemToQueue(source, listActionDeps, account.id);
+		await addCollectionItemToQueue(source, listActionDeps);
 		chooseListSource = null;
 		return items.find((i) => itemKey(i) === itemKey(source)) ?? null;
 	}

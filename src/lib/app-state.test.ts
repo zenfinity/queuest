@@ -527,6 +527,92 @@ describe('watch / added_by_account_id (#188 — collection blob fields)', () => 
 	});
 });
 
+describe('shared_watch / shared_seasons (#342 — list-wide state)', () => {
+	function parse(extra: Record<string, unknown>) {
+		const result = deserializeAppState({
+			version: APP_STATE_VERSION,
+			items: [
+				{
+					tmdb_id: 1,
+					media_type: 'tv',
+					title: 'T',
+					poster_path: null,
+					overview: null,
+					providers: [],
+					runtime_minutes: 45,
+					seasons: [],
+					watched_seasons: [],
+					added_at: '2026-01-01T00:00:00Z',
+					watched_at: null,
+					...extra
+				}
+			],
+			prefs: {}
+		});
+		return result.items[0];
+	}
+	const AT = '2026-08-01T00:00:00.000Z';
+
+	it('round-trips a watched state, including an unwatch', () => {
+		expect(parse({ shared_watch: { watched: true, at: AT } }).shared_watch).toEqual({
+			watched: true,
+			at: AT
+		});
+		expect(parse({ shared_watch: { watched: false, at: AT } }).shared_watch).toEqual({
+			watched: false,
+			at: AT
+		});
+	});
+
+	it('drops a watched state with no boolean or no valid stamp', () => {
+		for (const bad of [
+			{ watched: 'yes', at: AT },
+			{ watched: true, at: 'soon' },
+			{ watched: true },
+			{ at: AT },
+			[true, AT],
+			'watched',
+			null
+		]) {
+			expect('shared_watch' in parse({ shared_watch: bad })).toBe(false);
+		}
+	});
+
+	it('round-trips a season list, sorted and de-duplicated, and keeps an empty one', () => {
+		expect(parse({ shared_seasons: { seasons: [3, 1, 3, 2], at: AT } }).shared_seasons).toEqual({
+			seasons: [1, 2, 3],
+			at: AT
+		});
+		expect(parse({ shared_seasons: { seasons: [], at: AT } }).shared_seasons).toEqual({
+			seasons: [],
+			at: AT
+		});
+	});
+
+	it('filters season numbers to whole numbers in range and caps the list', () => {
+		const out = parse({
+			shared_seasons: { seasons: [0, 1.5, -1, 2, 1001, 'x', null, 3], at: AT }
+		}).shared_seasons;
+		expect(out?.seasons).toEqual([0, 2, 3]);
+		const long = Array.from({ length: 300 }, (_, i) => i);
+		expect(
+			parse({ shared_seasons: { seasons: long, at: AT } }).shared_seasons?.seasons
+		).toHaveLength(100);
+	});
+
+	it('drops a season list with no valid stamp or no list', () => {
+		for (const bad of [{ seasons: [1], at: 'soon' }, { seasons: 'x', at: AT }, { at: AT }, 'x']) {
+			expect('shared_seasons' in parse({ shared_seasons: bad })).toBe(false);
+		}
+	});
+
+	it('leaves both absent when the payload has neither, as from an older build', () => {
+		const item = parse({});
+		expect('shared_watch' in item).toBe(false);
+		expect('shared_seasons' in item).toBe(false);
+	});
+});
+
 describe('watched_state_at / watched_seasons_at (#342 — state-change stamps)', () => {
 	function parse(extra: Record<string, unknown>) {
 		const result = deserializeAppState({

@@ -75,6 +75,33 @@ describe('hasNewActivity', () => {
 		});
 		expect(hasNewActivity(i, '2026-08-05T00:00:00.000Z')).toBe(false);
 	});
+
+	it('flags a list-wide watched state set after the watermark, watched or unwatched (#342)', () => {
+		for (const watched of [true, false]) {
+			const i = item({
+				added_at: '2026-08-01T00:00:00.000Z',
+				shared_watch: { watched, at: '2026-08-10T00:00:00.000Z' }
+			});
+			expect(hasNewActivity(i, '2026-08-05T00:00:00.000Z')).toBe(true);
+		}
+	});
+
+	it('does not flag a list-wide state set before the watermark', () => {
+		const i = item({
+			added_at: '2026-08-01T00:00:00.000Z',
+			shared_watch: { watched: true, at: '2026-08-02T00:00:00.000Z' }
+		});
+		expect(hasNewActivity(i, '2026-08-05T00:00:00.000Z')).toBe(false);
+	});
+
+	it('ignores the old per-member marks once the list has its own state', () => {
+		const i = item({
+			added_at: '2026-08-01T00:00:00.000Z',
+			watch: { alice: '2026-08-10T00:00:00.000Z' },
+			shared_watch: { watched: true, at: '2026-08-02T00:00:00.000Z' }
+		});
+		expect(hasNewActivity(i, '2026-08-05T00:00:00.000Z')).toBe(false);
+	});
 });
 
 describe('countNewActivity', () => {

@@ -33,6 +33,9 @@ import {
 	syncCollectionBallots,
 	fetchCollectionState,
 	MAX_BALLOT_SIZE,
+	effectiveSharedSeasons,
+	effectiveSharedWatch,
+	stampAfter,
 	type CollectionItem,
 	type BallotEntry
 } from './collection-sync';
@@ -442,13 +445,16 @@ export async function promoteCollection(
 }
 
 /**
- * Reshapes a personal queue item for a collection blob. Two fields change
- * meaning in the move: `watched_at` is a single user's fact, so it becomes
- * this account's entry in the per-member `watch` map (season progress moves the
- * same way, into `season_watch`), and authorship is recorded explicitly since a shared item can no longer be assumed to be the
- * reader's own. The local `id` and `queue_tags` are dropped — a collection
- * item's identity is `tmdb_id`+`media_type`, and its grouping is the
- * collection itself, not whatever personal lists it also happens to sit in.
+ * Reshapes a personal queue item for a collection blob. Watched and season
+ * progress become the list-wide state (#342): a title that's watched in the
+ * queue starts the new list watched, stamped with when the queue's state last
+ * changed, and likewise its seasons. The old per-member maps aren't written
+ * any more. Authorship is recorded explicitly, since a shared item can no
+ * longer be assumed to be the reader's own. The local `id` and `queue_tags`
+ * are dropped — a collection item's identity is `tmdb_id`+`media_type`, and
+ * its grouping is the collection itself, not whatever personal lists it also
+ * happens to sit in — and so are the row's own state-change stamps, which
+ * describe the row, not the shared item.
  */
 function toCollectionItem(item: WatchlistItem, accountId: string): CollectionItem {
 	const {
@@ -457,27 +463,26 @@ function toCollectionItem(item: WatchlistItem, accountId: string): CollectionIte
 		watched_at,
 		in_library_at,
 		watched_seasons,
-		// The queue row's own state-change stamps (#342) describe the row, not the
-		// shared item, and mustn't leak into the list's blob.
-		watched_state_at: _stateAt,
-		watched_seasons_at: _seasonsAt,
+		watched_state_at,
+		watched_seasons_at,
 		...rest
 	} = item;
 	return {
 		...rest,
-		// The group-wide season array is retired (#329): progress is per member,
-		// in `season_watch`. Nothing reads this one any more.
+		// The group-wide season array is retired (#329): progress is `shared_seasons`
+		// now. Nothing reads this one any more.
 		watched_seasons: [],
+		...(watched_at ? { shared_watch: { watched: true, at: watched_state_at ?? watched_at } } : {}),
 		...(watched_seasons.length > 0
 			? {
-					season_watch: {
-						[accountId]: { seasons: [...watched_seasons].sort((a, b) => a - b), at: nowIso() }
+					shared_seasons: {
+						seasons: [...watched_seasons].sort((a, b) => a - b),
+						at: watched_seasons_at ?? nowIso()
 					}
 				}
 			: {}),
 		watched_at,
-		watch: watched_at ? { [accountId]: watched_at } : {},
-		// Same move as watched_at: a personal "on my server" mark becomes this
+		// A personal "on my server" mark stays per member: it becomes this
 		// account's entry in the per-member map.
 		...(in_library_at ? { in_library: { [accountId]: in_library_at } } : {}),
 		added_by_account_id: accountId
@@ -511,13 +516,13 @@ export async function loadCollectionItems(
 }
 
 /**
- * Sets or clears this account's own entry in one of an item's per-account
- * maps (`watch` or `in_library`) and pushes the change. Only this account's
- * entry is touched — see mergeCollectionWatch for why a whole-item write
- * would risk clobbering someone else's mark on retry.
+ * Sets or clears this account's own entry in the per-account `in_library` map
+ * and pushes the change. Only this account's entry is touched — see
+ * mergeCollectionWatch for why a whole-item write would risk clobbering
+ * someone else's mark on retry. (Watched and season progress are list-wide now
+ * and don't go through here, #342.)
  */
-async function setMyCollectionMark(
-	field: 'watch' | 'in_library',
+async function setMyInLibraryMark(
 	collection: SharedCollection,
 	current: CollectionItem[],
 	item: CollectionItem,
@@ -537,10 +542,10 @@ async function setMyCollectionMark(
 			(merged) =>
 				merged.map((i) => {
 					if (i.tmdb_id !== item.tmdb_id || i.media_type !== item.media_type) return i;
-					const marks = { ...(i[field] ?? {}) };
+					const marks = { ...(i.in_library ?? {}) };
 					if (on) marks[myAccountId] = new Date().toISOString();
 					else delete marks[myAccountId];
-					return { ...i, [field]: marks };
+					return { ...i, in_library: marks };
 				}),
 			collection.memberDekVersion
 		);
@@ -552,28 +557,29 @@ async function setMyCollectionMark(
 	}
 }
 
-/** Toggles this account's own watch mark on one item. */
+/**
+ * Sets the list-wide watched state of one shared item (#342): watched or not,
+ * for everyone on the list.
+ */
 export async function toggleCollectionWatched(
 	collection: SharedCollection,
 	current: CollectionItem[],
 	item: CollectionItem,
-	myAccountId: string,
 	watched: boolean,
 	deps: CollectionActionDeps
 ): Promise<CollectionItem[] | null> {
-	return setMyCollectionMark('watch', collection, current, item, myAccountId, watched, deps);
+	return setCollectionWatchedMany(collection, current, [item], watched, deps);
 }
 
 /**
- * Sets or clears this account's own watch mark on several shared items in one
- * write (#335). Only this account's entry on the chosen titles is touched, the
- * same as toggling one (see setMyCollectionMark).
+ * Sets the list-wide watched state of several shared items in one write (#335,
+ * #342). The stamp is later than whatever state each item had when it merged,
+ * so the change wins over what it was made on top of.
  */
 export async function setCollectionWatchedMany(
 	collection: SharedCollection,
 	current: CollectionItem[],
 	targets: CollectionItem[],
-	myAccountId: string,
 	watched: boolean,
 	deps: CollectionActionDeps
 ): Promise<CollectionItem[] | null> {
@@ -589,13 +595,14 @@ export async function setCollectionWatchedMany(
 			dek,
 			current,
 			(merged) =>
-				merged.map((i) => {
-					if (!chosen.has(itemKey(i))) return i;
-					const watch = { ...(i.watch ?? {}) };
-					if (watched) watch[myAccountId] = now;
-					else delete watch[myAccountId];
-					return { ...i, watch };
-				}),
+				merged.map((i) =>
+					chosen.has(itemKey(i))
+						? {
+								...i,
+								shared_watch: { watched, at: stampAfter(effectiveSharedWatch(i)?.at, now) }
+							}
+						: i
+				),
 			collection.memberDekVersion
 		);
 	} catch (e) {
@@ -607,18 +614,15 @@ export async function setCollectionWatchedMany(
 }
 
 /**
- * Sets this account's own season progress on one shared item (#329): the
- * complete list of seasons it has watched, stamped now. Only this account's
- * entry is written — the same per-account shape and the same reasoning as
- * setMyCollectionMark — and an empty list is kept rather than deleted, since
- * a newer stamp on "none" is what lets clearing win a merge against a stale
- * copy.
+ * Sets the list-wide season progress of one shared item (#329, #342): the
+ * complete list of seasons watched, for everyone on the list. An empty list is
+ * kept rather than deleted, since a newer stamp on "none" is what lets
+ * clearing win a merge against a stale copy.
  */
 export async function setCollectionSeasons(
 	collection: SharedCollection,
 	current: CollectionItem[],
 	item: CollectionItem,
-	myAccountId: string,
 	seasons: number[],
 	deps: CollectionActionDeps
 ): Promise<CollectionItem[] | null> {
@@ -627,7 +631,8 @@ export async function setCollectionSeasons(
 	try {
 		const dekB64 = await openCollectionKey(collection.wrappedKey);
 		const dek = await importDek(dekB64, false);
-		const entry = { seasons: [...new Set(seasons)].sort((a, b) => a - b), at: nowIso() };
+		const list = [...new Set(seasons)].sort((a, b) => a - b);
+		const now = nowIso();
 		return await syncCollectionItems(
 			collection.id,
 			dek,
@@ -636,7 +641,13 @@ export async function setCollectionSeasons(
 				merged.map((i) =>
 					i.tmdb_id !== item.tmdb_id || i.media_type !== item.media_type
 						? i
-						: { ...i, season_watch: { ...(i.season_watch ?? {}), [myAccountId]: entry } }
+						: {
+								...i,
+								shared_seasons: {
+									seasons: list,
+									at: stampAfter(effectiveSharedSeasons(i)?.at, now)
+								}
+							}
 				),
 			collection.memberDekVersion
 		);
@@ -657,7 +668,7 @@ export async function setCollectionInLibrary(
 	inLibrary: boolean,
 	deps: CollectionActionDeps
 ): Promise<CollectionItem[] | null> {
-	return setMyCollectionMark('in_library', collection, current, item, myAccountId, inLibrary, deps);
+	return setMyInLibraryMark(collection, current, item, myAccountId, inLibrary, deps);
 }
 
 /**
@@ -999,9 +1010,11 @@ export async function keepTitlesAsPersonalList(
 	for (const item of items) {
 		if (item.deleted_at) continue;
 		const {
-			watch,
 			in_library,
-			season_watch,
+			watch: _watch,
+			season_watch: _seasonWatch,
+			shared_watch: _sharedWatch,
+			shared_seasons: _sharedSeasons,
 			in_library_at: _inLibraryAt,
 			added_by_account_id: _addedBy,
 			queue_tags: _tags,
@@ -1011,12 +1024,15 @@ export async function keepTitlesAsPersonalList(
 			deleted_at: _deletedAt,
 			...rest
 		} = item;
-		// Season progress on a shared list is per member (#329): a new personal
-		// copy starts from this account's own entry, never anyone else's (same as
-		// the "Copy to my queue" drop action, addCollectionItemToQueue).
+		// Watched and season progress are the list's own (#342): the new personal
+		// copy starts from them, with their stamp, so it agrees with the list the
+		// moment it exists (same as the "Copy to my queue" drop action,
+		// addCollectionItemToQueue).
+		const seasons = effectiveSharedSeasons(item);
 		const payload = {
 			...rest,
-			watched_seasons: myId ? [...(season_watch?.[myId]?.seasons ?? [])] : [],
+			watched_seasons: seasons ? [...seasons.seasons] : [],
+			...(seasons ? { watched_seasons_at: seasons.at } : {}),
 			queue_tags: soloTagMap(listName, nowIso())
 		};
 		let id: number;
@@ -1038,7 +1054,8 @@ export async function keepTitlesAsPersonalList(
 				alreadyInLibrary = Boolean(existing.in_library_at);
 			}
 		}
-		if (myId && watch?.[myId] && !alreadyWatched) await setWatched(id, true);
+		const watched = effectiveSharedWatch(item);
+		if (watched?.watched && !alreadyWatched) await setWatched(id, true, watched.at);
 		if (myId && in_library?.[myId] && !alreadyInLibrary) await setInLibrary(id, true);
 		kept++;
 	}
