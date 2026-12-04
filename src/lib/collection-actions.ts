@@ -89,7 +89,7 @@ async function requirePersonalDek(): Promise<CryptoKey> {
  * out partway, a roster that won't load) the entry is written without one rather
  * than the action being held up by its own log.
  */
-async function actorIn(collection: SharedCollection): Promise<string | undefined> {
+export async function actorIn(collection: SharedCollection): Promise<string | undefined> {
 	try {
 		return (await getMyAccountId([collection])) ?? undefined;
 	} catch {
@@ -476,7 +476,7 @@ export async function promoteCollection(
  * happens to sit in — and so are the row's own state-change stamps, which
  * describe the row, not the shared item.
  */
-function toCollectionItem(item: WatchlistItem, accountId: string): CollectionItem {
+export function toCollectionItem(item: WatchlistItem, accountId: string): CollectionItem {
 	const {
 		id: _id,
 		queue_tags: _tags,
@@ -544,9 +544,22 @@ export async function loadCollectionItems(
 export async function loadCollectionActivity(
 	collection: SharedCollection
 ): Promise<ActivityEntry[] | null> {
+	return (await loadCollectionLog(collection))?.activity ?? null;
+}
+
+/** The log and the titles it is about, from the one pull (#345): undo needs both,
+ * to know whether an entry can still be undone against what the list is now. */
+export async function loadCollectionLog(
+	collection: SharedCollection
+): Promise<{ activity: ActivityEntry[]; items: CollectionItem[] } | null> {
 	try {
 		const dek = await importDek(await openCollectionKey(collection.wrappedKey), false);
-		return (await fetchCollectionState(collection.id, dek, collection.memberDekVersion)).activity;
+		const { activity, items } = await fetchCollectionState(
+			collection.id,
+			dek,
+			collection.memberDekVersion
+		);
+		return { activity, items };
 	} catch {
 		return null;
 	}
@@ -889,7 +902,9 @@ export async function setMyBallot(
 export async function renameSharedCollection(
 	collection: SharedCollection,
 	name: string,
-	deps: CollectionActionDeps
+	deps: CollectionActionDeps,
+	/** The activity entry this rename reverses, when it is an undo (#345). */
+	undoes?: string
 ): Promise<SharedCollection | null> {
 	deps.setBusy(true);
 	deps.setError('');
@@ -907,7 +922,8 @@ export async function renameSharedCollection(
 					kind: 'list-renamed',
 					list: savedName,
 					from: { name: collection.name },
-					to: { name: savedName }
+					to: { name: savedName },
+					...(undoes ? { undoes } : {})
 				}
 			]);
 		}

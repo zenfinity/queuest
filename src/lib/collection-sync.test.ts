@@ -712,8 +712,8 @@ describe('mergeCollectionSeasonWatch (#329)', () => {
 		expect(merged.season_watch?.[BOB]?.seasons).toEqual([2]);
 	});
 
-	it('this build writes format 4, which is what makes older builds refuse the list (#344)', () => {
-		expect(COLLECTION_FORMAT).toBe(4);
+	it('this build writes format 5, which is what makes older builds refuse the list (#345)', () => {
+		expect(COLLECTION_FORMAT).toBe(5);
 	});
 });
 
@@ -870,6 +870,32 @@ describe('activity log (#344)', () => {
 	const seen = (e: ActivityEntry[]) => e.map((x) => `${x.kind}:${x.key}:${x.actor}`);
 
 	describe('diffItemsToActivity', () => {
+		it('marks every entry of an undo with the entry it reverses (#345)', () => {
+			const before = item({
+				tmdb_id: 7,
+				shared_watch: { watched: false, at: '2026-08-01T00:00:00.000Z' }
+			});
+			const after = {
+				...before,
+				shared_watch: { watched: true, at: '2026-08-02T00:00:00.000Z' }
+			};
+			const [plain] = diffItemsToActivity([before], [after], ALICE, AT);
+			const [undo] = diffItemsToActivity([before], [after], ALICE, AT, 'e1');
+			expect(plain.undoes).toBeUndefined();
+			expect(undo.undoes).toBe('e1');
+			// An undo is a different entry from the change it matches, even at the same instant.
+			expect(undo.id).not.toBe(plain.id);
+			// And an undone removal comes out as an add that says what it undid.
+			expect(diffItemsToActivity([], [item({ tmdb_id: 7 })], ALICE, AT, 'e2')[0]).toMatchObject({
+				kind: 'added',
+				undoes: 'e2'
+			});
+			expect(diffItemsToActivity([item({ tmdb_id: 7 })], [], ALICE, AT, 'e3')[0]).toMatchObject({
+				kind: 'removed',
+				undoes: 'e3'
+			});
+		});
+
 		it('records a title that was added, with its name', () => {
 			const out = diffItemsToActivity([], [item({ tmdb_id: 7 })], ALICE, AT);
 			expect(out).toHaveLength(1);
@@ -1023,7 +1049,7 @@ describe('activity log (#344)', () => {
 	const written = (state: ReturnType<typeof blobServer>) =>
 		(state.payload.activity ?? []) as ActivityEntry[];
 
-	it('adds what a write did to the list’s log, in the same push, under format 4', async () => {
+	it('adds what a write did to the list’s log, in the same push, under the current format', async () => {
 		const dek = await importDek(await generateShareKey(), false);
 		const server = blobServer(dek);
 
@@ -1037,7 +1063,7 @@ describe('activity log (#344)', () => {
 		);
 
 		expect(server.puts).toBe(1);
-		expect(server.lastFormat).toBe('4');
+		expect(server.lastFormat).toBe('5');
 		expect(seen(written(server))).toEqual([`added:tv:5:${ALICE}`]);
 		expect(written(server)[0].title).toBe('Severance');
 	});

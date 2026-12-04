@@ -90,6 +90,7 @@ export function formatSeasons(seasons: number[]): string {
 export function describeActivity(e: ActivityEntry): string {
 	const title = e.title || 'a title';
 	const list = e.list ?? '';
+	if (e.undoes) return describeUndo(e, title, list);
 	switch (e.kind) {
 		case 'added':
 			return list ? `added ${title} to ${list}` : `added ${title}`;
@@ -124,6 +125,32 @@ export function describeActivity(e: ActivityEntry): string {
 			return `joined ${list}`;
 		case 'left':
 			return `left ${list}`;
+	}
+}
+
+/** An undo (#345) is recorded as the opposite change, with `undoes` saying what
+ * it reversed: an undone removal is an `added`, an undone mark is the mark the
+ * other way. So the sentence is about what was taken back, not what was written. */
+function describeUndo(e: ActivityEntry, title: string, list: string): string {
+	switch (e.kind) {
+		case 'added':
+			return `undid removing ${title}`;
+		case 'removed':
+			return `undid adding ${title}`;
+		case 'watched':
+			return e.to?.watched ? `undid marking ${title} unwatched` : `undid marking ${title} watched`;
+		case 'seasons':
+			return `undid a change to the seasons watched on ${title}`;
+		case 'tagged':
+			return `undid removing ${title} from ${list || 'a list'}`;
+		case 'untagged':
+			return `undid adding ${title} to ${list || 'a list'}`;
+		case 'list-renamed':
+			return e.from?.name && e.to?.name
+				? `undid renaming the list ${e.to.name} to ${e.from.name}`
+				: `undid renaming the list ${list}`;
+		default:
+			return `undid a change to ${title}`;
 	}
 }
 

@@ -635,6 +635,55 @@ describe('db: soft-delete tombstones', () => {
 		await expect(db.addItem(makeItem({ tmdb_id: 1, media_type: 'movie' }))).rejects.toThrow();
 	});
 
+	describe('restoreItem (#345)', () => {
+		it('brings a removed row back as it was, keeping its note, lists, place and progress', async () => {
+			await db.addItem(
+				makeItem({
+					tmdb_id: 1,
+					media_type: 'movie',
+					queue_tags: { Horror: { at: '2024-01-01T00:00:00.000Z', rank: 2 } },
+					notes: 'watch with the lights off',
+					watched_seasons: [1]
+				})
+			);
+			const [{ id }] = await db.getAll();
+			await db.setWatched(id, true);
+			const before = (await db.getAll())[0];
+			await db.removeItem(id);
+
+			expect(await db.restoreItem(id)).toBe(true);
+
+			const [back] = await db.getAll();
+			expect(back.deleted_at).toBeNull();
+			expect(back.notes).toBe('watch with the lights off');
+			expect(back.queue_tags).toEqual(before.queue_tags);
+			expect(back.watched_at).toBe(before.watched_at);
+			expect(back.watched_seasons).toEqual([1]);
+			expect(back.sort_order).toBe(before.sort_order);
+		});
+
+		it('is stamped now, so it beats the removed copy in a sync merge', async () => {
+			await db.addItem(makeItem({ tmdb_id: 1, media_type: 'movie' }));
+			const [{ id }] = await db.getAll();
+			await db.removeItem(id);
+			const removed = (await db.getAllIncludingDeleted())[0];
+			await new Promise((r) => setTimeout(r, 3));
+
+			await db.restoreItem(id);
+
+			expect((await db.getAll())[0].updated_at! > removed.updated_at!).toBe(true);
+		});
+
+		it('says no, and writes nothing, for a row that is not removed or is not there', async () => {
+			await db.addItem(makeItem({ tmdb_id: 1, media_type: 'movie' }));
+			const [{ id, updated_at }] = await db.getAll();
+
+			expect(await db.restoreItem(id)).toBe(false);
+			expect((await db.getAll())[0].updated_at).toBe(updated_at);
+			expect(await db.restoreItem(9999)).toBe(false);
+		});
+	});
+
 	describe('reviveItem', () => {
 		it("clears the tombstone and reuses the row's existing id", async () => {
 			await db.addItem(makeItem({ tmdb_id: 1, media_type: 'movie', title: 'Arrival' }));

@@ -2,8 +2,9 @@
 	import {
 		listCollections,
 		listMembers,
-		loadCollectionActivity,
-		getMyAccountId
+		loadCollectionLog,
+		getMyAccountId,
+		type SharedCollection
 	} from '$lib/collection-actions';
 	import { readPersonalActivity } from '$lib/activity-log';
 	import { ACTIVITY_MAX_ENTRIES } from '$lib/activity';
@@ -21,6 +22,13 @@
 		type SharedLog
 	} from '$lib/activity-view';
 	import { memberColor } from '$lib/queue-colors';
+	import { undoStatus, type UndoContext, type UndoStatus } from '$lib/activity-undo';
+	import {
+		readQueueUndoContext,
+		sharedUndoContext,
+		undoPersonalEntry,
+		undoSharedEntry
+	} from '$lib/undo-actions';
 
 	// Settings → Activity (#344): what was added, removed and marked watched, in
 	// your queue and on every shared list you are in, and who did it. Your own log
@@ -29,12 +37,27 @@
 	//
 	// Shared lists are only read when sync is on, and each one separately: one
 	// that can't be read is named, not shown as empty.
+	//
+	// Undo (#345) is offered on an entry when what it did can still be taken back:
+	// the title is as the entry left it and nothing has changed it since. Otherwise
+	// the entry says why not, rather than offering something that would overwrite a
+	// newer change. The check is made again when the button is pressed.
 	let { syncEnabled }: { syncEnabled: boolean } = $props();
 
 	const PAGE = 50;
 
+	type SharedView = SharedLog & {
+		members: Map<string, string>;
+		collection: SharedCollection;
+		ctx: UndoContext;
+	};
+
 	let personal = $state<ActivityEntry[]>([]);
-	let shared = $state<(SharedLog & { members: Map<string, string> })[]>([]);
+	let personalCtx = $state<UndoContext | null>(null);
+	let collections = $state<SharedCollection[]>([]);
+	let shared = $state<SharedView[]>([]);
+	let undoing = $state<string | null>(null);
+	let notice = $state<{ key: string; text: string } | null>(null);
 	let myId = $state<string | null>(null);
 	let failed = $state<string[]>([]);
 	let loading = $state(true);
@@ -45,45 +68,54 @@
 
 	let loadToken = 0;
 
-	async function load(withShared: boolean) {
+	// `keep` reloads in place after an undo, rather than blanking the list.
+	async function load(withShared: boolean, keep = false) {
 		const token = ++loadToken;
-		loading = true;
+		if (!keep) loading = true;
 		failed = [];
 		const mine = await readPersonalActivity();
+		const ctx = await readQueueUndoContext().catch(() => null);
 		if (token !== loadToken) return;
 		personal = mine;
+		personalCtx = ctx;
 		now = Date.now();
 		loading = false;
 
 		if (!withShared) {
 			shared = [];
+			collections = [];
 			loadingShared = false;
 			return;
 		}
-		loadingShared = true;
+		loadingShared = !keep;
 		const quiet = { setBusy: () => {}, setError: () => {} };
 		try {
 			const lists = await listCollections(quiet);
 			const id = await getMyAccountId(lists).catch(() => null);
 			const results = await Promise.all(
 				lists.map(async (c) => {
-					const [entries, members] = await Promise.all([
-						loadCollectionActivity(c),
+					const [log, members] = await Promise.all([
+						loadCollectionLog(c),
 						listMembers(c.id, quiet)
 					]);
-					return { c, entries, members };
+					return { c, log, members };
 				})
 			);
+			const mineAndOwned = await readQueueUndoContext(lists).catch(() => null);
 			if (token !== loadToken) return;
 			myId = id;
-			failed = results.filter((r) => r.entries === null).map((r) => r.c.name);
+			collections = lists;
+			personalCtx = mineAndOwned ?? personalCtx;
+			failed = results.filter((r) => r.log === null).map((r) => r.c.name);
 			shared = results
-				.filter((r) => r.entries !== null)
+				.filter((r) => r.log !== null)
 				.map((r) => ({
 					id: r.c.id,
 					name: r.c.name,
-					entries: r.entries ?? [],
-					members: new Map(r.members.map((m) => [m.userId, m.email]))
+					entries: r.log?.activity ?? [],
+					members: new Map(r.members.map((m) => [m.userId, m.email])),
+					collection: r.c,
+					ctx: sharedUndoContext(r.log?.items ?? [], r.c.role === 'owner')
 				}));
 		} finally {
 			if (token === loadToken) loadingShared = false;
@@ -107,6 +139,37 @@
 
 	function rowKey(row: LogRow): string {
 		return `${row.scope.kind === 'shared' ? row.scope.id : 'me'}:${row.entry.id}`;
+	}
+
+	/** Whether an entry can be undone now, from the log it is in and what its
+	 * title is like now. */
+	function statusOf(row: LogRow): UndoStatus {
+		if (row.scope.kind === 'personal') {
+			return personalCtx ? undoStatus(row.entry, personal, personalCtx) : { state: 'none' };
+		}
+		const id = row.scope.id;
+		const list = shared.find((c) => c.id === id);
+		return list ? undoStatus(row.entry, list.entries, list.ctx) : { state: 'none' };
+	}
+
+	async function undo(row: LogRow) {
+		const key = rowKey(row);
+		undoing = key;
+		notice = null;
+		let result: Awaited<ReturnType<typeof undoPersonalEntry>>;
+		if (row.scope.kind === 'personal') {
+			result = await undoPersonalEntry(row.entry, collections);
+		} else {
+			const id = row.scope.id;
+			const list = shared.find((c) => c.id === id);
+			result = list
+				? await undoSharedEntry(list.collection, row.entry)
+				: { ok: false, reason: 'Changed since' };
+		}
+		if (!result.ok) notice = { key, text: result.reason };
+		// Read everything again either way: a refusal usually means the screen was behind.
+		await load(syncEnabled, true);
+		undoing = null;
 	}
 
 	/** Who did it: you, on your own log, and on a list by their account. */
@@ -157,6 +220,7 @@
 			>
 				{#each shown as row (rowKey(row))}
 					{@const actor = actorOf(row)}
+					{@const status = statusOf(row)}
 					<li
 						class="flex items-baseline justify-between gap-3 py-2 text-sm"
 						data-activity={row.entry.kind}
@@ -170,6 +234,27 @@
 							<span class="block truncate text-xs text-gray-400 dark:text-gray-500"
 								>{scopeLabel(row)}</span
 							>
+							{#if status.state === 'ready'}
+								<button
+									onclick={() => undo(row)}
+									disabled={undoing !== null}
+									aria-label={`Undo: ${describeActivity(row.entry)}`}
+									class="mt-0.5 text-xs text-orange-600 hover:underline disabled:opacity-50 dark:text-orange-400"
+								>
+									{undoing === rowKey(row) ? 'Undoing…' : 'Undo'}
+								</button>
+							{:else if status.state === 'undone'}
+								<span class="block text-xs text-gray-400 dark:text-gray-500">Undone</span>
+							{:else if status.state === 'blocked'}
+								<span class="block text-xs text-gray-400 dark:text-gray-500"
+									>Can’t undo: {status.reason.toLowerCase()}</span
+								>
+							{/if}
+							{#if notice?.key === rowKey(row)}
+								<span role="status" class="block text-xs text-amber-600 dark:text-amber-400"
+									>Couldn’t undo that: {notice.text.toLowerCase()}.</span
+								>
+							{/if}
 						</div>
 						<time
 							datetime={row.entry.at}

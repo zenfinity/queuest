@@ -343,8 +343,9 @@ interface PulledCollectionBlob {
  *
  * 3: `shared_watch` / `shared_seasons` on items (#342).
  * 4: `activity`, the list's activity log, beside `items` and `ballots` (#344).
+ * 5: `undoes` on an activity entry, naming the entry an undo reversed (#345).
  */
-export const COLLECTION_FORMAT = 4;
+export const COLLECTION_FORMAT = 5;
 
 /**
  * The server refused a write because the list has moved to a newer blob format
@@ -529,8 +530,12 @@ export function diffItemsToActivity(
 	before: MergeCandidate[],
 	after: MergeCandidate[],
 	actor: string | undefined,
-	at: string
+	at: string,
+	/** When the write is an undo (#345), the entry it reverses: every entry the
+	 * write produces says so. */
+	undoes?: string
 ): ActivityEntry[] {
+	const undo = undoes ? { undoes } : {};
 	const live = (items: MergeCandidate[]) =>
 		new Map(items.filter((i) => !i.deleted_at).map((i) => [itemKey(i), i]));
 	const was = live(before);
@@ -541,7 +546,7 @@ export function diffItemsToActivity(
 	for (const [key, item] of now) {
 		const prev = was.get(key);
 		if (!prev) {
-			added.push(makeEntry({ kind: 'added', actor, key, title: item.title }, at));
+			added.push(makeEntry({ kind: 'added', actor, key, title: item.title, ...undo }, at));
 			continue;
 		}
 		const watchedBefore = isSharedWatched(prev);
@@ -555,7 +560,8 @@ export function diffItemsToActivity(
 						key,
 						title: item.title,
 						from: { watched: watchedBefore },
-						to: { watched: watchedAfter }
+						to: { watched: watchedAfter },
+						...undo
 					},
 					at
 				)
@@ -575,7 +581,8 @@ export function diffItemsToActivity(
 						key,
 						title: item.title,
 						from: { seasons: seasonsBefore },
-						to: { seasons: seasonsAfter }
+						to: { seasons: seasonsAfter },
+						...undo
 					},
 					at
 				)
@@ -600,7 +607,8 @@ export function diffItemsToActivity(
 					actor,
 					key,
 					title: item.title,
-					from: { watched: isSharedWatched(item), seasons: sharedSeasonList(item) }
+					from: { watched: isSharedWatched(item), seasons: sharedSeasonList(item) },
+					...undo
 				},
 				at
 			)
@@ -619,6 +627,8 @@ export interface ActivityRecording {
 	actor: string | undefined;
 	/** When it happened; defaults to now. */
 	at?: string;
+	/** The entry this write undoes (#345), if it is an undo. */
+	undoes?: string;
 }
 
 /**
@@ -658,7 +668,7 @@ export async function syncCollectionItems(
 		const next = applyMutation(merged);
 
 		if (record) {
-			for (const entry of diffItemsToActivity(merged, next, record.actor, at)) {
+			for (const entry of diffItemsToActivity(merged, next, record.actor, at, record.undoes)) {
 				recorded.set(entry.id, entry);
 			}
 		}
