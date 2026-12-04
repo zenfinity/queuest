@@ -71,6 +71,7 @@
 	import SeasonChips from '$lib/components/SeasonChips.svelte';
 	import ListSelectBar from '$lib/components/ListSelectBar.svelte';
 	import HiddenTitlesNote from '$lib/components/HiddenTitlesNote.svelte';
+	import MemberLabel from '$lib/components/MemberLabel.svelte';
 	import { hiddenTotal, type HiddenCounts } from '$lib/hidden-titles';
 	import { SvelteSet } from 'svelte/reactivity';
 	import QueueListView from '$lib/components/QueueListView.svelte';
@@ -82,8 +83,7 @@
 		footerActions,
 		chipsFor,
 		listContext,
-		isRenaming = false,
-		nameSlot,
+		onCollapse,
 		newCount,
 		addPath,
 		initiallyOpen = false
@@ -110,13 +110,12 @@
 		// stays visible even while collapsed rather than hiding behind
 		// footerActions like the rest of the caller's chrome.
 		newCount?: number;
-		// When true, the header renders `nameSlot` (typically a rename input +
-		// Save/Cancel) instead of the plain name/count/chevron button — mirrors
-		// how a caller-owned "list card" swaps its own header between a button
-		// and a plain div while renaming, so an <input> never ends up nested
-		// inside this component's own toggle <button> (invalid HTML).
-		isRenaming?: boolean;
-		nameSlot?: Snippet;
+		// Called when the list is collapsed (#350), so the caller can drop whatever it
+		// had armed or open for it: a delete or leave waiting for its confirm, the
+		// Info panel. Those controls only exist while expanded, and one left armed
+		// behind a collapse would sit one click from firing with none of the context
+		// of having just clicked it.
+		onCollapse?: () => void;
 		// Where "+ Add" in the header goes (#340): /add aimed at this list, as an
 		// unresolved path. Without it the header has no such link.
 		addPath?: `/add?shared=${string}`;
@@ -249,6 +248,7 @@
 	async function toggleOpen() {
 		expanded = !expanded;
 		if (expanded) await load();
+		else onCollapse?.();
 	}
 
 	onMount(() => {
@@ -859,7 +859,9 @@
 							class="h-2.5 w-2.5 shrink-0 rounded-full"
 							style="background:{memberColor(member.userId)}"
 						></span>
-						<span class="min-w-0 flex-1 truncate">{member.email}</span>
+						<span class="min-w-0 flex-1 truncate">
+							<MemberLabel userId={member.userId} email={member.email} role={member.role} />
+						</span>
 					</li>
 				{/each}
 			</ul>
@@ -869,34 +871,18 @@
 
 {#snippet content()}
 	{#if loaded && items.length > 0}
-		<div class="mb-3">
-			<div class="flex items-center justify-between gap-2">
+		{#if visibleItems.length > 0}
+			<div class="mb-3 flex justify-end">
 				<button
-					onclick={() => (showRankings = !showRankings)}
-					class="flex items-center gap-1.5 text-xs font-medium text-gray-500 transition-colors hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300"
-					aria-expanded={showRankings}
+					onclick={() => (selectMode ? exitSelect() : (selectMode = true))}
+					class="shrink-0 text-xs font-medium {selectMode
+						? 'text-orange-500'
+						: 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'}"
 				>
-					<span class="transition-transform {showRankings ? 'rotate-90' : ''}">▸</span>
-					🏆 Rankings
-					{#if tally.length > 0}
-						<span class="text-gray-400 dark:text-gray-600">· {tally.length} ranked</span>
-					{/if}
+					{selectMode ? 'Cancel' : 'Select'}
 				</button>
-				{#if visibleItems.length > 0}
-					<button
-						onclick={() => (selectMode ? exitSelect() : (selectMode = true))}
-						class="shrink-0 text-xs font-medium {selectMode
-							? 'text-orange-500'
-							: 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'}"
-					>
-						{selectMode ? 'Cancel' : 'Select'}
-					</button>
-				{/if}
 			</div>
-			{#if showRankings}
-				{@render rankingsPanel()}
-			{/if}
-		</div>
+		{/if}
 		{#if selectMode}
 			<ListSelectBar
 				count={selectedViewIds.size}
@@ -994,6 +980,26 @@
 			libraryTitle="On a list member's media server"
 		/>
 	{/if}
+	<!-- Rankings sit under the cards, just above the Info footer (#350): they are
+	     about the whole list, so they read after it rather than before it. -->
+	{#if loaded && !loading && !error && items.length > 0}
+		<div class="mt-4 pr-3">
+			<button
+				onclick={() => (showRankings = !showRankings)}
+				class="flex items-center gap-1.5 text-xs font-medium text-gray-500 transition-colors hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300"
+				aria-expanded={showRankings}
+			>
+				<span class="transition-transform {showRankings ? 'rotate-90' : ''}">▸</span>
+				🏆 Rankings
+				{#if tally.length > 0}
+					<span class="text-gray-400 dark:text-gray-600">· {tally.length} ranked</span>
+				{/if}
+			</button>
+			{#if showRankings}
+				{@render rankingsPanel()}
+			{/if}
+		</div>
+	{/if}
 {/snippet}
 
 <div
@@ -1001,54 +1007,45 @@
 	class="scroll-mt-16 rounded-tl-xl border-t-2 border-l-2"
 	style="border-color: {color}"
 >
-	{#if isRenaming && nameSlot}
-		<div class="flex max-w-md items-center gap-2 px-3 py-2.5">
-			{@render nameSlot()}
-		</div>
-	{:else}
-		<div class="flex items-center">
-			<button
-				onclick={toggleOpen}
-				class="flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 text-left"
-				aria-expanded={expanded}
-				aria-label="Toggle {collection.name}"
+	<div class="flex items-center">
+		<button
+			onclick={toggleOpen}
+			class="flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 text-left"
+			aria-expanded={expanded}
+			aria-label="Toggle {collection.name}"
+		>
+			<span
+				class="text-gray-400 transition-transform dark:text-gray-500 {expanded ? 'rotate-90' : ''}"
+				>▸</span
 			>
+			<span class="min-w-0 flex-1 truncate text-sm font-medium text-gray-800 dark:text-gray-200">
+				{collection.name}
+			</span>
+			{#if newCount}
 				<span
-					class="text-gray-400 transition-transform dark:text-gray-500 {expanded
-						? 'rotate-90'
-						: ''}">▸</span
+					class="shrink-0 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
 				>
-				<span class="min-w-0 flex-1 truncate text-sm font-medium text-gray-800 dark:text-gray-200">
-					{collection.name}
+					{newCount} new
 				</span>
-				{#if newCount}
-					<span
-						class="shrink-0 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
-					>
-						{newCount} new
-					</span>
-				{/if}
-				{#if loaded}
-					<span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
-						{visibleItems.length} title{visibleItems.length === 1 ? '' : 's'}{visibleItems.length >
-						0
-							? ` · ~${hms(remainingMins)}`
-							: ''}{hiddenTotal(hiddenTitles) > 0 ? ` · ${hiddenTotal(hiddenTitles)} hidden` : ''}
-					</span>
-				{/if}
-			</button>
-			{#if addPath}
-				<a
-					href={resolve(addPath)}
-					class="mr-2 shrink-0 rounded px-2 py-1 text-xs text-orange-600 hover:bg-orange-50 dark:text-orange-400 dark:hover:bg-orange-900/20"
-					aria-label="Add items to {collection.name}"
-				>
-					+ Add
-				</a>
 			{/if}
-		</div>
-	{/if}
-
+			{#if loaded}
+				<span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
+					{visibleItems.length} title{visibleItems.length === 1 ? '' : 's'}{visibleItems.length > 0
+						? ` · ~${hms(remainingMins)}`
+						: ''}{hiddenTotal(hiddenTitles) > 0 ? ` · ${hiddenTotal(hiddenTitles)} hidden` : ''}
+				</span>
+			{/if}
+		</button>
+		{#if addPath}
+			<a
+				href={resolve(addPath)}
+				class="mr-2 shrink-0 rounded px-2 py-1 text-xs text-orange-600 hover:bg-orange-50 dark:text-orange-400 dark:hover:bg-orange-900/20"
+				aria-label="Add items to {collection.name}"
+			>
+				+ Add
+			</a>
+		{/if}
+	</div>
 	{#if expanded}
 		<div class="border-t border-gray-100 py-3 pl-3 dark:border-gray-800/60">
 			{@render content()}

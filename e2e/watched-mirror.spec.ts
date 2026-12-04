@@ -26,6 +26,8 @@ test('watched in the queue shows on the shared list, and unwatched there shows i
 	// Share the personal list, so the title is on a shared list too.
 	await page.goto('/lists');
 	await page.getByRole('button', { name: `Toggle ${list}`, exact: true }).click();
+	// Share lives in the list's Info panel (#350).
+	await page.getByRole('button', { name: 'Info', exact: true }).click();
 	await page.getByRole('button', { name: 'Share', exact: true }).click();
 	await page.getByRole('button', { name: 'Share it' }).click();
 	await expect(

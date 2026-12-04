@@ -37,6 +37,8 @@ test('a second member’s watched mark is the whole list’s: the owner sees it,
 
 	await owner.goto('/lists');
 	await owner.getByRole('button', { name: `Toggle ${list}`, exact: true }).click();
+	// Share lives in the list's Info panel (#350).
+	await owner.getByRole('button', { name: 'Info', exact: true }).click();
 	await owner.getByRole('button', { name: 'Share', exact: true }).click();
 	await owner.getByRole('button', { name: 'Share it' }).click();
 	let shared = await sharedSection(owner);

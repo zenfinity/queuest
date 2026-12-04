@@ -107,6 +107,8 @@ test('a shared list catches a series up for everyone, and says what it is hiding
 
 	await page.goto('/lists');
 	await page.getByRole('button', { name: `Toggle ${list}`, exact: true }).click();
+	// Share lives in the list's Info panel (#350).
+	await page.getByRole('button', { name: 'Info', exact: true }).click();
 	await page.getByRole('button', { name: 'Share', exact: true }).click();
 	await page.getByRole('button', { name: 'Share it' }).click();
 	const shared = page.locator('section', {
