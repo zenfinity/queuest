@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.61.0] — 2026-12-04
+
+### feat: lists and the queue say how many titles their filters are hiding (#346)
+
+A shared list's card showed a chip for "Together", but Together's own list didn't seem to have the title, and a refresh didn't change that. It looked like stale data. It wasn't: the title was in Together, marked watched, and a list hides watched titles by default, with nothing to say so. (#346 was filed as a data bug and rewritten once that was found.)
+
+The queue, every personal list and every shared list now say what the Watched switch and the service filter are keeping off screen, by cause: "2 watched hidden", "1 hidden by service filter". A list's header gets a plain "· 1 hidden" after its count (the header is itself a button, so it can't hold another), and the same numbers appear as a line at the top of the expanded list, or on the queue's summary line, where each one is a button that turns that filter off. It shows even when everything is hidden, next to "Nothing matches these filters." instead of leaving that message to explain itself. Nothing is said when nothing is hidden.
+
+The count is built from the same steps as the lists it describes: `hiddenInScope` in `queue-actions.ts` applies the watched rule and then `filterByService`, exactly as `visibleInList` does, and a unit test checks that what's shown plus what's counted as hidden always adds up to what's in the list, across every combination of the two filters. A title that both filters would drop counts once, as watched. A shared list's view was one chain of filters; it's now split into the same two stages so it can count what each drops, and what it shows is unchanged.
+
+Turning a filter off from the note is the same as turning it off in the dock, which is global, so it applies to every list, not only the one you tapped it in. A per-list override would be a separate change. The service-filter wording is covered by unit tests but not an e2e, since that needs subscribed services set up; the e2e covers the watched case on the queue, a personal list and a shared list. The state that started this, one list hiding a title another still shows, can't be built from the UI: marking a title watched on one shared list also marks it on the others that have it (#337), so the shared-list e2e checks that a list which hides a watched title says so, not that two lists disagree.
+
+This is also the groundwork for #347's "Caught up" filter, which hides caught-up shows by default: this note is how those stay findable, and it's built per cause so that filter can add a third.
+
 ## [1.60.1] — 2026-12-04
 
 ### test: the watched-mirror e2e no longer fails intermittently

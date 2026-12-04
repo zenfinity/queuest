@@ -56,6 +56,8 @@
 	import QueueGridView from '$lib/components/QueueGridView.svelte';
 	import SeasonChips from '$lib/components/SeasonChips.svelte';
 	import ListSelectBar from '$lib/components/ListSelectBar.svelte';
+	import HiddenTitlesNote from '$lib/components/HiddenTitlesNote.svelte';
+	import { hiddenTotal, type HiddenCounts } from '$lib/hidden-titles';
 	import { SvelteSet } from 'svelte/reactivity';
 	import QueueListView from '$lib/components/QueueListView.svelte';
 
@@ -475,18 +477,31 @@
 
 	let tally = $derived(bordaTally(items, ballots));
 
-	let visibleItems = $derived.by(() => {
-		let list = items;
+	// The filters, in stages, so the hidden-titles note (#346) counts exactly what
+	// the view drops. Watched goes first and is attributed first, the same as in
+	// the queue and personal lists; what survives both is the same either way.
+	let notHiddenAsWatched = $derived(
+		queueControls.watchedOn ? items : items.filter((i) => !watchedByMe(i))
+	);
+	let filteredByService = $derived.by(() => {
+		const list = notHiddenAsWatched;
 		if (queueControls.serviceFilter === 'subscribed') {
-			list = list.filter((i) => i.providers.some((p) => services.ids.has(p.provider_id)));
-		} else if (queueControls.serviceFilter === 'not-subscribed') {
-			list = list.filter(
+			return list.filter((i) => i.providers.some((p) => services.ids.has(p.provider_id)));
+		}
+		if (queueControls.serviceFilter === 'not-subscribed') {
+			return list.filter(
 				(i) => i.providers.length > 0 && !i.providers.some((p) => services.ids.has(p.provider_id))
 			);
 		}
-		if (!queueControls.watchedOn) {
-			list = list.filter((i) => !watchedByMe(i));
-		}
+		return list;
+	});
+	let hiddenTitles: HiddenCounts = $derived({
+		watched: items.length - notHiddenAsWatched.length,
+		service: notHiddenAsWatched.length - filteredByService.length
+	});
+
+	let visibleItems = $derived.by(() => {
+		const list = filteredByService;
 		const mul = queueControls.sortDir === 'asc' ? 1 : -1;
 		if (queueControls.sortBy === 'rank') {
 			// Group Ranking order (#229) — bordaTally is already sorted
@@ -909,6 +924,11 @@
 			/>
 		{/if}
 	{/if}
+	{#if loaded && !loading && !error && hiddenTotal(hiddenTitles) > 0}
+		<p class="mb-2 text-xs text-gray-500 dark:text-gray-400">
+			<HiddenTitlesNote counts={hiddenTitles} />
+		</p>
+	{/if}
 	{#if loading}
 		<p class="text-sm text-gray-500 dark:text-gray-400">Loading…</p>
 	{:else if error}
@@ -1020,7 +1040,7 @@
 						{visibleItems.length} title{visibleItems.length === 1 ? '' : 's'}{visibleItems.length >
 						0
 							? ` · ~${hms(remainingMins)}`
-							: ''}
+							: ''}{hiddenTotal(hiddenTitles) > 0 ? ` · ${hiddenTotal(hiddenTitles)} hidden` : ''}
 					</span>
 				{/if}
 			</button>

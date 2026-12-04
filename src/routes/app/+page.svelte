@@ -14,6 +14,7 @@
 		listCollections,
 		sortByField,
 		filterByService,
+		hiddenInScope,
 		addItemToCollection,
 		removeItemFromCollection,
 		clearItemCollections,
@@ -58,6 +59,8 @@
 	import DetailPanel from '$lib/components/DetailPanel.svelte';
 	import SeasonChips from '$lib/components/SeasonChips.svelte';
 	import ChooseListDialog from '$lib/components/ChooseListDialog.svelte';
+	import HiddenTitlesNote from '$lib/components/HiddenTitlesNote.svelte';
+	import { hiddenTotal } from '$lib/hidden-titles';
 	import QueueGanttView from '$lib/components/QueueGanttView.svelte';
 	import QueueListView from '$lib/components/QueueListView.svelte';
 	import QueueGridView from '$lib/components/QueueGridView.svelte';
@@ -368,6 +371,16 @@
 	// filtering moved to /lists; this page is just the queue now).
 	let visibleItems = $derived(
 		filterByService(baseItems, queueControls.serviceFilter, services.ids)
+	);
+
+	// What the Watched switch and the service filter are keeping off the page, by
+	// cause, for the summary line (#346).
+	let hiddenTitles = $derived(
+		hiddenInScope(items, {
+			showWatched: queueControls.watchedOn,
+			serviceFilter: queueControls.serviceFilter,
+			subscribedIds: services.ids
+		})
 	);
 
 	function sorted(list: WatchlistItem[]): WatchlistItem[] {
@@ -732,7 +745,11 @@
 			<p class="text-xs text-gray-500 dark:text-gray-500">
 				{visibleItems.length} title{visibleItems.length === 1 ? '' : 's'} · ~{hms(
 					visibleItems.reduce((s, i) => s + remainingRuntime(i), 0)
-				)} remaining{queueControls.watchedOn ? ' · showing watched' : ''}
+				)} remaining{queueControls.watchedOn
+					? ' · showing watched'
+					: ''}{#if hiddenTotal(hiddenTitles) > 0}&nbsp;·&nbsp;<HiddenTitlesNote
+						counts={hiddenTitles}
+					/>{/if}
 			</p>
 			{#if queueControls.viewMode !== 'lanes'}
 				<button
