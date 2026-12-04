@@ -831,6 +831,132 @@ describe('syncNow', () => {
 		});
 	});
 
+	describe('activity log (#344)', () => {
+		const day = 24 * 3600_000;
+		const at = (ago: number) => new Date(Date.now() - ago).toISOString();
+		const entry = (id: string, ago: number, over: Record<string, unknown> = {}) => ({
+			id,
+			at: at(ago),
+			kind: 'added',
+			key: 'movie:1',
+			title: 'Arrival',
+			...over
+		});
+
+		async function runAgainst(dekB64: string, remoteActivity: unknown) {
+			const remoteBlob = await buildRemoteBlob(dekB64, {
+				version: APP_STATE_VERSION,
+				prefs: {},
+				items: [],
+				services: [],
+				...(remoteActivity ? { activity: remoteActivity } : {})
+			} as never);
+			let pushed: Record<string, unknown> | null = null;
+			vi.stubGlobal(
+				'fetch',
+				mockFetchSequence([
+					async () =>
+						new Response(remoteBlob, {
+							headers: { 'X-Sync-Version': '3', 'X-Sync-Updated-At': '2024-01-01T00:00:00.000Z' }
+						}),
+					async (_input, init) => {
+						const { decryptBytesWithDek } = await import('./crypto');
+						const { gunzip } = await import('./gzip');
+						const dek = await importDek(dekB64, false);
+						const body = await new Response(init!.body as BodyInit).arrayBuffer();
+						pushed = JSON.parse(
+							new TextDecoder().decode(await gunzip(await decryptBytesWithDek(body, dek)))
+						);
+						return new Response(JSON.stringify({ version: 4 }), {
+							status: 200,
+							headers: { Date: new Date().toUTCString() }
+						});
+					}
+				])
+			);
+			await syncNow();
+			return pushed as Record<string, unknown> | null;
+		}
+
+		const ids = (log: unknown) => (log as { id: string }[]).map((e) => e.id);
+
+		beforeEach(async () => {
+			const { clearPersonalActivity } = await import('./activity-log');
+			await clearPersonalActivity();
+		});
+
+		it('takes the log from another device, keeps this one’s own, and pushes the union', async () => {
+			const { recordActivity, readPersonalActivity } = await import('./activity-log');
+			const dek = await generateShareKey();
+			await enableSyncWithDek(dek, 'user@example.com');
+			await recordActivity([{ kind: 'removed', key: 'movie:2', title: 'Mine' }]);
+			const mine = (await readPersonalActivity()).map((e) => e.id);
+
+			const pushed = await runAgainst(dek, [
+				entry('theirs-1', 2 * day),
+				entry('theirs-2', 3 * day)
+			]);
+
+			expect(ids(pushed?.activity).sort()).toEqual([...mine, 'theirs-1', 'theirs-2'].sort());
+			expect((await readPersonalActivity()).map((e) => e.id).sort()).toEqual(
+				[...mine, 'theirs-1', 'theirs-2'].sort()
+			);
+		});
+
+		it('pushes this device’s log when the account has none yet', async () => {
+			const { recordActivity } = await import('./activity-log');
+			const dek = await generateShareKey();
+			await enableSyncWithDek(dek, 'user@example.com');
+			await recordActivity([
+				{ kind: 'watched', key: 'tv:5', title: 'Severance', to: { watched: true } }
+			]);
+
+			const pushed = await runAgainst(dek, null);
+
+			expect(pushed?.activity).toHaveLength(1);
+			expect((pushed?.activity as { title: string }[])[0].title).toBe('Severance');
+		});
+
+		it('adds nothing twice: an entry both devices have is one entry', async () => {
+			const { mergeRemoteActivity, readPersonalActivity } = await import('./activity-log');
+			const dek = await generateShareKey();
+			await enableSyncWithDek(dek, 'user@example.com');
+			await mergeRemoteActivity([entry('same', day)] as never);
+
+			const pushed = await runAgainst(dek, [entry('same', day)]);
+
+			expect(ids(pushed?.activity)).toEqual(['same']);
+			expect(await readPersonalActivity()).toHaveLength(1);
+		});
+
+		it('trims what it pulls: entries older than 90 days are dropped, and so is anything malformed', async () => {
+			const dek = await generateShareKey();
+			await enableSyncWithDek(dek, 'user@example.com');
+
+			const pushed = await runAgainst(dek, [
+				entry('fresh', day),
+				entry('ancient', 120 * day),
+				{ id: 'no kind', at: at(day) },
+				'garbage'
+			]);
+
+			expect(ids(pushed?.activity)).toEqual(['fresh']);
+		});
+
+		it('writes no activity key when there is no log', async () => {
+			const dek = await generateShareKey();
+			await enableSyncWithDek(dek, 'user@example.com');
+			expect(await runAgainst(dek, null)).not.toHaveProperty('activity');
+		});
+
+		it('is never part of a .queuest export', async () => {
+			const { recordActivity } = await import('./activity-log');
+			const { serializeAppState } = await import('./app-state');
+			await recordActivity([{ kind: 'added', key: 'movie:9', title: 'Secret Title' }]);
+			expect(JSON.stringify(await serializeAppState())).not.toContain('Secret Title');
+		});
+	});
+
 	it('migrates a stale version-2 remote blob (pre-#274 scalar queue_tag) instead of failing forever', async () => {
 		const dek = await generateShareKey();
 		await enableSyncWithDek(dek, 'user@example.com');

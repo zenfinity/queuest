@@ -1,4 +1,4 @@
-import { activeQueueTags, hasActiveTag, type WatchlistItem } from './types';
+import { activeQueueTags, hasActiveTag, itemKey, type WatchlistItem } from './types';
 import { remainingRuntime } from './progress';
 import type { HiddenCounts } from './hidden-titles';
 import {
@@ -17,6 +17,7 @@ import {
 } from './collection-sync';
 import { isConstraintError } from './http';
 import { mirrorWatchedEverywhere } from './watched-mirror';
+import { recordActivity, type ActivityInput } from './activity-log';
 import {
 	getAll,
 	addItem,
@@ -113,10 +114,47 @@ export async function reloadQueue(
  * Only what differs is written, so a no-op doesn't stamp the row.
  */
 async function applyWatchedChange(item: WatchlistItem, change: WatchedChange): Promise<void> {
-	if (Boolean(item.watched_at) !== change.watched) await setWatched(item.id, change.watched);
-	if (change.seasons && !sameNumbers(change.seasons, item.watched_seasons ?? [])) {
-		await updateShowProgress(item.id, change.seasons);
+	const events: ActivityInput[] = [];
+	const wasWatched = Boolean(item.watched_at);
+	if (wasWatched !== change.watched) {
+		await setWatched(item.id, change.watched);
+		events.push(
+			titleEvent('watched', item, {
+				from: { watched: wasWatched },
+				to: { watched: change.watched }
+			})
+		);
 	}
+	const had = item.watched_seasons ?? [];
+	if (change.seasons && !sameNumbers(change.seasons, had)) {
+		await updateShowProgress(item.id, change.seasons);
+		events.push(
+			titleEvent('seasons', item, {
+				from: { seasons: sorted(had) },
+				to: { seasons: sorted(change.seasons) }
+			})
+		);
+	}
+	void recordActivity(events);
+}
+
+const sorted = (seasons: readonly number[]) => [...seasons].sort((a, b) => a - b);
+
+/** What a person did to one title, as the activity log (#344) takes it. The
+ *  entry is written once the change has gone through, never before. */
+function titleEvent(
+	kind: ActivityInput['kind'],
+	item: WatchlistItem,
+	extra: Partial<ActivityInput> = {}
+): ActivityInput {
+	return { kind, key: itemKey(item), title: item.title, ...extra };
+}
+
+/** What a removed title was like, which is what undoing the removal needs (#345). */
+function removedEvent(item: WatchlistItem): ActivityInput {
+	return titleEvent('removed', item, {
+		from: { watched: Boolean(item.watched_at), seasons: sorted(item.watched_seasons ?? []) }
+	});
 }
 
 function sameNumbers(a: readonly number[], b: readonly number[]): boolean {
@@ -165,6 +203,7 @@ export async function removeQueueItem(
 	deps.setBusy(item.id, true);
 	try {
 		await removeItem(item.id);
+		void recordActivity([removedEvent(item)]);
 		onSuccess?.();
 		await reloadQueue(deps);
 	} catch (e) {
@@ -185,6 +224,12 @@ export async function toggleSeasonProgress(
 		: [...current, seasonNum];
 	try {
 		await updateShowProgress(item.id, next);
+		void recordActivity([
+			titleEvent('seasons', item, {
+				from: { seasons: sorted(current) },
+				to: { seasons: sorted(next) }
+			})
+		]);
 		await reloadQueue(deps);
 		// Your progress on any shared list with this title follows (#329).
 		void mirrorWatchedEverywhere([
@@ -491,6 +536,7 @@ export async function addItemToCollection(
 	deps.setBusy(item.id, true);
 	try {
 		await addQueueTag(item.id, tag);
+		if (!hasActiveTag(item, tag)) void recordActivity([titleEvent('tagged', item, { list: tag })]);
 		await reloadQueue(deps);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not add to that list.');
@@ -507,6 +553,7 @@ export async function removeItemFromCollection(
 	deps.setBusy(item.id, true);
 	try {
 		await removeQueueTag(item.id, tag);
+		if (hasActiveTag(item, tag)) void recordActivity([titleEvent('untagged', item, { list: tag })]);
 		await reloadQueue(deps);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not remove from that list.');
@@ -522,6 +569,9 @@ export async function clearItemCollections(
 	deps.setBusy(item.id, true);
 	try {
 		await setQueueTag(item.id, null);
+		void recordActivity(
+			activeQueueTags(item).map((list) => titleEvent('untagged', item, { list }))
+		);
 		await reloadQueue(deps);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not clear lists.');
@@ -576,15 +626,18 @@ export async function bulkAddToCollection(
 	tag: string,
 	deps: QueueActionDeps
 ): Promise<void> {
+	const events: ActivityInput[] = [];
 	try {
 		for (const item of items) {
 			deps.setBusy(item.id, true);
 			await addQueueTag(item.id, tag);
+			if (!hasActiveTag(item, tag)) events.push(titleEvent('tagged', item, { list: tag }));
 		}
 		await reloadQueue(deps);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not add to that list.');
 	} finally {
+		void recordActivity(events);
 		for (const item of items) deps.setBusy(item.id, false);
 	}
 }
@@ -594,15 +647,18 @@ export async function bulkRemoveFromCollection(
 	tag: string,
 	deps: QueueActionDeps
 ): Promise<void> {
+	const events: ActivityInput[] = [];
 	try {
 		for (const item of items) {
 			deps.setBusy(item.id, true);
 			await removeQueueTag(item.id, tag);
+			if (hasActiveTag(item, tag)) events.push(titleEvent('untagged', item, { list: tag }));
 		}
 		await reloadQueue(deps);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not remove from that list.');
 	} finally {
+		void recordActivity(events);
 		for (const item of items) deps.setBusy(item.id, false);
 	}
 }
@@ -615,15 +671,18 @@ export async function bulkClearCollections(
 	items: WatchlistItem[],
 	deps: QueueActionDeps
 ): Promise<void> {
+	const events: ActivityInput[] = [];
 	try {
 		for (const item of items) {
 			deps.setBusy(item.id, true);
 			await setQueueTag(item.id, null);
+			for (const list of activeQueueTags(item)) events.push(titleEvent('untagged', item, { list }));
 		}
 		await reloadQueue(deps);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not clear lists.');
 	} finally {
+		void recordActivity(events);
 		for (const item of items) deps.setBusy(item.id, false);
 	}
 }
@@ -652,15 +711,18 @@ export async function bulkSetWatched(
 }
 
 export async function bulkRemove(items: WatchlistItem[], deps: QueueActionDeps): Promise<void> {
+	const events: ActivityInput[] = [];
 	try {
 		for (const item of items) {
 			deps.setBusy(item.id, true);
 			await removeItem(item.id);
+			events.push(removedEvent(item));
 		}
 		await reloadQueue(deps);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not remove items.');
 	} finally {
+		void recordActivity(events);
 		for (const item of items) deps.setBusy(item.id, false);
 	}
 }
@@ -723,6 +785,8 @@ export async function addCollectionItemToQueue(
 		// reconciled the wrong way round.
 		const watched = effectiveSharedWatch(item);
 		if (id !== null && watched?.watched) await setWatched(id, true, watched.at);
+		if (id !== null)
+			void recordActivity([{ kind: 'added', key: itemKey(item), title: item.title }]);
 		await reloadQueue(deps);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not add this title to your queue.');

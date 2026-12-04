@@ -35,6 +35,8 @@ import { ensureKeypair } from './keypair';
 import { importDek, encryptBytesWithDek, decryptBytesWithDek } from './crypto';
 import { gzip, gunzip } from './gzip';
 import { reportFailure } from './report-failure';
+import { parseActivity, type ActivityEntry } from './activity';
+import { mergeRemoteActivity } from './activity-log';
 
 const BLOB_URL = '/api/sync/blob';
 const MAX_RETRIES = 5;
@@ -529,6 +531,7 @@ async function runSyncCycle(dek: CryptoKey): Promise<void> {
 		let remotePrefs: AppStatePrefs | undefined;
 		let remoteServices: Provider[] | undefined;
 		let remoteMediaServer: StoredMediaServer | null = null;
+		let remoteActivity: ActivityEntry[] = [];
 		if (pulled.bytes) {
 			const plainGz = await decryptBytesWithDek(pulled.bytes, dek);
 			const json = new TextDecoder().decode(await gunzip(plainGz));
@@ -538,6 +541,9 @@ async function runSyncCycle(dek: CryptoKey): Promise<void> {
 			// deserializeAppState. Validated: it decides where the browser sends
 			// a token.
 			remoteMediaServer = parseStoredMediaServer(raw?.mediaServer);
+			// Also sync-only: the activity log (#344), validated like everything else
+			// another device wrote.
+			remoteActivity = parseActivity(raw?.activity);
 			remoteItems = parsed.items;
 			remotePrefs = parsed.prefs;
 			remoteServices = parsed.services;
@@ -584,6 +590,10 @@ async function runSyncCycle(dek: CryptoKey): Promise<void> {
 			await writeStoredMediaServer(mergedMediaServer);
 		}
 
+		// The log is a union by id, so merging it is the same every attempt and
+		// needs no version of its own.
+		const mergedActivity = await mergeRemoteActivity(remoteActivity);
+
 		const finalItems = (await getAllIncludingDeleted()).map(
 			({ id: _id, ...rest }) => rest as BackupItem
 		);
@@ -592,7 +602,8 @@ async function runSyncCycle(dek: CryptoKey): Promise<void> {
 			prefs: mergedPrefs,
 			items: finalItems,
 			services: mergedServices,
-			...(mergedMediaServer ? { mediaServer: mergedMediaServer } : {})
+			...(mergedMediaServer ? { mediaServer: mergedMediaServer } : {}),
+			...(mergedActivity.length > 0 ? { activity: mergedActivity } : {})
 		});
 		const compressed = await gzip(new TextEncoder().encode(payload));
 		const ciphertext = await encryptBytesWithDek(compressed, dek);

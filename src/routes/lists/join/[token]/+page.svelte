@@ -8,6 +8,7 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { joinCollection } from '$lib/collection-actions';
+	import { recordActivity } from '$lib/activity-log';
 	import { isSyncEnabled } from '$lib/sync';
 	import { setPendingInvite } from '$lib/pending-invite';
 	import Button from '$lib/components/Button.svelte';
@@ -63,6 +64,10 @@
 		});
 		if (result) {
 			joined = true;
+			// Not a second join if the link was opened again by a member already in.
+			if (!result.alreadyMember && preview) {
+				void recordActivity([{ kind: 'joined', list: preview.collectionName }]);
+			}
 			await goto(resolve('/app'));
 		}
 	}

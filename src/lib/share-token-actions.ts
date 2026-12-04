@@ -2,6 +2,7 @@ import { soloTagMap, type ShareItem } from './types';
 import { addItem, addQueueTag, getItemByTmdbId, nowIso, reviveItem } from './db';
 import { getOrAssignColor } from './queue-colors';
 import { isConstraintError } from './http';
+import { recordActivity } from './activity-log';
 
 /** One title skipped because it's already in the queue — `existingTag` is
  * the list it's already under, or null for the untagged personal queue. */
@@ -86,6 +87,8 @@ export async function addAllToQueue(
 				}
 			}
 		}
+		// One entry for the lot, not one per title (#344).
+		if (added > 0) void recordActivity([{ kind: 'imported', count: added, list: fallbackTag }]);
 		deps.setAddedCount(added);
 		deps.setSkips(skips);
 		deps.setAddDone(true);

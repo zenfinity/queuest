@@ -16,6 +16,7 @@ import { parseImportCSV } from './import';
 import { saveBudgetPrefs } from './progress';
 import { throwIfNotOk, isConstraintError } from './http';
 import { addItemsToSharedCollection, type SharedCollection } from './collection-actions';
+import { recordActivity } from './activity-log';
 
 export interface ImportActionDeps {
 	setImporting: (importing: boolean) => void;
@@ -111,6 +112,14 @@ export async function importRows(
 				setBusy: () => {},
 				setError: deps.setImportError
 			});
+		}
+
+		// One entry for the lot, not one per title (#344). A shared destination
+		// logs its own side from the push above.
+		if (importAdded > 0 && !(target && 'collection' in target)) {
+			void recordActivity([
+				{ kind: 'imported', count: importAdded, ...(queueTag ? { list: queueTag } : {}) }
+			]);
 		}
 
 		deps.setImportDoneOnce(true);

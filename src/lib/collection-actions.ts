@@ -44,6 +44,8 @@ import {
 import { itemKey, hasActiveTag, soloTagMap, type WatchlistItem } from './types';
 import type { WatchedChange } from './caught-up';
 import { getSyncStatus, restoreSyncState, setAccountId } from './sync';
+import { recordActivity } from './activity-log';
+import type { ActivityEntry } from './activity';
 
 export interface CollectionActionDeps {
 	setBusy: (busy: boolean) => void;
@@ -79,6 +81,20 @@ async function requirePersonalDek(): Promise<CryptoKey> {
 	const dek = await getSyncDek();
 	if (!dek) throw new Error('Turn on sync before using shared collections.');
 	return dek;
+}
+
+/**
+ * Who is acting, for a shared list's activity log (#344): this account's id,
+ * which is known after the first look-up and kept. If it can't be told (signed
+ * out partway, a roster that won't load) the entry is written without one rather
+ * than the action being held up by its own log.
+ */
+async function actorIn(collection: SharedCollection): Promise<string | undefined> {
+	try {
+		return (await getMyAccountId([collection])) ?? undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /**
@@ -437,6 +453,7 @@ export async function promoteCollection(
 
 		const dek = await importDek(dekB64, false);
 		await syncCollectionItems(collection.id, dek, [], () => seeded, collection.memberDekVersion);
+		void recordActivity([{ kind: 'list-shared', list: collection.name }]);
 
 		return collection;
 	} catch (e) {
@@ -515,6 +532,23 @@ export async function loadCollectionItems(
 		return { items: [], ballots: {} };
 	} finally {
 		deps.setBusy(false);
+	}
+}
+
+/**
+ * A shared list's activity log (#344), read from its blob: what every member has
+ * done to it in the last 90 days, newest first. A read-only pull, like opening
+ * the list. Null when it can't be read, so the caller can say which list it
+ * couldn't show rather than showing it as empty.
+ */
+export async function loadCollectionActivity(
+	collection: SharedCollection
+): Promise<ActivityEntry[] | null> {
+	try {
+		const dek = await importDek(await openCollectionKey(collection.wrappedKey), false);
+		return (await fetchCollectionState(collection.id, dek, collection.memberDekVersion)).activity;
+	} catch {
+		return null;
 	}
 }
 
@@ -615,6 +649,7 @@ export async function setCollectionWatchState(
 		const dek = await importDek(dekB64, false);
 		const byKey = new Map(changes.map((c) => [itemKey(c.item), c.change]));
 		const now = nowIso();
+		const actor = await actorIn(collection);
 		return await syncCollectionItems(
 			collection.id,
 			dek,
@@ -645,7 +680,8 @@ export async function setCollectionWatchState(
 					}
 					return next;
 				}),
-			collection.memberDekVersion
+			collection.memberDekVersion,
+			{ actor, at: now }
 		);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not save that. Try again.');
@@ -675,6 +711,7 @@ export async function setCollectionSeasons(
 		const dek = await importDek(dekB64, false);
 		const list = [...new Set(seasons)].sort((a, b) => a - b);
 		const now = nowIso();
+		const actor = await actorIn(collection);
 		return await syncCollectionItems(
 			collection.id,
 			dek,
@@ -691,7 +728,8 @@ export async function setCollectionSeasons(
 								}
 							}
 				),
-			collection.memberDekVersion
+			collection.memberDekVersion,
+			{ actor, at: now }
 		);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not save that. Try again.');
@@ -863,6 +901,16 @@ export async function renameSharedCollection(
 		});
 		await throwIfNotOk(res);
 		const { name: savedName } = (await res.json()) as { id: string; name: string };
+		if (savedName !== collection.name) {
+			void recordActivity([
+				{
+					kind: 'list-renamed',
+					list: savedName,
+					from: { name: collection.name },
+					to: { name: savedName }
+				}
+			]);
+		}
 		return { ...collection, name: savedName };
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not rename this list.');
@@ -945,7 +993,8 @@ export async function addItemsToSharedCollection(
 					.map((item) => toCollectionItem(item, me));
 				return [...merged, ...additions];
 			},
-			collection.memberDekVersion
+			collection.memberDekVersion,
+			{ actor: me }
 		);
 
 		return true;
@@ -992,12 +1041,14 @@ export async function removeItemsFromSharedCollection(
 		const dekB64 = await openCollectionKey(collection.wrappedKey);
 		const dek = await importDek(dekB64, false);
 		const gone = new Set(targets.map((t) => itemKey(t)));
+		const actor = await actorIn(collection);
 		return await syncCollectionItems(
 			collection.id,
 			dek,
 			current,
 			(merged) => merged.filter((i) => !gone.has(itemKey(i))),
-			collection.memberDekVersion
+			collection.memberDekVersion,
+			{ actor }
 		);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not remove that. Try again.');
@@ -1158,6 +1209,7 @@ export async function deleteSharedCollection(
 			method: 'DELETE'
 		});
 		await throwIfNotOk(res);
+		void recordActivity([{ kind: 'list-deleted', list: collection.name }]);
 		return true;
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not delete this list.');
@@ -1200,6 +1252,7 @@ export async function leaveSharedCollection(
 		);
 		await leaveMembership(collection.id);
 		demotedNotices.push({ name: collection.name, reason: 'left' });
+		void recordActivity([{ kind: 'left', list: collection.name }]);
 		return kept;
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not leave this list.');

@@ -1475,3 +1475,186 @@ describe('deleting and leaving shared lists', () => {
 		expect(takeDemotedListNotices()).toEqual([{ name: 'Movie night', reason: 'left' }]);
 	});
 });
+
+// ── The activity log (#344) ───────────────────────────────────────────────────
+
+describe('the activity log (#344)', () => {
+	type Logged = { kind: string; actor?: string; key?: string; title?: string; list?: string };
+
+	/** One shared list's blob, with the whole payload of the last write kept. */
+	function stubLogFetch(opts: { items?: unknown[]; members?: unknown[] } = {}) {
+		let version = 1;
+		let payload: { items: unknown[]; activity?: Logged[] } = { items: opts.items ?? [] };
+		let format: string | null = null;
+		const mock = vi.fn(async (url: string, init?: RequestInit) => {
+			const u = String(url);
+			if (u.endsWith('/members')) return Response.json({ members: opts.members ?? [] });
+			if (u.includes('/blob') && (!init || init.method === undefined)) {
+				const { gzip } = await import('./gzip');
+				const { encryptBytesWithDek } = await import('./crypto');
+				const dek = await importDek(collectionDek, false);
+				const compressed = await gzip(new TextEncoder().encode(JSON.stringify(payload)));
+				return new Response(await encryptBytesWithDek(compressed, dek), {
+					headers: { 'X-Sync-Version': String(version), 'X-Collection-Dek-Version': '1' }
+				});
+			}
+			if (u.includes('/blob') && init?.method === 'PUT') {
+				const { gunzip } = await import('./gzip');
+				const { decryptBytesWithDek } = await import('./crypto');
+				const dek = await importDek(collectionDek, false);
+				format = new Headers(init.headers).get('X-Collection-Format');
+				const body = await new Response(init.body as BodyInit).arrayBuffer();
+				payload = JSON.parse(
+					new TextDecoder().decode(await gunzip(await decryptBytesWithDek(body, dek)))
+				);
+				version++;
+				return Response.json({ version });
+			}
+			if (init?.method === 'PATCH' || init?.method === 'DELETE') {
+				return Response.json({ id: COLL, name: 'Renamed' });
+			}
+			throw new Error(`unexpected request: ${u}`);
+		});
+		return { mock, payload: () => payload, format: () => format };
+	}
+
+	/** Switches the signed-in account. Signing out drops the account key, so it is put back. */
+	async function signInAs(email: string) {
+		const { disableSync, enableSyncWithDek } = await import('./sync');
+		await disableSync();
+		await enableSyncWithDek(await generateShareKey(), email);
+		await setUserPrivateKey(await importPrivateKey(alice.privateKeyPkcs8));
+	}
+
+	const row = (tmdb_id: number, over: Record<string, unknown> = {}) => ({
+		tmdb_id,
+		media_type: 'movie',
+		title: `Title ${tmdb_id}`,
+		poster_path: null,
+		overview: null,
+		providers: [],
+		runtime_minutes: 100,
+		seasons: [],
+		watched_seasons: [],
+		added_at: '2026-08-01T00:00:00.000Z',
+		watched_at: null,
+		updated_at: '2026-08-01T00:00:00.000Z',
+		added_by_account_id: ALICE,
+		...over
+	});
+
+	beforeEach(async () => {
+		await signInAs('alice@example.com');
+		const { clearPersonalActivity } = await import('./activity-log');
+		await clearPersonalActivity();
+	});
+
+	it('marking a title watched is logged for the whole list, by the owner, with before and after', async () => {
+		const stub = stubLogFetch({ items: [row(5)] });
+		vi.stubGlobal('fetch', stub.mock);
+		const { items } = await loadCollectionItems(collection(), noop);
+
+		await toggleCollectionWatched(collection(), items, items[0], true, noop);
+
+		expect(stub.format()).toBe('4');
+		expect(stub.payload().activity).toMatchObject([
+			{
+				kind: 'watched',
+				actor: ALICE,
+				key: 'movie:5',
+				title: 'Title 5',
+				from: { watched: false },
+				to: { watched: true }
+			}
+		]);
+	});
+
+	it('a member’s action is logged under their own id, which is found from the roster', async () => {
+		const stub = stubLogFetch({
+			items: [row(5)],
+			members: [
+				{ userId: ALICE, email: 'alice@example.com', role: 'owner', dekVersion: 1 },
+				{ userId: BOB, email: 'bob@example.com', role: 'member', dekVersion: 1 }
+			]
+		});
+		vi.stubGlobal('fetch', stub.mock);
+		await signInAs('bob@example.com');
+		const asBob = collection({ role: 'member' });
+		const { items } = await loadCollectionItems(asBob, noop);
+
+		await setCollectionSeasons(asBob, items, items[0], [1, 2], noop);
+
+		expect(stub.payload().activity).toMatchObject([
+			{ kind: 'seasons', actor: BOB, to: { seasons: [1, 2] } }
+		]);
+	});
+
+	it('removing titles is logged with each one’s state, since the titles are gone from the list', async () => {
+		const stub = stubLogFetch({
+			items: [row(1, { shared_watch: { watched: true, at: '2026-08-02T00:00:00.000Z' } }), row(2)]
+		});
+		vi.stubGlobal('fetch', stub.mock);
+		const { items } = await loadCollectionItems(collection(), noop);
+
+		await removeItemsFromSharedCollection(collection(), items, [items[0]], noop);
+
+		expect(stub.payload().items).toHaveLength(1);
+		expect(stub.payload().activity).toMatchObject([
+			{ kind: 'removed', actor: ALICE, key: 'movie:1', from: { watched: true, seasons: [] } }
+		]);
+	});
+
+	it('adding titles is logged by whoever added them', async () => {
+		const stub = stubLogFetch({
+			members: [{ userId: ALICE, email: 'alice@example.com', role: 'owner', dekVersion: 1 }]
+		});
+		vi.stubGlobal('fetch', stub.mock);
+		const { addItem } = await import('./db');
+		const created = await addItem({
+			tmdb_id: 31,
+			media_type: 'tv',
+			title: 'Severance',
+			poster_path: null,
+			overview: null,
+			providers: [],
+			runtime_minutes: 50,
+			seasons: [],
+			watched_seasons: []
+		});
+
+		await addItemsToSharedCollection(collection(), [created], noop);
+
+		expect(stub.payload().activity).toMatchObject([
+			{ kind: 'added', actor: ALICE, key: 'tv:31', title: 'Severance' }
+		]);
+	});
+
+	it('a note or an "on my server" mark is not activity', async () => {
+		const stub = stubLogFetch({ items: [row(5)] });
+		vi.stubGlobal('fetch', stub.mock);
+		const { items } = await loadCollectionItems(collection(), noop);
+
+		await setCollectionItemNote(collection(), items, items[0], 'worth it', noop);
+
+		expect(stub.payload().activity ?? []).toEqual([]);
+	});
+
+	it('renaming a shared list and deleting it go in your own log, not the list’s', async () => {
+		const { readPersonalActivity } = await import('./activity-log');
+		const { deleteSharedCollection } = await import('./collection-actions');
+		vi.stubGlobal('fetch', stubLogFetch().mock);
+
+		await renameSharedCollection(collection({ name: 'Old name' }), 'Renamed', noop);
+		await deleteSharedCollection(collection({ name: 'Renamed' }), noop);
+		// recordActivity is not awaited by its callers, so let it land.
+		await new Promise((r) => setTimeout(r, 20));
+
+		const log = await readPersonalActivity();
+		expect(log.map((e) => e.kind).sort()).toEqual(['list-deleted', 'list-renamed']);
+		expect(log.find((e) => e.kind === 'list-renamed')).toMatchObject({
+			list: 'Renamed',
+			from: { name: 'Old name' },
+			to: { name: 'Renamed' }
+		});
+	});
+});
