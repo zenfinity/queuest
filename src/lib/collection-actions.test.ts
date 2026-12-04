@@ -1556,7 +1556,7 @@ describe('the activity log (#344)', () => {
 
 		await toggleCollectionWatched(collection(), items, items[0], true, noop);
 
-		expect(stub.format()).toBe('4');
+		expect(stub.format()).toBe('5');
 		expect(stub.payload().activity).toMatchObject([
 			{
 				kind: 'watched',

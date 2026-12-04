@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.67.0] — 2026-12-03
+
+### feat: Undo from the activity log (#345)
+
+Removed the wrong title, or marked something watched by accident? **Settings → Activity** now has an **Undo** under the entries that can be reversed:
+
+- **A removal** puts the title back as it was: its note, its lists, its place in them and its watched state. On a shared list it comes back with the watched state and seasons it had, but not its notes.
+- **A watched mark** or **season change** goes back to what it was, in your queue or on a shared list.
+- **An add** (to your queue, a list, or a shared list) is taken back by removing it.
+- **Adding to a list, or taking out of one** is reversed.
+- **A list rename** is renamed back (a personal list, or a shared list you own).
+
+**Undo is a new change, not a rewind.** It is made now, through the same paths as doing it by hand, and the log gets a line of its own ("You undid marking Severance watched"); the entry it reversed stays, marked **Undone**. Because an undo is an entry too, it has its own Undo, which is the redo.
+
+**It never overwrites a newer change.** An entry is only offered when the title is still as the entry left it and nothing has happened to it since; otherwise it says why ("Can't undo: changed since", "removed since", "added again since"). That is checked again at the moment you press the button, and on a shared list again inside the write, against the list as it is then, so someone else's change that lands in between is not undone either. If it has moved, nothing is written.
+
+**On a shared list, any member can undo anyone's action**, within what they can do by hand: removing a title is the owner's, so undoing an add is too, while putting a removed title back and undoing a watched mark or seasons are open to every member. It is logged under whoever did the undo.
+
+Not covered, since they're bigger or involve other people's access: undoing an import, deleting a list, sharing a list, joining and leaving. They show no button.
+
+**A shared list moves to blob format 5.** An undo is recorded with the entry it reversed, which is a new field in a shared list's log, so, as with 1.66.0, a member whose app is older than this release can still read the list but has to reload before editing it. Nothing is lost.
+
+Details: putting a removed title back on a shared list needs the title again (a shared removal leaves nothing behind), so it is looked up by its TMDB id through a new `GET /api/title`, which returns it the way a search result is. Your own removals are soft deletes, so restoring one is clearing the mark, stamped now so it also wins on your other devices. Not done here: a toast with Undo right after a removal, and restoring a shared title's notes. A toast would reuse this, and is a separate change.
+
+Tests: the rules for when Undo is offered (every kind, in your queue and on a shared list; a newer change, a change that was taken back, a redo; names a rename can't tell apart), doing each undo and refusing each conflict without writing, the shared-list check inside the write (a change landing between the read and the push), the owner-only rule, a removal looked up, the new endpoint, restoring a row, and e2e: your own queue, a title that has changed since, and a member's action undone by the owner.
+
 ## [1.66.0] — 2026-12-03
 
 ### feat: an activity log in Settings, for your queue and for every shared list (#344)

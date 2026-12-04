@@ -59,6 +59,42 @@ describe('activityId / makeEntry', () => {
 	});
 });
 
+describe('undoes (#345)', () => {
+	it('is part of what an entry is, so an undo is not the change it reverses', () => {
+		const at = '2026-12-03T10:00:00.000Z';
+		const base = { kind: 'watched' as const, actor: ALICE, key: 'tv:1', to: { watched: false } };
+		const undo = makeEntry({ ...base, undoes: 'e1' }, at);
+		expect(undo.id).not.toBe(makeEntry(base, at).id);
+		// Undoing two different entries at the same instant is two entries.
+		expect(makeEntry({ ...base, undoes: 'e2' }, at).id).not.toBe(undo.id);
+		// Retrying the same undo is the same entry.
+		expect(makeEntry({ ...base, undoes: 'e1' }, at).id).toBe(undo.id);
+	});
+
+	it('leaves the id of an entry that is not an undo as it always was', () => {
+		expect(
+			makeEntry({ kind: 'added', actor: ALICE, key: 'movie:1' }, '2026-12-03T10:00:00.000Z').id
+		).toBe(
+			activityId('2026-12-03T10:00:00.000Z', [
+				'added',
+				ALICE,
+				'movie:1',
+				undefined,
+				undefined,
+				undefined,
+				undefined
+			])
+		);
+	});
+
+	it('survives parsing when it is an id, and is dropped when it is anything else', () => {
+		expect(parseActivityEntry(entry({ undoes: 'ab12-xyz' }))?.undoes).toBe('ab12-xyz');
+		expect(parseActivityEntry(entry({ undoes: 'has spaces' }))).not.toHaveProperty('undoes');
+		expect(parseActivityEntry({ ...entry(), undoes: 42 })).not.toHaveProperty('undoes');
+		expect(parseActivityEntry({ ...entry(), undoes: 'x'.repeat(41) })).not.toHaveProperty('undoes');
+	});
+});
+
 describe('parseActivity', () => {
 	it('keeps a well-formed entry as it is', () => {
 		const e = entry({

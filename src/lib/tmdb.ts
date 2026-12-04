@@ -675,6 +675,25 @@ export async function getWatchProviders(
 	return { providers: flatrate, rentable };
 }
 
+/**
+ * One title by its TMDB id, as the raw fields a search hit carries (title or
+ * name, poster, overview, release date), or null when TMDB doesn't know it.
+ * Search finds titles by words; this is for when the id is all there is — putting
+ * a title back on a shared list from the activity log (#345), where the entry
+ * only kept which title it was.
+ */
+export async function getTitleBasics(
+	id: number,
+	mediaType: 'movie' | 'tv',
+	apiKey: string
+): Promise<Record<string, unknown> | null> {
+	const res = await tmdbFetch(`${BASE}/${mediaType}/${id}?api_key=${apiKey}&language=en-US`);
+	if (!res.ok) return null;
+	const data = (await res.json()) as Record<string, unknown>;
+	if (!(data.title ?? data.name)) return null;
+	return { ...data, id, media_type: mediaType };
+}
+
 export interface HydratedMedia {
 	providers: Provider[];
 	rentable: boolean;

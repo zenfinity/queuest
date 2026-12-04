@@ -489,6 +489,31 @@ export async function removeItem(id: number): Promise<void> {
 	});
 }
 
+/**
+ * Brings a soft-deleted row back exactly as it was (#345): its notes, lists,
+ * position and watched state were never touched by the removal, so clearing the
+ * tombstone is the whole of an undo. Unlike `reviveItem` this keeps what the row
+ * held, because the person is taking back their own removal, not adding the title
+ * anew. `updated_at` is stamped now, which is what lets the restore beat a
+ * still-tombstoned copy on another device in sync's last-write-wins merge, as a
+ * revival does. Returns false if the row is gone (swept after 90 days) or was not
+ * removed, so the caller can say so instead of pretending.
+ */
+export async function restoreItem(id: number): Promise<boolean> {
+	let restored = false;
+	try {
+		await mutateItem(id, (item, now) => {
+			if (!item.deleted_at) return false;
+			item.deleted_at = null;
+			item.updated_at = now;
+			restored = true;
+		});
+	} catch {
+		return false;
+	}
+	return restored;
+}
+
 const TOMBSTONE_GC_HORIZON_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
 
 /**

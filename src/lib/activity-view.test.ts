@@ -16,6 +16,33 @@ const e = (over: Partial<ActivityEntry> & Pick<ActivityEntry, 'id' | 'kind'>): A
 	...over
 });
 
+describe('describeActivity for an undo (#345)', () => {
+	const undo = (over: Partial<ActivityEntry> & Pick<ActivityEntry, 'kind'>) =>
+		e({ id: 'u1', undoes: 'e1', title: 'Dune', ...over });
+	const cases: [ActivityEntry, string][] = [
+		[undo({ kind: 'added' }), 'undid removing Dune'],
+		[undo({ kind: 'removed' }), 'undid adding Dune'],
+		// The undo writes the opposite state, so it reads as taking back the other one.
+		[undo({ kind: 'watched', to: { watched: false } }), 'undid marking Dune watched'],
+		[undo({ kind: 'watched', to: { watched: true } }), 'undid marking Dune unwatched'],
+		[undo({ kind: 'seasons' }), 'undid a change to the seasons watched on Dune'],
+		[undo({ kind: 'tagged', list: 'Crime' }), 'undid removing Dune from Crime'],
+		[undo({ kind: 'untagged', list: 'Crime' }), 'undid adding Dune to Crime'],
+		[
+			undo({
+				kind: 'list-renamed',
+				list: 'Weekend',
+				from: { name: 'Movie night' },
+				to: { name: 'Weekend' }
+			}),
+			'undid renaming the list Weekend to Movie night'
+		]
+	];
+	it.each(cases)('%j reads as "%s"', (entry, text) => {
+		expect(describeActivity(entry)).toBe(text);
+	});
+});
+
 describe('describeActivity', () => {
 	const cases: [ActivityEntry, string][] = [
 		[e({ id: '1', kind: 'added', title: 'Severance' }), 'added Severance'],

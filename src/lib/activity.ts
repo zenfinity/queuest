@@ -10,11 +10,12 @@
 // the last D days), so every client that holds the same entries keeps the same
 // ones, and an entry one client trimmed can't be revived by another.
 //
-// The entry carries what an undo (#345) needs to reverse it, so the format
-// doesn't have to change when undo arrives: the state a title was in (`from`)
-// and the state it was put in (`to`). Anything added to the allowlist below is
+// The entry carries what an undo (#345) needs to reverse it: the state a title
+// was in (`from`) and the state it was put in (`to`). An undo is a new entry of
+// its own, with `undoes` naming the one it reversed, so the log reads "Undid …"
+// and the original can show as undone. Anything added to the allowlist below is
 // stripped by an older build that re-pushes a shared list, so a new field here
-// is a COLLECTION_FORMAT bump (docs/ARCHITECTURE.md §6).
+// is a COLLECTION_FORMAT bump (docs/ARCHITECTURE.md §6): `undoes` was 5.
 import { validateIsoDate } from './validate';
 
 /** How many entries a log keeps, per personal snapshot and per shared list. */
@@ -85,6 +86,10 @@ export interface ActivityEntry {
 	to?: ActivityState;
 	/** How many titles, for a bulk entry. */
 	count?: number;
+	/** For an undo (#345): the id of the entry it reversed. The undo is recorded
+	 * as the opposite change (an undone removal is an `added`), so everything
+	 * else about it reads as it would for a person doing that by hand. */
+	undoes?: string;
 }
 
 const ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
@@ -130,7 +135,10 @@ export function makeEntry(input: Omit<ActivityEntry, 'id' | 'at'>, at: string): 
 			input.list,
 			input.from,
 			input.to,
-			input.count
+			input.count,
+			// Only when there is one, so an entry that isn't an undo keeps the id it
+			// has always had.
+			...(input.undoes ? [input.undoes] : [])
 		]),
 		at
 	};
@@ -179,6 +187,7 @@ export function parseActivityEntry(raw: unknown): ActivityEntry | null {
 	if (typeof e.count === 'number' && Number.isInteger(e.count) && e.count >= 0) {
 		entry.count = Math.min(e.count, MAX_COUNT);
 	}
+	if (typeof e.undoes === 'string' && ID_RE.test(e.undoes)) entry.undoes = e.undoes;
 	return entry;
 }
 
