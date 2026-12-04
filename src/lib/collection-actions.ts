@@ -451,7 +451,18 @@ export async function promoteCollection(
  * collection itself, not whatever personal lists it also happens to sit in.
  */
 function toCollectionItem(item: WatchlistItem, accountId: string): CollectionItem {
-	const { id: _id, queue_tags: _tags, watched_at, in_library_at, watched_seasons, ...rest } = item;
+	const {
+		id: _id,
+		queue_tags: _tags,
+		watched_at,
+		in_library_at,
+		watched_seasons,
+		// The queue row's own state-change stamps (#342) describe the row, not the
+		// shared item, and mustn't leak into the list's blob.
+		watched_state_at: _stateAt,
+		watched_seasons_at: _seasonsAt,
+		...rest
+	} = item;
 	return {
 		...rest,
 		// The group-wide season array is retired (#329): progress is per member,

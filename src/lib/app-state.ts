@@ -310,6 +310,9 @@ function parseBackupItem(raw: unknown): BackupItem | null {
 		? item.watched_seasons.filter((n): n is number => typeof n === 'number').slice(0, 100)
 		: [];
 
+	const watchedStateAt = validateIsoDate(item.watched_state_at);
+	const watchedSeasonsAt = validateIsoDate(item.watched_seasons_at);
+
 	const cast = Array.isArray(item.cast)
 		? item.cast
 				.slice(0, 100)
@@ -335,6 +338,9 @@ function parseBackupItem(raw: unknown): BackupItem | null {
 		watched_seasons,
 		added_at: validateIsoDate(item.added_at) ?? new Date().toISOString(),
 		watched_at: validateIsoDate(item.watched_at),
+		// State-change stamps (#342): kept only when valid, absent otherwise.
+		...(watchedStateAt ? { watched_state_at: watchedStateAt } : {}),
+		...(watchedSeasonsAt ? { watched_seasons_at: watchedSeasonsAt } : {}),
 		updated_at: validateIsoDate(item.updated_at) ?? undefined,
 		deleted_at: validateIsoDate(item.deleted_at),
 		release: parseRelease(item.release),

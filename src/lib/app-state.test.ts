@@ -527,6 +527,51 @@ describe('watch / added_by_account_id (#188 — collection blob fields)', () => 
 	});
 });
 
+describe('watched_state_at / watched_seasons_at (#342 — state-change stamps)', () => {
+	function parse(extra: Record<string, unknown>) {
+		const result = deserializeAppState({
+			version: APP_STATE_VERSION,
+			items: [
+				{
+					tmdb_id: 1,
+					media_type: 'tv',
+					title: 'T',
+					poster_path: null,
+					overview: null,
+					providers: [],
+					runtime_minutes: 45,
+					seasons: [],
+					watched_seasons: [1],
+					added_at: '2026-01-01T00:00:00Z',
+					watched_at: null,
+					...extra
+				}
+			],
+			prefs: {}
+		});
+		return result.items[0];
+	}
+	const AT = '2026-08-01T00:00:00.000Z';
+
+	it('round-trips valid stamps', () => {
+		const item = parse({ watched_state_at: AT, watched_seasons_at: AT });
+		expect(item.watched_state_at).toBe(AT);
+		expect(item.watched_seasons_at).toBe(AT);
+	});
+
+	it('leaves them absent when the payload has none, as from an older build', () => {
+		const item = parse({});
+		expect('watched_state_at' in item).toBe(false);
+		expect('watched_seasons_at' in item).toBe(false);
+	});
+
+	it('drops a stamp that is not a date', () => {
+		const item = parse({ watched_state_at: 'soon', watched_seasons_at: 42 });
+		expect('watched_state_at' in item).toBe(false);
+		expect('watched_seasons_at' in item).toBe(false);
+	});
+});
+
 describe('season_watch (#329 — per-member season progress)', () => {
 	function parse(season_watch: unknown) {
 		const result = deserializeAppState({
