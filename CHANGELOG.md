@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.63.0] — 2026-12-03
+
+### feat: watched is one state for the whole shared list, and every member's queue follows it (#342)
+
+On a shared list, each member used to have their own watched mark for the same title. A title could look unwatched to you while other people's initials sat on it as having watched it, and the ✓ Watched button only reflected your own mark. The "Watched by" initials are gone from cards and the detail panel, and watched is now one state per title, the same for everyone: when anyone marks a title watched or unwatched, it shows that way for every member after sync. "Hide watched", the hidden-titles counts and the watched styling all read that one state.
+
+Season progress works the same way: one list-wide set of watched seasons per title, not one per member, so the season chips and the remaining runtime are the same for everyone.
+
+**Your queue follows the list.** Each member's own queue row for a title now agrees with the list. Of the queue and every shared list that has the title, the place whose state was set most recently wins, and the others are brought into line, whenever the lists load. A change someone else makes reaches your queue; an unwatch sticks, in both directions, and so does clearing a season. Two people changing it at once end in the same answer on every device: the later change wins, and on an exact tie unwatched wins. A change you make on one list also reaches your other shared lists with the title, as before, so a title on two lists is watched on both. (That also means a change on one list can reach another list through any member who is on both. That is "newest wins" working as written.)
+
+**How it's stored.** A new `shared_watch` (`{ watched, at }`) and `shared_seasons` (`{ seasons, at }`) on each shared item, each with its own timestamp, because a bare flag can't say "unwatched" in a way that survives a merge. A queue row remembers when its own watched state changed too (the stamps added in 1.62.0), which is what makes "newest wins" comparable between a row and a list. The merge rules are in `collection-sync.ts`, the comparison across the queue and all the lists is `planWatchedSync` in `watched-mirror.ts` (pure, with its own tests), and `docs/ARCHITECTURE.md` §5–§7 and §11 describe the new rule. The one-time "watched wins" backfill the old mirror needed is gone: the stamps make it unnecessary.
+
+**Existing lists lose nothing, and need no migration.** Until a list has the new fields, its state is read from the old per-member marks: a title is watched if any member had marked it, stamped with the newest mark; its seasons are everyone's together. Nothing is rewritten until someone acts, and the old marks are left in the blob, ignored. The first time seasons are compared and nothing has a stamp yet, they are unioned once so no one's progress is dropped.
+
+**What to expect on the first load after this ships:** your queue may pick up watched marks that another member made on a shared list, and an unwatch you did before this of a title someone else had marked will be overridden by their mark. That's the "watched if any member watched it" conversion, and it happens once.
+
+**Older builds.** This is a new shared-list format (3). The first time anyone writes a list from this build, a member still on an older build can read it but gets "Reload to keep editing" instead of silently stripping the new fields; they also see the old per-member marks until they reload. Nothing needs running on the server: the `min_format` column already exists, so merging deploys everything.
+
+Smaller: an unwatch now counts as activity for the "New" badge (it used to be invisible, since it removed a mark); copying a shared title to your queue, or keeping a deleted list, starts the new row from the list's watched state and seasons; and the unused `metaExtra` slot on the queue's cards, which only the watcher initials used, is removed.
+
+Tests: the merge rules, the legacy readers and the parser; the planner across the queue and several lists (newest wins, ties, order independence, the one-time union, stale writes); the reconcile and the mirror, including a clock that runs ahead and a write that lands after someone else's newer change; and e2e: a second member's mark is hidden for the owner, reaches the owner's queue, and the owner's unwatch from the queue reaches the member.
+
 ## [1.62.0] — 2026-12-03
 
 ### feat: the queue remembers when a title's watched state last changed (#342, part 1)

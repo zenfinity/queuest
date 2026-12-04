@@ -5,10 +5,10 @@
 	//
 	// Cards and rows are the queue's own QueueGridView/QueueListView (#334): a
 	// shared item is adapted to a WatchlistItem-shaped view item (`toViewItem`)
-	// whose `watched_at` is YOUR mark and whose numeric `id` is a stable
-	// stand-in for its tmdb_id+media_type identity, and what only a shared list
-	// has — the member-color edge and "Added by" tooltip, the New badge, watcher
-	// avatars, the ☆ ranking button, and the owner-only two-tap ✕ — is passed in
+	// whose `watched_at` is the list's watched state (#342) and whose numeric
+	// `id` is a stable stand-in for its tmdb_id+media_type identity, and what only a shared list
+	// has — the member-color edge and "Added by" tooltip, the New badge, the
+	// ☆ ranking button, and the owner-only two-tap ✕ — is passed in
 	// through the views' slots. Before this the card markup was a forked copy
 	// that drifted from the queue's.
 	import { onMount, tick, type Snippet } from 'svelte';
@@ -34,7 +34,14 @@
 		type SharedCollection,
 		type CollectionMember
 	} from '$lib/collection-actions';
-	import { MAX_BALLOT_SIZE, type CollectionItem, type BallotEntry } from '$lib/collection-sync';
+	import {
+		MAX_BALLOT_SIZE,
+		effectiveSharedWatch,
+		isSharedWatched,
+		sharedSeasonList,
+		type CollectionItem,
+		type BallotEntry
+	} from '$lib/collection-sync';
 	import { bordaTally } from '$lib/ranking';
 	import { memberColor } from '$lib/queue-colors';
 	import { getSyncStatus } from '$lib/sync';
@@ -158,13 +165,6 @@
 		return others.length === 1 ? others[0].email : 'The group';
 	});
 
-	// Ported from the old /lists/[id] page (#243) — first-letter avatar for
-	// the "who's watched this" stack, same lookup as memberLabel.
-	function memberInitial(userId: string): string {
-		if (userId === myUserId) return 'Y';
-		return (members.find((m) => m.userId === userId)?.email ?? '?').charAt(0).toUpperCase();
-	}
-
 	// Who added it, as a color, not which list it's in (#236) — the list's own
 	// `color` is used elsewhere (its border), not here. The detail panel's "Added
 	// by" dot uses this; the cards show the same color on the drag handle (#338).
@@ -174,34 +174,29 @@
 		return item.added_by_account_id ? memberColor(item.added_by_account_id) : '#9ca3af';
 	}
 
-	function watchedByMe(item: CollectionItem): boolean {
-		return Boolean(myUserId && item.watch?.[myUserId]);
+	// Watched and season progress are the list's own (#342): one state per title,
+	// the same for every member, so the chips, the remaining runtime, the
+	// ✓ Watched button and "hide watched" all read it, and nobody's initial is
+	// shown against it.
+	function isWatched(item: CollectionItem): boolean {
+		return isSharedWatched(item);
 	}
-
-	// Season progress on a shared list is per member (#329): what the chips and
-	// the remaining runtime show is YOUR entry. The group-wide array the old
-	// version read is retired.
-	function mySeasons(item: CollectionItem): number[] {
-		return myUserId ? (item.season_watch?.[myUserId]?.seasons ?? []) : [];
+	function listSeasons(item: CollectionItem): number[] {
+		return sharedSeasonList(item);
 	}
-
-	// Which members have watched each season, as initials, for the detail
-	// panel's Seasons section.
-	function seasonWatchersFor(item: CollectionItem): Record<number, string[]> {
-		const out: Record<number, string[]> = {};
-		for (const [userId, entry] of Object.entries(item.season_watch ?? {})) {
-			for (const season of entry.seasons) (out[season] ??= []).push(memberInitial(userId));
-		}
-		return out;
+	function watchedAtOf(item: CollectionItem): string | null {
+		const w = effectiveSharedWatch(item);
+		return w?.watched ? w.at : null;
 	}
 
 	// remainingRuntime is typed for the full WatchlistItem but only reads
 	// media_type/seasons/runtime_minutes/watched_seasons — all present on a
 	// CollectionItem too (see the type comment on collection-sync.ts).
 	function rt(item: CollectionItem): number {
-		return remainingRuntime({ ...item, watched_seasons: mySeasons(item) } as unknown as Parameters<
-			typeof remainingRuntime
-		>[0]);
+		return remainingRuntime({
+			...item,
+			watched_seasons: listSeasons(item)
+		} as unknown as Parameters<typeof remainingRuntime>[0]);
 	}
 
 	async function load() {
@@ -257,26 +252,19 @@
 	async function toggleWatched(item: CollectionItem) {
 		if (!myUserId) return;
 		const key = itemKey(item);
-		const currentlyWatched = watchedByMe(item);
+		const currentlyWatched = isWatched(item);
 		togglingKey = key;
 		const target = {
 			tmdb_id: item.tmdb_id,
 			media_type: item.media_type,
 			watched: !currentlyWatched
 		};
-		// Your mark on this title follows you everywhere (#337). The queue row goes
-		// first, locally and instantly: it's the source of truth, so if the page
-		// closes before the network write below lands, the next reconcile pushes
-		// the queue's state to this list rather than undoing what you just did.
+		// The change follows the title everywhere (#337, #342). Your queue row goes
+		// first, locally and instantly, stamped now: if the page closes before the
+		// network write below lands, the next reconcile sees the queue's newer
+		// state and pushes it to this list rather than undoing what you just did.
 		await setQueueProgress(target);
-		const result = await toggleCollectionWatched(
-			collection,
-			items,
-			item,
-			myUserId,
-			!currentlyWatched,
-			noop
-		);
+		const result = await toggleCollectionWatched(collection, items, item, !currentlyWatched, noop);
 		if (result) {
 			items = result;
 			// ...and onto any other shared list that has the title. This list was
@@ -286,12 +274,12 @@
 		togglingKey = '';
 	}
 
-	// Toggles one season of YOUR progress (#329). Like watched (#337), the queue
-	// row goes first when the title is there — it's the source of truth — then
-	// your entry on this list, then any other shared list with the title.
+	// Toggles one season of the list's progress (#329, #342). Like watched
+	// (#337), your queue row goes first when the title is there, then this list,
+	// then any other shared list with the title.
 	async function toggleSeason(item: CollectionItem, seasonNumber: number) {
 		if (!myUserId) return;
-		const current = mySeasons(item);
+		const current = listSeasons(item);
 		const next = (
 			current.includes(seasonNumber)
 				? current.filter((n) => n !== seasonNumber)
@@ -300,7 +288,7 @@
 		const target = { tmdb_id: item.tmdb_id, media_type: item.media_type, seasons: next };
 		togglingKey = itemKey(item);
 		await setQueueProgress(target);
-		const result = await setCollectionSeasons(collection, items, item, myUserId, next, noop);
+		const result = await setCollectionSeasons(collection, items, item, next, noop);
 		if (result) {
 			items = result;
 			// The detail panel reads from detailItem, a snapshot; refresh it.
@@ -336,9 +324,9 @@
 		exitSelect();
 	}
 
-	// Your mark on the selected titles, in one write to this list. As with a
-	// single toggle (#337), the queue rows go first, locally, then this list,
-	// then any other shared list with the titles.
+	// The selected titles' watched state, in one write to this list. As with a
+	// single toggle (#337, #342), the queue rows go first, locally, then this
+	// list, then any other shared list with the titles.
 	async function bulkWatched(watched: boolean) {
 		await runBulk(async (targets) => {
 			if (!myUserId || targets.length === 0) return;
@@ -348,14 +336,7 @@
 				watched
 			}));
 			for (const mark of marks) await setQueueProgress(mark);
-			const result = await setCollectionWatchedMany(
-				collection,
-				items,
-				targets,
-				myUserId,
-				watched,
-				noop
-			);
+			const result = await setCollectionWatchedMany(collection, items, targets, watched, noop);
 			if (result) {
 				items = result;
 				void mirrorWatchedEverywhere(marks, { exceptCollectionId: collection.id });
@@ -365,7 +346,7 @@
 
 	async function bulkCopyToQueue() {
 		await runBulk(async (targets) => {
-			for (const item of targets) await addCollectionItemToQueue(item, queueActionDeps, myUserId);
+			for (const item of targets) await addCollectionItemToQueue(item, queueActionDeps);
 		});
 	}
 
@@ -481,7 +462,7 @@
 	// the view drops. Watched goes first and is attributed first, the same as in
 	// the queue and personal lists; what survives both is the same either way.
 	let notHiddenAsWatched = $derived(
-		queueControls.watchedOn ? items : items.filter((i) => !watchedByMe(i))
+		queueControls.watchedOn ? items : items.filter((i) => !isWatched(i))
 	);
 	let filteredByService = $derived.by(() => {
 		const list = notHiddenAsWatched;
@@ -532,15 +513,15 @@
 	// ── The queue's own views, fed shared items (#334) ───────────────────────
 	// QueueGridView/QueueListView key everything off a numeric `id`; a
 	// CollectionItem's identity is tmdb_id+media_type. `toViewItem` adapts one to
-	// the shape those views read — `watched_at` is YOUR mark, `in_library_at`
+	// the shape those views read — `watched_at` is the list's watched state (#342), `in_library_at`
 	// is any member's (the 📀 reads "on a list member's media server") — and
 	// `byViewId` maps a view callback's item back to the real CollectionItem.
 	function toViewItem(item: CollectionItem): WatchlistItem {
 		return {
 			...item,
 			id: syntheticId(item),
-			watched_at: myUserId ? (item.watch?.[myUserId] ?? null) : null,
-			watched_seasons: mySeasons(item),
+			watched_at: watchedAtOf(item),
+			watched_seasons: listSeasons(item),
 			in_library_at: Object.values(item.in_library ?? {})[0] ?? null
 		};
 	}
@@ -606,7 +587,7 @@
 			{
 				label: 'Copy to my queue',
 				icon: '📥',
-				run: () => release(() => addCollectionItemToQueue(item, queueActionDeps, myUserId))
+				run: () => release(() => addCollectionItemToQueue(item, queueActionDeps))
 			},
 			{
 				label: 'Move to top of my ballot',
@@ -660,21 +641,6 @@
 	}
 </script>
 
-{#snippet watcherAvatars(item: CollectionItem, ringClass: string, wrapClass: string = '')}
-	{@const watcherIds = Object.keys(item.watch ?? {})}
-	{#if watcherIds.length > 0}
-		<div class="flex -space-x-1.5 {wrapClass}" title="Watched by">
-			{#each watcherIds as w (w)}
-				<span
-					class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-orange-200 text-[9px] font-semibold text-orange-800 {ringClass} dark:bg-orange-900/50 dark:text-orange-300"
-				>
-					{memberInitial(w)}
-				</span>
-			{/each}
-		</div>
-	{/if}
-{/snippet}
-
 <!-- What only a shared list adds to the queue's cards and rows (#334). These are
      passed to QueueGridView/QueueListView as slots; they get the adapted view
      item and look the real CollectionItem up by id. Their buttons stop
@@ -694,13 +660,6 @@
 				>New</span
 			>
 		{/if}
-	{/if}
-{/snippet}
-
-{#snippet sharedMeta(qi: WatchlistItem)}
-	{@const item = byViewId.get(qi.id)}
-	{#if item}
-		{@render watcherAvatars(item, 'ring-2 ring-white dark:ring-gray-900')}
 	{/if}
 {/snippet}
 
@@ -959,7 +918,6 @@
 			handleTitle={(qi) =>
 				`Added by ${memberLabel(byViewId.get(qi.id)?.added_by_account_id ?? null)}`}
 			badge={sharedBadge}
-			metaExtra={sharedMeta}
 			seasonPicker={sharedSeasons}
 			actionsBefore={sharedActionsBefore}
 			removeAction={sharedRemove}
@@ -994,7 +952,6 @@
 				return item ? hasNewActivity(item, lastViewed) : false;
 			}}
 			badge={sharedBadge}
-			metaExtra={sharedMeta}
 			seasonPicker={sharedSeasons}
 			actionsBefore={sharedActionsBefore}
 			removeAction={sharedRemove}
@@ -1076,7 +1033,7 @@
 		item={{
 			...di,
 			id: syntheticId(di),
-			watched_seasons: mySeasons(di),
+			watched_seasons: listSeasons(di),
 			addedByEmail: di.added_by_account_id
 				? (members.find((m) => m.userId === di.added_by_account_id)?.email ?? 'A member')
 				: null,
@@ -1093,7 +1050,6 @@
 		{budgetHours}
 		showSeasons={true}
 		onToggleSeason={myUserId ? (n) => toggleSeason(di, n) : undefined}
-		seasonWatchers={seasonWatchersFor(di)}
 		onClose={() => (detailItem = null)}
 		onSetNote={collection.role === 'owner' ? (notes) => setNoteAction(di, notes) : undefined}
 		onSetInLibrary={myUserId ? (inLibrary) => setInLibraryAction(di, inLibrary) : undefined}
@@ -1113,7 +1069,7 @@
 			</button>
 			<button
 				class="flex-1 rounded-lg py-2 text-sm font-medium transition-colors
-					{watchedByMe(di)
+					{isWatched(di)
 					? 'bg-teal-100 text-teal-700 hover:bg-teal-200 dark:bg-teal-900/40 dark:text-teal-400 dark:hover:bg-teal-900/60'
 					: 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'}"
 				disabled={togglingKey === itemKey(di)}
@@ -1122,7 +1078,7 @@
 					detailItem = items.find((i) => itemKey(i) === itemKey(di)) ?? null;
 				}}
 			>
-				{watchedByMe(di) ? '↩ Unwatch' : '✓ Watched'}
+				{isWatched(di) ? '↩ Unwatch' : '✓ Watched'}
 			</button>
 			{#if collection.role === 'owner'}
 				{@const key = itemKey(di)}

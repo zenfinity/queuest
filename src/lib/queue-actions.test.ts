@@ -1034,49 +1034,77 @@ describe('addCollectionItemToQueue', () => {
 		expect(getAll).toHaveBeenCalledOnce();
 	});
 
-	it('seeds the new queue row from my own season_watch entry, never anyone else’s (#329)', async () => {
+	it('seeds the new queue row from the list’s season progress, with its stamp (#342)', async () => {
 		const { deps } = makeDeps();
 		const collectionItem = makeCollectionItem({
 			tmdb_id: 43,
 			media_type: 'tv',
 			watched_seasons: [9], // the retired group array: must not be used
-			season_watch: {
-				me: { seasons: [1, 2], at: '2026-01-02T00:00:00.000Z' },
-				other: { seasons: [3, 4], at: '2026-01-02T00:00:00.000Z' }
-			}
+			shared_seasons: { seasons: [1, 2], at: '2026-01-02T00:00:00.000Z' }
 		});
 		addItem.mockResolvedValue({ id: 9 });
 		getAll.mockResolvedValue([]);
 
-		await addCollectionItemToQueue(collectionItem, deps, 'me');
+		await addCollectionItemToQueue(collectionItem, deps);
 
 		const passed = addItem.mock.calls[0][0];
 		expect(passed.watched_seasons).toEqual([1, 2]);
-		expect(passed).not.toHaveProperty('season_watch');
+		expect(passed.watched_seasons_at).toBe('2026-01-02T00:00:00.000Z');
+		for (const field of ['season_watch', 'shared_seasons', 'shared_watch', 'watch']) {
+			expect(passed).not.toHaveProperty(field);
+		}
 	});
 
-	it('carries my own watched mark into the new queue row, so the reconcile does not clear it (#337)', async () => {
+	it('reads the list’s seasons from the old per-member entries when it has none of its own yet', async () => {
 		const { deps } = makeDeps();
 		const collectionItem = makeCollectionItem({
-			tmdb_id: 44,
-			watch: {
-				me: '2026-01-02T00:00:00.000Z',
-				other: '2026-01-03T00:00:00.000Z'
+			media_type: 'tv',
+			season_watch: {
+				me: { seasons: [1], at: '2026-01-02T00:00:00.000Z' },
+				other: { seasons: [3], at: '2026-01-03T00:00:00.000Z' }
 			}
 		});
 		addItem.mockResolvedValue({ id: 9 });
 		getAll.mockResolvedValue([]);
 
-		await addCollectionItemToQueue(collectionItem, deps, 'me');
+		await addCollectionItemToQueue(collectionItem, deps);
+
+		expect(addItem.mock.calls[0][0].watched_seasons).toEqual([1, 3]);
+	});
+
+	it('carries the list’s watched state into the new queue row, with its time (#337, #342)', async () => {
+		const { deps } = makeDeps();
+		const collectionItem = makeCollectionItem({
+			tmdb_id: 44,
+			shared_watch: { watched: true, at: '2026-01-02T00:00:00.000Z' }
+		});
+		addItem.mockResolvedValue({ id: 9 });
+		getAll.mockResolvedValue([]);
+
+		await addCollectionItemToQueue(collectionItem, deps);
 
 		expect(setWatched).toHaveBeenCalledWith(9, true, '2026-01-02T00:00:00.000Z');
 	});
 
-	it('carries it through the revive path too, and carries nothing without my mark', async () => {
+	it('reads a list from before #342 as watched when any member watched it', async () => {
 		const { deps } = makeDeps();
-		const watchedByMe = makeCollectionItem({
+		const collectionItem = makeCollectionItem({
+			tmdb_id: 44,
+			watch: { other: '2026-01-03T00:00:00.000Z', another: '2026-01-02T00:00:00.000Z' }
+		});
+		addItem.mockResolvedValue({ id: 9 });
+		getAll.mockResolvedValue([]);
+
+		await addCollectionItemToQueue(collectionItem, deps);
+
+		expect(setWatched).toHaveBeenCalledWith(9, true, '2026-01-03T00:00:00.000Z');
+	});
+
+	it('carries it through the revive path too, and carries nothing for an unwatched title', async () => {
+		const { deps } = makeDeps();
+		const watched = makeCollectionItem({
 			tmdb_id: 45,
-			watch: { me: '2026-01-02T00:00:00.000Z' }
+			shared_watch: { watched: true, at: '2026-01-02T00:00:00.000Z' }
 		});
 		addItem.mockRejectedValue(new DOMException('dup', 'ConstraintError'));
 		getItemByTmdbId.mockResolvedValue({
@@ -1088,29 +1116,27 @@ describe('addCollectionItemToQueue', () => {
 		reviveItem.mockResolvedValue({ id: 7 });
 		getAll.mockResolvedValue([]);
 
-		await addCollectionItemToQueue(watchedByMe, deps, 'me');
+		await addCollectionItemToQueue(watched, deps);
 		expect(setWatched).toHaveBeenCalledWith(7, true, '2026-01-02T00:00:00.000Z');
 
 		setWatched.mockClear();
-		await addCollectionItemToQueue(makeCollectionItem({ watch: { other: 'x' } }), deps, 'me');
-		await addCollectionItemToQueue(watchedByMe, deps); // no account id
+		await addCollectionItemToQueue(
+			makeCollectionItem({ shared_watch: { watched: false, at: '2026-01-04T00:00:00.000Z' } }),
+			deps
+		);
+		await addCollectionItemToQueue(makeCollectionItem(), deps);
 		expect(setWatched).not.toHaveBeenCalled();
 	});
 
-	it('starts from nothing when there is no account id or no entry of mine', async () => {
+	it('starts from nothing when the list has no progress', async () => {
 		const { deps } = makeDeps();
-		const collectionItem = makeCollectionItem({
-			media_type: 'tv',
-			season_watch: { other: { seasons: [3], at: '2026-01-02T00:00:00.000Z' } }
-		});
 		addItem.mockResolvedValue({ id: 9 });
 		getAll.mockResolvedValue([]);
 
-		await addCollectionItemToQueue(collectionItem, deps);
-		await addCollectionItemToQueue(collectionItem, deps, 'me');
+		await addCollectionItemToQueue(makeCollectionItem({ media_type: 'tv' }), deps);
 
 		expect(addItem.mock.calls[0][0].watched_seasons).toEqual([]);
-		expect(addItem.mock.calls[1][0].watched_seasons).toEqual([]);
+		expect(addItem.mock.calls[0][0]).not.toHaveProperty('watched_seasons_at');
 	});
 
 	it('revives a tombstoned (previously removed) row instead of leaving it deleted', async () => {

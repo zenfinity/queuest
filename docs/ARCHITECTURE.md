@@ -73,17 +73,21 @@ Both turn "two copies that changed independently" into one. They differ because 
 
 **Personal sync (`sync.ts`)** merges one person's devices. Whichever side has the newer `updated_at` wins every field, with three exceptions: `queue_tags` is a per-key last-writer-wins set (a list membership has to be removable, which a union can't express), and the two watched facts each carry a stamp of their own. `watched_state_at` records when the watched state last changed _in either direction_ (`watched_at` goes null on an unwatch, so it can't say), and when both copies have one, the newer stamp's state wins whatever the rows' `updated_at` say. `watched_seasons_at` does the same for the season list; with a stamp on both sides the newer list wins whole, so a cleared season stays cleared, and otherwise the seasons union, as they always did. A stamp is absent on rows from before it existed and on any row an older build re-saved (it drops fields it doesn't know), and absent always means "older than any stamp", so that failure degrades to the old behaviour rather than corrupting anything. The stamps are written only by `setWatched` and `updateShowProgress` in `db.ts`. Pushes use an optimistic version (`PUT ?version=N`); a 409 means another device wrote first, so re-pull, re-merge, retry.
 
-**Shared lists (`collection-sync.ts`)** merge several _people_, and whole-item last-writer-wins would be wrong: if Alice marks a title watched while Bob edits its note, one of them would silently lose their change. So fields that belong to one person are stored **per account** and merged **per account**, so writing yours can never touch anyone else's:
+**Shared lists (`collection-sync.ts`)** merge several _people_, and whole-item last-writer-wins would be wrong: if Alice marks a title watched while Bob edits its note, one of them would silently lose their change. So fields are merged **per field**, each with the rule its meaning needs. A fact that belongs to one person (their ballot, their "on my media server" mark) is stored **per account** and merged **per account**, so writing yours can never touch anyone else's. A fact that belongs to the _list_ (is this title watched, which seasons) is one value with its own stamp:
 
 | Field                          | Shape                          | Merge                                                  |
 | ------------------------------ | ------------------------------ | ------------------------------------------------------ |
-| `watch`, `in_library`          | `{ accountId: isoTimestamp }`  | union of accounts; newer timestamp wins per account    |
-| `season_watch`                 | `{ accountId: { seasons, at } }` | newer entry wins per account, whole (so clearing sticks) |
+| `shared_watch` (#342)          | `{ watched, at }`              | newer `at` wins, whole; on a tie, unwatched wins       |
+| `shared_seasons` (#342)        | `{ seasons, at }`              | newer `at` wins, whole; on a tie, the shorter list     |
+| `in_library`                   | `{ accountId: isoTimestamp }`  | union of accounts; newer timestamp wins per account    |
+| `watch`, `season_watch` (legacy, before #342) | per-account maps | merged as they always were, and read only until `shared_watch` / `shared_seasons` exist |
 | ballots (a sibling of `items`) | `{ accountId: { items, updatedAt } }` | newer ballot wins per account, whole             |
 | everything else                | plain fields                   | newer `updated_at` wins                                |
 | `added_by_account_id`          | attribution                    | kept from whichever side already has it                |
 
-A bare timestamp can't represent "I cleared this", and a bare array has no ordering signal; that is why `season_watch` and ballots carry their own stamp. If you add a per-person field, follow that pattern. Do not add a group-wide array that members write to.
+A bare timestamp can't represent "I cleared this", and a bare array has no ordering signal; that is why `shared_watch`, `shared_seasons` and ballots carry their own stamp. If you add a per-person field, follow the per-account pattern. If you add a list-wide one, give it a stamp and settle ties the same way on every client (never "keep mine", which leaves two clients disagreeing until the next write). Do not add a group-wide array that members write to without one.
+
+**Watched is one state per list (#342).** Every member sees the same watched state and the same seasons for a title; there is no "watched by". Read it only through `effectiveSharedWatch` / `effectiveSharedSeasons`, never the maps directly. Until a list has a `shared_watch`, that is derived from the legacy `watch` map (watched if any member has a mark, stamped with the newest) and from every member's `season_watch` entry (their seasons together, stamped with the newest `at`). Nothing is rewritten until someone acts, so there is no migration to run and no data lost; once the new field exists the legacy maps are ignored but left in the blob. A person's own action is stamped _after_ the state it was made on top of (`stampAfter`), so a device with a fast clock can't make everyone else's taps do nothing.
 
 The shared engine keeps **no local cache**: every change pulls the latest blob, merges, applies the change on top of the merged result, and pushes, retrying on a version conflict. Applying the change _after_ merging, on every attempt, is what makes a retry safe, which means the function you pass in must be idempotent.
 
@@ -97,20 +101,23 @@ The guard is server-enforced, because a client-side check can't protect builds t
 - The server keeps `collection_blobs.min_format`. A write below it gets **426** and nothing is stored; a write at or above it succeeds and raises the minimum in the same statement. Reads are never affected.
 - 426, not 409: today's builds retry a 409 until they give up, but stop at any other status with the write refused and nothing lost.
 
-**Rule: bump `COLLECTION_FORMAT` only for a change an older build would strip** (a new field on shared items), not for every release, since each bump makes older members reload before they can edit again. A new shared field therefore needs: an entry in the `parseBackupItem` allowlist (validated like any untrusted input), a merge rule in `mergeCollectionItem`, and a format bump in the same release.
+**Rule: bump `COLLECTION_FORMAT` only for a change an older build would strip** (a new field on shared items), not for every release, since each bump makes older members reload before they can edit again. A new shared field therefore needs: an entry in the `parseBackupItem` allowlist (validated like any untrusted input), a merge rule in `mergeCollectionItem`, and a format bump in the same release. (Format 3 is `shared_watch` / `shared_seasons`, #342.) After the first format-3 write, a member still on an older build can read the list but not edit it, and sees the old per-member marks, which stop moving, until they reload.
 
 **Deploy order for a database change** (e.g. migration `0007_collection_min_format.sql`): apply the migration to production _before_ the code that uses it deploys. Migrations are additive and defaulted so the old code keeps working against the new schema. See `CLAUDE.md`: production migrations are run by a person, not by an agent.
 
-## 7. Keeping your own marks in step
+## 7. Keeping a title's state in step
 
-Your watched status and season progress exist in up to three places: your queue row, and your entry on each shared list that has the title. The rule (#274, #337, #329) is **watched anywhere means watched everywhere**, across _your own_ memberships of a title, while other members' entries stay theirs.
+A title's watched state and season progress can live in several places: your queue row, and each shared list that has it. The rule (#274, #337, #329, #342) is **watched anywhere means watched everywhere**: of all the places that hold a title, the one whose state was set **most recently** wins, and the others are brought into line with it (`watched-mirror.ts`).
 
-- **When the title is in your queue, the queue is the source of truth.** Changing it anywhere (queue, personal list, or a shared list) updates the queue row first, locally and instantly, and then your entry on every shared list that has the title (`watched-mirror.ts`). Local first means closing the page mid-write can't undo what you just did.
-- **Mirror writes are network calls and can fail or be offline**, so whenever shared lists load, a reconcile pass pushes your entry wherever it disagrees with the queue. The queue wins, or an Unwatch would never stick.
-- **One-time backfill.** The first reconcile on a device is "watched wins" in both directions, so a mark made in only one place before this existed isn't lost. A title you act on while that is still pending is planned as an ordinary mirror, so an explicit action beats the backfill.
-- A title that is only on shared lists keeps its marks only there. When a shared title enters your queue, the new row starts from your own entry, never anyone else's.
+- **Everything has a stamp.** A shared list's state carries `at`. A queue row carries `watched_state_at` (when the watched state last changed, _either way_, since `watched_at` goes null on an unwatch and `updated_at` moves on every edit) and `watched_seasons_at`. Only `setWatched` and `updateShowProgress` in `db.ts` write watched state, and they stamp it. A missing stamp is "unknown" and always loses.
+- **A stamp travels with its value.** A place that adopts a state takes the winner's stamp instead of minting its own, so copying a state never makes the copy "newer" and nothing ping-pongs. Only a _different value_ is ever written: equal values with different stamps are left alone, so a settled title costs no writes and raises no "new activity" dots.
+- **An explicit action** (tapping Watched, toggling a season) updates your queue row first, locally and instantly, then the list you did it on, then every other shared list with the title, each stamped after what it held. Local first means closing the page mid-write can't undo what you just did: the queue's newer stamp pushes it on the next load.
+- **Reconcile.** Mirror writes are network calls and can fail or be offline, and other members' changes arrive on the lists, so whenever shared lists load, `reconcileWatched` plans every title across the queue and all the loaded lists (`planWatchedSync`, pure and unit-tested) and applies it: a change someone else made reaches your queue, and a change of yours that never reached a list is pushed. Ties go to unwatched (and the shorter season list), the same as the merge, so an unwatch sticks.
+- **The first run after #342.** Lists still holding only legacy marks are read as derived state (above). Watched needs no special case: a derived watched list beats a queue row with no stamp, and a watched queue row beats a list with no marks. Season lists have no such natural winner, so when _nothing_ anywhere has a seasons stamp yet, they are unioned once, so no one's progress is lost, and written with `materialize`, which only lands while the list still has no seasons of its own. A stamped state always beats an unstamped one.
+- **A consequence worth knowing:** because your queue is one of the places a title lives, a change on list A reaches list B through any member who is on both. That is the "newest wins" rule working as written, not a leak to close.
+- A title that is only on shared lists is kept in step between those lists, and nowhere else. When a shared title enters your queue (copy, or keeping a deleted list), the new row starts from the list's state, with its stamps.
 
-Your own account id (needed to key those entries, and to color your drag handles) is not known to the client at sign-in; `ensureAccountId()` asks `GET /api/auth/me` once and keeps it per account.
+Your own account id (needed to key per-account entries such as your ranked picks, and to color your drag handles) is not known to the client at sign-in; `ensureAccountId()` asks `GET /api/auth/me` once and keeps it per account.
 
 ## 8. Storage partition: synced vs local `sq:` keys
 
@@ -136,7 +143,8 @@ The test is simple: _if you signed in on a new phone, would you expect it to car
 
 ## 11. Checklist for common changes
 
-- **New field on shared items** → parse allowlist + merge rule + bump `COLLECTION_FORMAT` + (if it's per person) a per-account map with its own stamp.
+- **New field on shared items** → parse allowlist + merge rule + bump `COLLECTION_FORMAT` + a stamp of its own (a per-account map if it's one person's fact, one value with `at` and a deterministic tie-break if it's the list's) + a reader that derives it from the old fields until it exists.
+- **A change to watched state or seasons** → it must go through `setWatched` / `updateShowProgress` (so it is stamped) and, from a shared list, through `mirrorWatchedEverywhere`; the rule lives in `planWatchedSync`.
 - **New `sq:` key** → decide synced vs local, add it to exactly one set.
 - **New column or table** → additive and defaulted, migration applied before deploy, and ask what plaintext it puts on the server.
 - **New feature that "needs the server to look at items"** → it can't; run it on a device that holds the key, or rethink it.

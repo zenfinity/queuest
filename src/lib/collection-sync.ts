@@ -11,7 +11,13 @@
 // second tombstone-and-replace machinery to keep in sync with sync.ts's, and
 // merge correctness that's easy to state because there is no local cache to
 // go stale. Worth revisiting if offline collection editing is ever wanted.
-import { itemKey, type WatchlistItem, type SeasonWatchEntry } from './types';
+import {
+	itemKey,
+	type WatchlistItem,
+	type SeasonWatchEntry,
+	type SharedWatchEntry,
+	type SharedSeasonsEntry
+} from './types';
 import { apiFetch } from './api-fetch';
 import { parseBackupItemPublic, type BackupItem } from './app-state';
 import { decryptBytesWithDek, encryptBytesWithDek } from './crypto';
@@ -73,6 +79,103 @@ export function mergeCollectionSeasonWatch(
 	return merged;
 }
 
+// ── List-wide watched state (#342) ───────────────────────────────────────
+// A shared list has ONE watched state per title, the same for every member,
+// and one list-wide season list. Both carry their own timestamp, newest wins
+// whole. Unlike the per-account maps above there's nothing to union: two
+// members disagreeing is a conflict with a single answer, so it's resolved the
+// way a ballot is, by the later write, with ties settled the same way on every
+// client (unwatched wins, so an unwatch sticks) rather than "keep mine", which
+// would leave two clients disagreeing until the next write.
+
+/** True when `a` beats `b`: the later stamp, or on a tie, unwatched over watched. */
+export function sharedWatchWins(a: SharedWatchEntry, b: SharedWatchEntry): boolean {
+	return a.at > b.at || (a.at === b.at && !a.watched && b.watched);
+}
+
+/** On a tie between two season lists, the shorter wins (clearing sticks), then
+ * the lower one, so every client picks the same. */
+function fewerSeasons(a: number[], b: number[]): boolean {
+	if (a.length !== b.length) return a.length < b.length;
+	return a.join(',') < b.join(',');
+}
+
+export function sharedSeasonsWin(a: SharedSeasonsEntry, b: SharedSeasonsEntry): boolean {
+	return a.at > b.at || (a.at === b.at && fewerSeasons(a.seasons, b.seasons));
+}
+
+export function mergeSharedWatch(
+	local: SharedWatchEntry | undefined,
+	remote: SharedWatchEntry | undefined
+): SharedWatchEntry | undefined {
+	if (!local) return remote;
+	if (!remote) return local;
+	return sharedWatchWins(remote, local) ? remote : local;
+}
+
+export function mergeSharedSeasons(
+	local: SharedSeasonsEntry | undefined,
+	remote: SharedSeasonsEntry | undefined
+): SharedSeasonsEntry | undefined {
+	if (!local) return remote;
+	if (!remote) return local;
+	return sharedSeasonsWin(remote, local) ? remote : local;
+}
+
+/**
+ * Stamps an explicit action so it is later than anything it was made on top of.
+ * A plain `now` can lose to a state written by a device whose clock runs ahead
+ * (or tie with it), and then the person's own tap would silently do nothing
+ * until that time passed. An action always wins over what it saw.
+ */
+export function stampAfter(
+	previous: string | undefined,
+	now: string = new Date().toISOString()
+): string {
+	if (!previous || now > previous) return now;
+	return new Date(new Date(previous).getTime() + 1).toISOString();
+}
+
+type SharedFields = Pick<
+	WatchlistItem,
+	'shared_watch' | 'watch' | 'shared_seasons' | 'season_watch'
+>;
+
+/**
+ * An item's list-wide watched state. Once `shared_watch` exists it is the
+ * answer and the old per-account `watch` map is ignored; before that it's
+ * derived, deterministically, so every client agrees without anyone having to
+ * write a conversion: watched if any member has a mark, stamped with the newest
+ * mark. Nothing is rewritten until someone acts, and no data is lost.
+ */
+export function effectiveSharedWatch(item: SharedFields): SharedWatchEntry | undefined {
+	if (item.shared_watch) return item.shared_watch;
+	const marks = Object.values(item.watch ?? {});
+	if (marks.length === 0) return undefined;
+	return { watched: true, at: marks.reduce((a, b) => (a > b ? a : b)) };
+}
+
+export function isSharedWatched(item: SharedFields): boolean {
+	return effectiveSharedWatch(item)?.watched ?? false;
+}
+
+/** The list-wide season state, plus whether it was derived from the old
+ * per-member entries (`legacy`): every member's seasons together, stamped with
+ * the newest entry. */
+export function effectiveSharedSeasons(
+	item: SharedFields
+): (SharedSeasonsEntry & { legacy: boolean }) | undefined {
+	if (item.shared_seasons) return { ...item.shared_seasons, legacy: false };
+	const entries = Object.values(item.season_watch ?? {});
+	if (entries.length === 0) return undefined;
+	const seasons = Array.from(new Set(entries.flatMap((e) => e.seasons))).sort((a, b) => a - b);
+	return { seasons, at: entries.reduce((a, e) => (e.at > a ? e.at : a), ''), legacy: true };
+}
+
+export function sharedSeasonList(item: SharedFields): number[] {
+	return effectiveSharedSeasons(item)?.seasons ?? [];
+}
+
 type MergeCandidate = BackupItem;
 
 /**
@@ -105,6 +208,8 @@ export function mergeCollectionItem(
 	const watch = mergeCollectionWatch(local.watch, remote.watch);
 	const in_library = mergeCollectionWatch(local.in_library, remote.in_library);
 	const season_watch = mergeCollectionSeasonWatch(local.season_watch, remote.season_watch);
+	const shared_watch = mergeSharedWatch(local.shared_watch, remote.shared_watch);
+	const shared_seasons = mergeSharedSeasons(local.shared_seasons, remote.shared_seasons);
 	const added_by_account_id = local.added_by_account_id ?? remote.added_by_account_id ?? null;
 
 	return {
@@ -114,6 +219,8 @@ export function mergeCollectionItem(
 		...(watch ? { watch } : {}),
 		...(in_library ? { in_library } : {}),
 		...(season_watch ? { season_watch } : {}),
+		...(shared_watch ? { shared_watch } : {}),
+		...(shared_seasons ? { shared_seasons } : {}),
 		added_by_account_id
 	};
 }
@@ -231,7 +338,7 @@ interface PulledCollectionBlob {
  * reload before they can edit again. The refused build loses nothing: it can
  * still view the list, and its write is rejected before anything is stored.
  */
-export const COLLECTION_FORMAT = 2;
+export const COLLECTION_FORMAT = 3;
 
 /**
  * The server refused a write because the list has moved to a newer blob format

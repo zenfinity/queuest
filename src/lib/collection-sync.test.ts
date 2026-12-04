@@ -14,6 +14,13 @@ import {
 	CollectionKeyRotatedError,
 	CollectionUpdateRequiredError,
 	COLLECTION_FORMAT,
+	mergeSharedWatch,
+	mergeSharedSeasons,
+	effectiveSharedWatch,
+	effectiveSharedSeasons,
+	isSharedWatched,
+	sharedSeasonList,
+	stampAfter,
 	type CollectionItem,
 	type BallotEntry
 } from './collection-sync';
@@ -703,7 +710,153 @@ describe('mergeCollectionSeasonWatch (#329)', () => {
 		expect(merged.season_watch?.[BOB]?.seasons).toEqual([2]);
 	});
 
-	it('this build writes format 2, which is what makes older builds refuse the list', () => {
-		expect(COLLECTION_FORMAT).toBe(2);
+	it('this build writes format 3, which is what makes older builds refuse the list (#342)', () => {
+		expect(COLLECTION_FORMAT).toBe(3);
+	});
+});
+
+describe('list-wide watched state (#342)', () => {
+	const T1 = '2026-08-01T00:00:00.000Z';
+	const T2 = '2026-08-02T00:00:00.000Z';
+	const T3 = '2026-08-03T00:00:00.000Z';
+
+	describe('mergeSharedWatch', () => {
+		it('the newer stamp wins whole, in either direction', () => {
+			const watched = { watched: true, at: T1 };
+			const unwatched = { watched: false, at: T2 };
+			expect(mergeSharedWatch(watched, unwatched)).toEqual(unwatched);
+			expect(mergeSharedWatch(unwatched, watched)).toEqual(unwatched);
+			// ...and a watch newer than an unwatch wins too: unwatching isn't special.
+			expect(mergeSharedWatch({ watched: false, at: T1 }, { watched: true, at: T2 })).toEqual({
+				watched: true,
+				at: T2
+			});
+		});
+
+		it('on a tie, unwatched wins whichever side is local, so every client agrees', () => {
+			const watched = { watched: true, at: T1 };
+			const unwatched = { watched: false, at: T1 };
+			expect(mergeSharedWatch(watched, unwatched)).toEqual(unwatched);
+			expect(mergeSharedWatch(unwatched, watched)).toEqual(unwatched);
+		});
+
+		it('takes whichever side has one, and nothing from nothing', () => {
+			const w = { watched: true, at: T1 };
+			expect(mergeSharedWatch(undefined, w)).toEqual(w);
+			expect(mergeSharedWatch(w, undefined)).toEqual(w);
+			expect(mergeSharedWatch(undefined, undefined)).toBeUndefined();
+		});
+	});
+
+	describe('mergeSharedSeasons', () => {
+		it('the newer stamp wins whole, so a cleared list beats a stale one', () => {
+			const stale = { seasons: [1, 2], at: T1 };
+			const cleared = { seasons: [], at: T2 };
+			expect(mergeSharedSeasons(stale, cleared)).toEqual(cleared);
+			expect(mergeSharedSeasons(cleared, stale)).toEqual(cleared);
+		});
+
+		it('on a tie the shorter list wins, then the lower one, whichever side is local', () => {
+			const a = { seasons: [1], at: T1 };
+			const b = { seasons: [1, 2], at: T1 };
+			expect(mergeSharedSeasons(a, b)).toEqual(a);
+			expect(mergeSharedSeasons(b, a)).toEqual(a);
+			const c = { seasons: [2], at: T1 };
+			expect(mergeSharedSeasons(a, c)).toEqual(a);
+			expect(mergeSharedSeasons(c, a)).toEqual(a);
+		});
+	});
+
+	describe('mergeCollectionItem', () => {
+		it('merges the two fields independently of the row’s own winner', () => {
+			const local = item({
+				updated_at: T1,
+				shared_watch: { watched: true, at: T3 },
+				shared_seasons: { seasons: [1], at: T1 }
+			});
+			const remote = item({
+				updated_at: T2, // remote wins the row...
+				title: 'Renamed',
+				shared_watch: { watched: false, at: T1 },
+				shared_seasons: { seasons: [1, 2], at: T2 }
+			});
+			const merged = mergeCollectionItem(local, remote);
+			expect(merged.title).toBe('Renamed');
+			expect(merged.shared_watch).toEqual({ watched: true, at: T3 }); // ...but local's state is newer
+			expect(merged.shared_seasons).toEqual({ seasons: [1, 2], at: T2 });
+		});
+
+		it('keeps the old per-member maps next to the new fields', () => {
+			const merged = mergeCollectionItem(
+				item({ watch: { [ALICE]: T1 }, shared_watch: { watched: true, at: T2 } }),
+				item({ watch: { [BOB]: T1 } })
+			);
+			expect(merged.watch).toEqual({ [ALICE]: T1, [BOB]: T1 });
+			expect(merged.shared_watch).toEqual({ watched: true, at: T2 });
+		});
+
+		it('leaves the fields absent when neither side has them', () => {
+			const merged = mergeCollectionItem(item(), item());
+			expect('shared_watch' in merged).toBe(false);
+			expect('shared_seasons' in merged).toBe(false);
+		});
+	});
+
+	describe('effectiveSharedWatch / isSharedWatched', () => {
+		it('is the shared_watch itself once there is one, and the old marks no longer count', () => {
+			const i = item({ watch: { [ALICE]: T3 }, shared_watch: { watched: false, at: T1 } });
+			expect(effectiveSharedWatch(i)).toEqual({ watched: false, at: T1 });
+			expect(isSharedWatched(i)).toBe(false);
+		});
+
+		it('derives watched from the old marks when any member has one, stamped with the newest', () => {
+			const i = item({ watch: { [ALICE]: T1, [BOB]: T3 } });
+			expect(effectiveSharedWatch(i)).toEqual({ watched: true, at: T3 });
+			expect(isSharedWatched(i)).toBe(true);
+		});
+
+		it('is unwatched, with no state, when there is nothing at all', () => {
+			expect(effectiveSharedWatch(item())).toBeUndefined();
+			expect(effectiveSharedWatch(item({ watch: {} }))).toBeUndefined();
+			expect(isSharedWatched(item())).toBe(false);
+		});
+	});
+
+	describe('effectiveSharedSeasons / sharedSeasonList', () => {
+		it('is the shared_seasons itself once there is one', () => {
+			const i = item({
+				season_watch: { [ALICE]: { seasons: [9], at: T3 } },
+				shared_seasons: { seasons: [1, 2], at: T1 }
+			});
+			expect(effectiveSharedSeasons(i)).toEqual({ seasons: [1, 2], at: T1, legacy: false });
+			expect(sharedSeasonList(i)).toEqual([1, 2]);
+		});
+
+		it('derives the union of every member’s seasons from the old entries, flagged as derived', () => {
+			const i = item({
+				season_watch: {
+					[ALICE]: { seasons: [2, 1], at: T1 },
+					[BOB]: { seasons: [3, 1], at: T2 }
+				}
+			});
+			expect(effectiveSharedSeasons(i)).toEqual({ seasons: [1, 2, 3], at: T2, legacy: true });
+		});
+
+		it('is empty when there is nothing', () => {
+			expect(effectiveSharedSeasons(item())).toBeUndefined();
+			expect(sharedSeasonList(item())).toEqual([]);
+		});
+	});
+
+	describe('stampAfter', () => {
+		it('is now when now is later, or when there is nothing to be after', () => {
+			expect(stampAfter(undefined, T2)).toBe(T2);
+			expect(stampAfter(T1, T2)).toBe(T2);
+		});
+
+		it('is one millisecond past a stamp that is not earlier than now', () => {
+			expect(stampAfter(T2, T2)).toBe('2026-08-02T00:00:00.001Z');
+			expect(stampAfter(T3, T1)).toBe('2026-08-03T00:00:00.001Z');
+		});
 	});
 });

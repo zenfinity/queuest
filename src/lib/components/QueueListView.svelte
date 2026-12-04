@@ -33,7 +33,6 @@
 		handleColor,
 		handleTitle,
 		badge,
-		metaExtra,
 		actionsBefore,
 		removeAction,
 		libraryTitle = 'On your media server'
@@ -82,8 +81,6 @@
 		handleTitle?: (item: WatchlistItem) => string | undefined;
 		/** A small badge: over the poster's corner in the grid, beside the title in the list. */
 		badge?: Snippet<[WatchlistItem, 'grid' | 'row']>;
-		/** Appended to the type/providers row (e.g. who has watched it). */
-		metaExtra?: Snippet<[WatchlistItem]>;
 		/** Buttons placed before Watched in the action row. */
 		actionsBefore?: Snippet<[WatchlistItem]>;
 		/** Replaces the ✕ button entirely (it can render nothing). */
@@ -290,7 +287,6 @@
 				{/if}
 			</div>
 		{/if}
-		{#if metaExtra}{@render metaExtra(item)}{/if}
 		<div class="relative min-w-0 flex-1">
 			<div class="h-px w-full bg-gray-200 dark:bg-gray-800"></div>
 			<div

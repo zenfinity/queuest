@@ -363,6 +363,12 @@ function parseBackupItem(raw: unknown): BackupItem | null {
 		...(parseSeasonWatch(item.season_watch)
 			? { season_watch: parseSeasonWatch(item.season_watch) }
 			: {}),
+		...(parseSharedWatch(item.shared_watch)
+			? { shared_watch: parseSharedWatch(item.shared_watch) }
+			: {}),
+		...(parseSharedSeasons(item.shared_seasons)
+			? { shared_seasons: parseSharedSeasons(item.shared_seasons) }
+			: {}),
 		...(typeof item.added_by_account_id === 'string' && ACCOUNT_ID_RE.test(item.added_by_account_id)
 			? { added_by_account_id: item.added_by_account_id }
 			: item.added_by_account_id === null
@@ -421,22 +427,45 @@ function parseSeasonWatch(raw: unknown): NonNullable<WatchlistItem['season_watch
 		if (count >= MAX_WATCH_ENTRIES) break;
 		if (DANGEROUS_KEYS.has(key) || !ACCOUNT_ID_RE.test(key)) continue;
 		if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
-		const entry = value as Record<string, unknown>;
-		const at = validateIsoDate(entry.at);
-		if (!at || !Array.isArray(entry.seasons)) continue;
-		const seasons = Array.from(
-			new Set(
-				entry.seasons.filter(
-					(n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 1000
-				)
-			)
-		)
-			.sort((a, b) => a - b)
-			.slice(0, 100);
-		out[key] = { seasons, at };
+		const entry = parseSharedSeasons(value);
+		if (!entry) continue;
+		out[key] = entry;
 		count++;
 	}
 	return count > 0 ? out : undefined;
+}
+
+/**
+ * Validates one stamped season list, the shape both a member's `season_watch`
+ * entry (#329) and a list's `shared_seasons` (#342) have: whole numbers only,
+ * 0–1000 (specials are season 0), at most 100, sorted and de-duplicated so two
+ * copies of the same progress compare equal. No valid `at` and it couldn't be
+ * merged, so it's dropped.
+ */
+function parseSharedSeasons(raw: unknown): { seasons: number[]; at: string } | undefined {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+	const entry = raw as Record<string, unknown>;
+	const at = validateIsoDate(entry.at);
+	if (!at || !Array.isArray(entry.seasons)) return undefined;
+	const seasons = Array.from(
+		new Set(
+			entry.seasons.filter(
+				(n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 1000
+			)
+		)
+	)
+		.sort((a, b) => a - b)
+		.slice(0, 100);
+	return { seasons, at };
+}
+
+/** Validates a list-wide watched state (#342): a boolean and the time it was set. */
+function parseSharedWatch(raw: unknown): { watched: boolean; at: string } | undefined {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+	const entry = raw as Record<string, unknown>;
+	const at = validateIsoDate(entry.at);
+	if (!at || typeof entry.watched !== 'boolean') return undefined;
+	return { watched: entry.watched, at };
 }
 
 /**

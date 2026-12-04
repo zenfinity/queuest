@@ -3,6 +3,7 @@ import 'fake-indexeddb/auto';
 import { generateKeypair, importPrivateKey, generateShareKey } from './crypto';
 import { setUserPrivateKey, setSyncDek, clearUserPrivateKey } from './db';
 import { importDek } from './crypto';
+import type { CollectionItem } from './collection-sync';
 
 vi.mock('./keypair', () => ({ ensureKeypair: vi.fn() }));
 import { ensureKeypair } from './keypair';
@@ -350,11 +351,12 @@ describe('promoteCollection', () => {
 		expect(two.in_library).toBeUndefined();
 	});
 
-	it("turns personal season progress into the promoter's season_watch entry, not the group array (#329)", async () => {
+	it('turns personal season progress into the list’s own season state, not the group array or a per-member entry (#329, #342)', async () => {
 		const seeded = await seedLocal([{ tmdb_id: 1, queue_tag: 'Date night' }]);
 		const db = await dbMod();
 		await db.updateShowProgress(seeded[0].id, [2, 1]);
 		const items = await db.getAll();
+		const stamp = items[0].watched_seasons_at;
 		const { mock, seeded: blobOf } = stubPromoteFetch();
 		vi.stubGlobal('fetch', mock);
 
@@ -363,11 +365,12 @@ describe('promoteCollection', () => {
 		const { items: blob } = await decryptSeeded(blobOf()!, created!.wrappedKey);
 		const one = blob[0] as unknown as {
 			watched_seasons: number[];
-			season_watch?: Record<string, { seasons: number[] }>;
+			season_watch?: unknown;
+			shared_seasons?: { seasons: number[]; at: string };
 		};
 		expect(one.watched_seasons).toEqual([]);
-		expect(Object.keys(one.season_watch ?? {})).toEqual([ALICE]);
-		expect(one.season_watch![ALICE].seasons).toEqual([1, 2]);
+		expect(one.season_watch).toBeUndefined();
+		expect(one.shared_seasons).toEqual({ seasons: [1, 2], at: stamp });
 	});
 
 	// #274: promotion is additive now, not a move — the personal copy stays
@@ -400,10 +403,27 @@ describe('promoteCollection', () => {
 		expect((await getAll()).map((i) => i.tmdb_id)).toEqual([20]);
 	});
 
-	it('carries a watched title across as this account’s own watch mark', async () => {
+	it('carries a watched title across as the list’s watched state, with its time (#342)', async () => {
 		const items = await seedLocal([{ tmdb_id: 30, queue_tag: 'Date night' }]);
 		const { setWatched } = await dbMod();
 		await setWatched(items[0].id, true);
+		const { getAll } = await dbMod();
+		const row = (await getAll())[0];
+
+		const { mock, seeded } = stubPromoteFetch();
+		vi.stubGlobal('fetch', mock);
+		const created = await promoteCollection('Date night', await getAll(), noop);
+
+		const { items: blob } = await decryptSeeded(seeded()!, created!.wrappedKey);
+		expect((blob[0] as CollectionItem).shared_watch).toEqual({
+			watched: true,
+			at: row.watched_state_at
+		});
+		expect(blob[0].watch).toBeUndefined();
+	});
+
+	it('does not mark an unwatched title watched on the new list', async () => {
+		await seedLocal([{ tmdb_id: 31, queue_tag: 'Date night' }]);
 		const { getAll } = await dbMod();
 
 		const { mock, seeded } = stubPromoteFetch();
@@ -411,7 +431,7 @@ describe('promoteCollection', () => {
 		const created = await promoteCollection('Date night', await getAll(), noop);
 
 		const { items: blob } = await decryptSeeded(seeded()!, created!.wrappedKey);
-		expect(blob[0].watch[ALICE]).toBeTruthy();
+		expect((blob[0] as CollectionItem).shared_watch).toBeUndefined();
 	});
 
 	// #342: a queue row's state-change stamps describe the row, not the shared
@@ -515,36 +535,65 @@ describe('loadCollectionItems / toggleCollectionWatched', () => {
 		expect(items[0].tmdb_id).toBe(1);
 	});
 
-	it('sets only the toggling account’s own watch entry', async () => {
+	it('sets the list-wide watched state, for everyone (#342)', async () => {
 		const { mock, stored } = stubViewFetch([seedItem(5)]);
 		vi.stubGlobal('fetch', mock);
 
 		const { items } = await loadCollectionItems(collection(), noop);
-		const result = await toggleCollectionWatched(collection(), items, items[0], ALICE, true, noop);
+		const result = await toggleCollectionWatched(collection(), items, items[0], true, noop);
 
 		expect(result).not.toBeNull();
-		expect(result![0].watch?.[ALICE]).toBeTruthy();
-		expect((stored()[0] as { watch: Record<string, string> }).watch[ALICE]).toBeTruthy();
+		expect(result![0].shared_watch?.watched).toBe(true);
+		expect(result![0].shared_watch?.at).toBeTruthy();
+		expect((stored()[0] as { shared_watch: { watched: boolean } }).shared_watch.watched).toBe(true);
 	});
 
-	it('clears only the toggling account’s own watch entry, leaving others alone', async () => {
+	it('an unwatch is written as a state of its own, newer than the watch it undoes', async () => {
 		const seeded = seedItem(6);
-		seeded.watch = { [ALICE]: '2026-08-01T00:00:00.000Z', [BOB]: '2026-08-02T00:00:00.000Z' };
+		(seeded as Record<string, unknown>).shared_watch = {
+			watched: true,
+			at: '2026-08-01T00:00:00.000Z'
+		};
 		const { mock } = stubViewFetch([seeded]);
 		vi.stubGlobal('fetch', mock);
 
 		const { items } = await loadCollectionItems(collection(), noop);
-		const result = await toggleCollectionWatched(collection(), items, items[0], ALICE, false, noop);
+		const result = await toggleCollectionWatched(collection(), items, items[0], false, noop);
 
-		expect(result![0].watch?.[ALICE]).toBeUndefined();
-		expect(result![0].watch?.[BOB]).toBeTruthy();
+		expect(result![0].shared_watch?.watched).toBe(false);
+		expect(result![0].shared_watch!.at > '2026-08-01T00:00:00.000Z').toBe(true);
+	});
+
+	it('wins over a state from a clock that runs ahead, rather than silently doing nothing', async () => {
+		const seeded = seedItem(6);
+		const FUTURE = '2099-01-01T00:00:00.000Z';
+		(seeded as Record<string, unknown>).shared_watch = { watched: true, at: FUTURE };
+		const { mock } = stubViewFetch([seeded]);
+		vi.stubGlobal('fetch', mock);
+
+		const { items } = await loadCollectionItems(collection(), noop);
+		const result = await toggleCollectionWatched(collection(), items, items[0], false, noop);
+
+		expect(result![0].shared_watch?.watched).toBe(false);
+		expect(result![0].shared_watch!.at > FUTURE).toBe(true);
+	});
+
+	it('leaves the old per-member marks in the blob untouched', async () => {
+		const seeded = seedItem(6);
+		seeded.watch = { [BOB]: '2026-08-02T00:00:00.000Z' };
+		const { mock } = stubViewFetch([seeded]);
+		vi.stubGlobal('fetch', mock);
+
+		const { items } = await loadCollectionItems(collection(), noop);
+		const result = await toggleCollectionWatched(collection(), items, items[0], false, noop);
+
+		expect(result![0].watch).toEqual({ [BOB]: '2026-08-02T00:00:00.000Z' });
+		expect(result![0].shared_watch?.watched).toBe(false);
 	});
 
 	describe('bulk actions on shared items (#335)', () => {
-		it('marks several titles watched for me in one write, leaving others’ marks and other titles alone', async () => {
-			const withBob = seedItem(21);
-			withBob.watch = { [BOB]: '2026-08-02T00:00:00.000Z' };
-			const { mock, stored } = stubViewFetch([seedItem(20), withBob, seedItem(22)]);
+		it('marks several titles watched in one write, leaving other titles alone', async () => {
+			const { mock, stored } = stubViewFetch([seedItem(20), seedItem(21), seedItem(22)]);
 			vi.stubGlobal('fetch', mock);
 
 			const { items } = await loadCollectionItems(collection(), noop);
@@ -555,21 +604,19 @@ describe('loadCollectionItems / toggleCollectionWatched', () => {
 				collection(),
 				items,
 				[items[0], items[1]],
-				ALICE,
 				true,
 				noop
 			);
 
 			const byId = Object.fromEntries(
-				(stored() as { tmdb_id: number; watch: Record<string, string> }[]).map((i) => [
+				(stored() as { tmdb_id: number; shared_watch?: { watched: boolean } }[]).map((i) => [
 					i.tmdb_id,
-					i.watch
+					i.shared_watch
 				])
 			);
-			expect(byId[20][ALICE]).toBeTruthy();
-			expect(byId[21][ALICE]).toBeTruthy();
-			expect(byId[21][BOB]).toBe('2026-08-02T00:00:00.000Z');
-			expect(byId[22]?.[ALICE]).toBeUndefined();
+			expect(byId[20]?.watched).toBe(true);
+			expect(byId[21]?.watched).toBe(true);
+			expect(byId[22]).toBeUndefined();
 			expect(result).toHaveLength(3);
 			// One push for all of them.
 			const putsAfter = mock.mock.calls.filter(
@@ -578,17 +625,19 @@ describe('loadCollectionItems / toggleCollectionWatched', () => {
 			expect(putsAfter - putsBefore).toBe(1);
 		});
 
-		it('clears only my own mark when marking unwatched', async () => {
+		it('marks them unwatched the same way', async () => {
 			const seeded = seedItem(23);
-			seeded.watch = { [ALICE]: '2026-08-01T00:00:00.000Z', [BOB]: '2026-08-02T00:00:00.000Z' };
+			(seeded as Record<string, unknown>).shared_watch = {
+				watched: true,
+				at: '2026-08-01T00:00:00.000Z'
+			};
 			const { mock } = stubViewFetch([seeded]);
 			vi.stubGlobal('fetch', mock);
 
 			const { items } = await loadCollectionItems(collection(), noop);
-			const result = await setCollectionWatchedMany(collection(), items, items, ALICE, false, noop);
+			const result = await setCollectionWatchedMany(collection(), items, items, false, noop);
 
-			expect(result![0].watch?.[ALICE]).toBeUndefined();
-			expect(result![0].watch?.[BOB]).toBeTruthy();
+			expect(result![0].shared_watch?.watched).toBe(false);
 		});
 
 		it('removes several titles from the list in one write', async () => {
@@ -625,7 +674,7 @@ describe('loadCollectionItems / toggleCollectionWatched', () => {
 	});
 
 	describe('setCollectionSeasons (#329)', () => {
-		it('writes only my own season entry, sorted and stamped, leaving others alone', async () => {
+		it('writes the list-wide season list, sorted, de-duplicated and stamped', async () => {
 			const seeded = seedItem(7);
 			(seeded as Record<string, unknown>).season_watch = {
 				[BOB]: { seasons: [1], at: '2026-08-02T00:00:00.000Z' }
@@ -634,40 +683,35 @@ describe('loadCollectionItems / toggleCollectionWatched', () => {
 			vi.stubGlobal('fetch', mock);
 
 			const { items } = await loadCollectionItems(collection(), noop);
-			const result = await setCollectionSeasons(
-				collection(),
-				items,
-				items[0],
-				ALICE,
-				[3, 1, 3],
-				noop
-			);
+			const result = await setCollectionSeasons(collection(), items, items[0], [3, 1, 3], noop);
 
-			const written = (
-				stored()[0] as { season_watch: Record<string, { seasons: number[]; at: string }> }
-			).season_watch;
-			expect(written[ALICE].seasons).toEqual([1, 3]);
-			expect(written[ALICE].at).toBeTruthy();
-			expect(written[BOB]).toEqual({ seasons: [1], at: '2026-08-02T00:00:00.000Z' });
-			expect(result![0].season_watch?.[ALICE]?.seasons).toEqual([1, 3]);
+			const row = stored()[0] as {
+				shared_seasons: { seasons: number[]; at: string };
+				season_watch: Record<string, unknown>;
+			};
+			expect(row.shared_seasons.seasons).toEqual([1, 3]);
+			expect(row.shared_seasons.at > '2026-08-02T00:00:00.000Z').toBe(true);
+			// The old per-member entries are left as they were.
+			expect(row.season_watch[BOB]).toEqual({ seasons: [1], at: '2026-08-02T00:00:00.000Z' });
+			expect(result![0].shared_seasons?.seasons).toEqual([1, 3]);
 		});
 
-		it('keeps an empty entry (with a stamp) when I clear my seasons, so clearing wins a merge', async () => {
+		it('keeps an empty list (with a stamp) when the seasons are cleared, so clearing wins a merge', async () => {
 			const seeded = seedItem(8);
-			(seeded as Record<string, unknown>).season_watch = {
-				[ALICE]: { seasons: [1, 2], at: '2026-08-01T00:00:00.000Z' }
+			(seeded as Record<string, unknown>).shared_seasons = {
+				seasons: [1, 2],
+				at: '2026-08-01T00:00:00.000Z'
 			};
 			const { mock, stored } = stubViewFetch([seeded]);
 			vi.stubGlobal('fetch', mock);
 
 			const { items } = await loadCollectionItems(collection(), noop);
-			await setCollectionSeasons(collection(), items, items[0], ALICE, [], noop);
+			await setCollectionSeasons(collection(), items, items[0], [], noop);
 
-			const mine = (
-				stored()[0] as { season_watch: Record<string, { seasons: number[]; at: string }> }
-			).season_watch[ALICE];
-			expect(mine.seasons).toEqual([]);
-			expect(mine.at > '2026-08-01T00:00:00.000Z').toBe(true);
+			const written = (stored()[0] as { shared_seasons: { seasons: number[]; at: string } })
+				.shared_seasons;
+			expect(written.seasons).toEqual([]);
+			expect(written.at > '2026-08-01T00:00:00.000Z').toBe(true);
 		});
 	});
 
@@ -1249,54 +1293,57 @@ describe('deleting and leaving shared lists', () => {
 		});
 	});
 
-	it('keeps titles as a plain list, with my own marks, without clobbering existing ones', async () => {
+	it('keeps titles as a plain list, with the list’s watched state and my own media-server mark, without clobbering existing ones', async () => {
 		const db = await import('./db');
 		const { makeNewItem } = await import('./test-fixtures');
 		// Already in Bob's queue, with his own note and no marks.
 		await db.addItem(makeNewItem({ tmdb_id: 2, notes: 'my note' }));
 
 		const items = [
-			sharedItem(1, { watch: { [BOB]: '2026-08-02T00:00:00.000Z' }, notes: 'list note' }),
+			sharedItem(1, {
+				shared_watch: { watched: true, at: '2026-08-02T00:00:00.000Z' },
+				notes: 'list note'
+			}),
 			sharedItem(2, { in_library: { [BOB]: '2026-08-03T00:00:00.000Z' }, notes: 'list note' }),
+			// Watched on the list by someone else: it's the list's state, so it's carried.
 			sharedItem(3, { watch: { [ALICE]: '2026-08-02T00:00:00.000Z' } }),
-			sharedItem(4, { deleted_at: '2026-08-05T00:00:00.000Z' })
+			sharedItem(4, { deleted_at: '2026-08-05T00:00:00.000Z' }),
+			sharedItem(5, { shared_watch: { watched: false, at: '2026-08-06T00:00:00.000Z' } })
 		];
 		const kept = await keepTitlesAsPersonalList(items as never, 'Movie night', '#123456', BOB);
 
-		expect(kept).toBe(3);
+		expect(kept).toBe(4);
 		const byId = Object.fromEntries((await db.getAll()).map((i) => [i.tmdb_id, i]));
-		expect(Object.keys(byId).map(Number).sort()).toEqual([1, 2, 3]);
-		for (const id of [1, 2, 3]) expect(byId[id].queue_tags?.['Movie night']).toBeTruthy();
-		expect(byId[1].watched_at).toBeTruthy(); // Bob's own watch mark carried
+		expect(Object.keys(byId).map(Number).sort()).toEqual([1, 2, 3, 5]);
+		for (const id of [1, 2, 3, 5]) expect(byId[id].queue_tags?.['Movie night']).toBeTruthy();
+		expect(byId[1].watched_at).toBe('2026-08-02T00:00:00.000Z'); // the list's state, with its time
+		expect(byId[1].watched_state_at).toBe('2026-08-02T00:00:00.000Z');
 		expect(byId[1].notes).toBe('list note');
-		expect(byId[1].watched_seasons).toEqual([]); // group progress not carried
+		expect(byId[1].watched_seasons).toEqual([]); // the retired group array is not carried
 		expect(byId[2].in_library_at).toBeTruthy(); // Bob's own media-server mark carried
 		expect(byId[2].notes).toBe('my note'); // existing note kept
-		expect(byId[3].watched_at).toBeNull(); // Alice's watch mark is hers
+		expect(byId[3].watched_at).toBeTruthy(); // derived from the old per-member marks
+		expect(byId[5].watched_at).toBeNull(); // an unwatched list state carries nothing
 		expect(JSON.parse(localStorage.getItem('sq:queue:colors')!)['Movie night']).toBe('#123456');
 	});
 
-	it('carries my own season progress into a kept title, and never anyone else’s (#329)', async () => {
+	it('carries the list’s season progress into a kept title, with its stamp (#329, #342)', async () => {
 		const db = await import('./db');
 		const items = [
-			sharedItem(1, {
-				season_watch: {
-					[BOB]: { seasons: [2, 1], at: '2026-08-02T00:00:00.000Z' },
-					[ALICE]: { seasons: [5], at: '2026-08-02T00:00:00.000Z' }
-				}
-			})
+			sharedItem(1, { shared_seasons: { seasons: [1, 2], at: '2026-08-02T00:00:00.000Z' } })
 		];
 
 		await keepTitlesAsPersonalList(items as never, 'Movie night', '#123456', BOB);
 
 		const [kept] = await db.getAll();
-		expect(kept.watched_seasons).toEqual([2, 1]);
+		expect(kept.watched_seasons).toEqual([1, 2]);
+		expect(kept.watched_seasons_at).toBe('2026-08-02T00:00:00.000Z');
 	});
 
 	it('listCollections turns an owner-deleted list into a plain list, leaves it, and hides it', async () => {
 		const db = await import('./db');
 		const { mock, calls } = stubServer({
-			items: [sharedItem(10, { watch: { [BOB]: '2026-08-02T00:00:00.000Z' } })],
+			items: [sharedItem(10, { shared_watch: { watched: true, at: '2026-08-02T00:00:00.000Z' } })],
 			deletedAt: '2026-11-21 00:00:00'
 		});
 		vi.stubGlobal('fetch', mock);
