@@ -196,7 +196,7 @@
 		// Optional Jellyfin library check: no-op unless configured on this
 		// device, throttled, and silent on failure (usually just off-tailnet).
 		import('$lib/jellyfin').then((m) => m.maybeAutoCheck());
-		// E2E test seam (#253) — exposes addItem/syncNow on `window`, gated
+		// E2E test seam (#253) — exposes addItem/syncNow (and, for refreshed data, getAll/patchProviders) on `window`, gated
 		// behind a URL param a real visitor would never carry, so Playwright
 		// can seed a queue item and force a sync cycle without a live TMDB
 		// key. Writes only ever land in the caller's own local IndexedDB —
@@ -205,7 +205,11 @@
 			Promise.all([import('$lib/db'), import('$lib/sync')]).then(([db, sync]) => {
 				(window as unknown as Record<string, unknown>).__e2e = {
 					addItem: db.addItem,
-					syncNow: sync.syncNow
+					syncNow: sync.syncNow,
+					// For a test that changes a title's refreshed data (#347: a new season
+					// airing) the way Settings' Refresh would.
+					getAll: db.getAll,
+					patchProviders: db.patchProviders
 				};
 			});
 		}

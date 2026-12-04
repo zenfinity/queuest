@@ -30,6 +30,8 @@
 		type QueueActionDeps,
 		type ItemChips
 	} from '$lib/queue-actions';
+	import { hiddenByState, watchButtonLabel, watchButtonTitle, watchState } from '$lib/caught-up';
+	import { refreshCaughtUpReleases } from '$lib/release-refresh';
 	import { startDragSession, type DragAction } from '$lib/drag-session.svelte';
 	import { TMDB_IMG, formatRuntime } from '$lib/tmdb';
 	import {
@@ -356,16 +358,28 @@
 	});
 
 	// ── Derived lists ─────────────────────────────────────────────────────────
-	// "queued" always means unwatched, independent of the Watched toggle — used for cancel alerts.
-	let queued = $derived(items.filter((i) => !i.watched_at));
+	// "queued" always means there's something left to watch, independent of the
+	// Watched and Caught up controls — used for cancel alerts and the budget. A
+	// title you're caught up on has nothing left to watch yet (#347).
+	let queued = $derived(items.filter((i) => watchState(i) === 'none'));
 
 	// Existing collections in the queue for the detail panel picker — includes
 	// collections created empty in Settings (Object.keys(queueColors)), which
 	// have no items tagged yet so listCollections(items) alone would miss them.
 	let existingCollections = $derived(listCollections(items, Object.keys(queueColors)));
 
-	// Watched toggle is inclusive: off shows only unwatched titles, on mixes in watched titles too.
-	let baseItems = $derived(queueControls.watchedOn ? items : queued);
+	// The Watched switch is inclusive: off hides watched titles, on mixes them in.
+	// The Caught up control (#347) does the same for titles you're caught up on, and
+	// can also narrow the queue to just them.
+	let baseItems = $derived(
+		items.filter(
+			(i) =>
+				hiddenByState(watchState(i), {
+					showWatched: queueControls.watchedOn,
+					caughtUp: queueControls.caughtUp
+				}) === null
+		)
+	);
 
 	// The flat personal queue, unfiltered by list (#273 — list browsing/
 	// filtering moved to /lists; this page is just the queue now).
@@ -373,11 +387,12 @@
 		filterByService(baseItems, queueControls.serviceFilter, services.ids)
 	);
 
-	// What the Watched switch and the service filter are keeping off the page, by
-	// cause, for the summary line (#346).
+	// What the Watched switch, the Caught up control and the service filter are
+	// keeping off the page, by cause, for the summary line (#346, #347).
 	let hiddenTitles = $derived(
 		hiddenInScope(items, {
 			showWatched: queueControls.watchedOn,
+			caughtUp: queueControls.caughtUp,
 			serviceFilter: queueControls.serviceFilter,
 			subscribedIds: services.ids
 		})
@@ -556,6 +571,12 @@
 
 		Promise.all([reload(), ensureSubscribedLoaded()]).then(() => {
 			loaded = true;
+			// A series you're caught up on comes back when a new season airs, which only
+			// shows once its release info is re-fetched (#347). Quiet, and at most every
+			// few hours.
+			void refreshCaughtUpReleases(items).then((changed) => {
+				if (changed) void reload();
+			});
 		});
 
 		isSyncEnabled().then((enabled) => {
@@ -744,9 +765,12 @@
 			<p class="text-xs text-gray-500 dark:text-gray-500">
 				{visibleItems.length} title{visibleItems.length === 1 ? '' : 's'} · ~{hms(
 					visibleItems.reduce((s, i) => s + remainingRuntime(i), 0)
-				)} remaining{queueControls.watchedOn
-					? ' · showing watched'
-					: ''}{#if hiddenTotal(hiddenTitles) > 0}&nbsp;·&nbsp;<HiddenTitlesNote
+				)} remaining{queueControls.watchedOn ? ' · showing watched' : ''}{queueControls.caughtUp ===
+				'include'
+					? ' · showing caught up'
+					: queueControls.caughtUp === 'only'
+						? ' · only caught up'
+						: ''}{#if hiddenTotal(hiddenTitles) > 0}&nbsp;·&nbsp;<HiddenTitlesNote
 						counts={hiddenTitles}
 					/>{/if}
 			</p>
@@ -981,14 +1005,15 @@
 		{#snippet footer(item)}
 			<button
 				class="flex-1 rounded-lg py-2 text-sm font-medium transition-colors
-					{item.watched_at
+					{watchState(item) !== 'none'
 					? 'bg-teal-100 text-teal-700 hover:bg-teal-200 dark:bg-teal-900/40 dark:text-teal-400 dark:hover:bg-teal-900/60'
 					: 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'}"
 				disabled={busy.has(item.id)}
+				title={watchButtonTitle(item)}
 				onclick={async () => {
 					await toggle(di);
 					detailItem = items.find((i) => i.id === item.id) ?? null;
-				}}>{item.watched_at ? '↩ Unwatch' : '✓ Watched'}</button
+				}}>{watchButtonLabel(item, 'detail')}</button
 			>
 			<button
 				class="rounded-lg bg-gray-100 px-4 py-2 text-sm text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400"

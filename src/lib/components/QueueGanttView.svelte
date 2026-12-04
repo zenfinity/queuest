@@ -11,6 +11,7 @@
 	import { motion } from '$lib/motion.svelte';
 	import { queueControls, UNCATEGORIZED } from '$lib/queue-controls.svelte';
 	import { services } from '$lib/services.svelte';
+	import { watchButtonLabel, watchButtonTitle } from '$lib/caught-up';
 
 	const BAR_H = 32; // px — compact chip height
 
@@ -379,9 +380,10 @@
 			<button
 				class="flex-1 rounded-md bg-gray-100 py-1.5 text-xs font-medium transition-colors hover:bg-gray-200 disabled:opacity-40 dark:bg-gray-700 dark:hover:bg-gray-600"
 				disabled={busy.has(activeItem.id)}
+				title={watchButtonTitle(activeItem)}
 				onclick={() => onToggle(activeItem!, closePopup)}
 			>
-				{activeItem.watched_at ? 'Unwatch' : '✓ Watched'}
+				{watchButtonLabel(activeItem, 'card')}
 			</button>
 			<button
 				class="rounded-md bg-gray-100 px-2.5 py-1.5 text-xs text-gray-400 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-700 dark:hover:bg-red-900/50 dark:hover:text-red-400"

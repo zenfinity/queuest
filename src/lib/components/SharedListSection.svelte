@@ -17,14 +17,21 @@
 	import { flip } from 'svelte/animate';
 	import { itemKey, type WatchlistItem } from '$lib/types';
 	import { remainingRuntime, hms } from '$lib/progress';
+	import {
+		hiddenByState,
+		toggledChange,
+		watchButtonLabel,
+		watchButtonTitle,
+		watchedChange,
+		watchStateOf
+	} from '$lib/caught-up';
 	import { queueControls, setSortBy } from '$lib/queue-controls.svelte';
 	import { services } from '$lib/services.svelte';
 	import { motion } from '$lib/motion.svelte';
 	import {
 		listMembers,
 		loadCollectionItems,
-		toggleCollectionWatched,
-		setCollectionWatchedMany,
+		setCollectionWatchState,
 		removeItemsFromSharedCollection,
 		setCollectionSeasons,
 		setCollectionInLibrary,
@@ -188,6 +195,11 @@
 		const w = effectiveSharedWatch(item);
 		return w?.watched ? w.at : null;
 	}
+	// The item as the watched helpers read a title (caught-up.ts): its details,
+	// with the list's watched state and seasons in place of a queue row's own.
+	function watchView(item: CollectionItem) {
+		return { ...item, watched_at: watchedAtOf(item), watched_seasons: listSeasons(item) };
+	}
 
 	// remainingRuntime is typed for the full WatchlistItem but only reads
 	// media_type/seasons/runtime_minutes/watched_seasons — all present on a
@@ -252,19 +264,22 @@
 	async function toggleWatched(item: CollectionItem) {
 		if (!myUserId) return;
 		const key = itemKey(item);
-		const currentlyWatched = isWatched(item);
 		togglingKey = key;
+		// A returning series is caught up rather than watched (#347): the change
+		// carries its season ticks too, and nothing is marked watched.
+		const change = toggledChange(watchView(item));
 		const target = {
 			tmdb_id: item.tmdb_id,
 			media_type: item.media_type,
-			watched: !currentlyWatched
+			watched: change.watched,
+			...(change.seasons ? { seasons: change.seasons } : {})
 		};
 		// The change follows the title everywhere (#337, #342). Your queue row goes
 		// first, locally and instantly, stamped now: if the page closes before the
 		// network write below lands, the next reconcile sees the queue's newer
 		// state and pushes it to this list rather than undoing what you just did.
 		await setQueueProgress(target);
-		const result = await toggleCollectionWatched(collection, items, item, !currentlyWatched, noop);
+		const result = await setCollectionWatchState(collection, items, [{ item, change }], noop);
 		if (result) {
 			items = result;
 			// ...and onto any other shared list that has the title. This list was
@@ -330,13 +345,18 @@
 	async function bulkWatched(watched: boolean) {
 		await runBulk(async (targets) => {
 			if (!myUserId || targets.length === 0) return;
-			const marks = targets.map((t) => ({
-				tmdb_id: t.tmdb_id,
-				media_type: t.media_type,
-				watched
+			const changes = targets.map((item) => ({
+				item,
+				change: watchedChange(watchView(item), listSeasons(item), watched)
+			}));
+			const marks = changes.map(({ item, change }) => ({
+				tmdb_id: item.tmdb_id,
+				media_type: item.media_type,
+				watched: change.watched,
+				...(change.seasons ? { seasons: change.seasons } : {})
 			}));
 			for (const mark of marks) await setQueueProgress(mark);
-			const result = await setCollectionWatchedMany(collection, items, targets, watched, noop);
+			const result = await setCollectionWatchState(collection, items, changes, noop);
 			if (result) {
 				items = result;
 				void mirrorWatchedEverywhere(marks, { exceptCollectionId: collection.id });
@@ -459,13 +479,20 @@
 	let tally = $derived(bordaTally(items, ballots));
 
 	// The filters, in stages, so the hidden-titles note (#346) counts exactly what
-	// the view drops. Watched goes first and is attributed first, the same as in
-	// the queue and personal lists; what survives both is the same either way.
-	let notHiddenAsWatched = $derived(
-		queueControls.watchedOn ? items : items.filter((i) => !isWatched(i))
+	// the view drops. Watched and caught up (#347) go first and are attributed
+	// first, the same as in the queue and personal lists; what survives both is the
+	// same either way.
+	let notHiddenByState = $derived(
+		items.filter(
+			(i) =>
+				hiddenByState(watchStateOf(i, isWatched(i), listSeasons(i)), {
+					showWatched: queueControls.watchedOn,
+					caughtUp: queueControls.caughtUp
+				}) === null
+		)
 	);
 	let filteredByService = $derived.by(() => {
-		const list = notHiddenAsWatched;
+		const list = notHiddenByState;
 		if (queueControls.serviceFilter === 'subscribed') {
 			return list.filter((i) => i.providers.some((p) => services.ids.has(p.provider_id)));
 		}
@@ -476,9 +503,18 @@
 		}
 		return list;
 	});
-	let hiddenTitles: HiddenCounts = $derived({
-		watched: items.length - notHiddenAsWatched.length,
-		service: notHiddenAsWatched.length - filteredByService.length
+	let hiddenTitles: HiddenCounts = $derived.by(() => {
+		let watched = 0;
+		let caughtUp = 0;
+		for (const i of items) {
+			const by = hiddenByState(watchStateOf(i, isWatched(i), listSeasons(i)), {
+				showWatched: queueControls.watchedOn,
+				caughtUp: queueControls.caughtUp
+			});
+			if (by === 'watched') watched++;
+			else if (by === 'caught-up') caughtUp++;
+		}
+		return { watched, caughtUp, service: notHiddenByState.length - filteredByService.length };
 	});
 
 	let visibleItems = $derived.by(() => {
@@ -1069,16 +1105,17 @@
 			</button>
 			<button
 				class="flex-1 rounded-lg py-2 text-sm font-medium transition-colors
-					{isWatched(di)
+					{watchStateOf(di, isWatched(di), listSeasons(di)) !== 'none'
 					? 'bg-teal-100 text-teal-700 hover:bg-teal-200 dark:bg-teal-900/40 dark:text-teal-400 dark:hover:bg-teal-900/60'
 					: 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'}"
 				disabled={togglingKey === itemKey(di)}
+				title={watchButtonTitle(watchView(di))}
 				onclick={async () => {
 					await toggleWatched(di);
 					detailItem = items.find((i) => itemKey(i) === itemKey(di)) ?? null;
 				}}
 			>
-				{isWatched(di) ? '↩ Unwatch' : '✓ Watched'}
+				{watchButtonLabel(watchView(di), 'detail')}
 			</button>
 			{#if collection.role === 'owner'}
 				{@const key = itemKey(di)}

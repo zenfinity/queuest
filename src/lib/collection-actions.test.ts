@@ -18,6 +18,7 @@ import {
 	toggleCollectionWatched,
 	setCollectionSeasons,
 	setCollectionWatchedMany,
+	setCollectionWatchState,
 	removeItemsFromSharedCollection,
 	markSharedInLibrary,
 	setCollectionItemNote,
@@ -638,6 +639,62 @@ describe('loadCollectionItems / toggleCollectionWatched', () => {
 			const result = await setCollectionWatchedMany(collection(), items, items, false, noop);
 
 			expect(result![0].shared_watch?.watched).toBe(false);
+		});
+
+		describe('setCollectionWatchState (#347)', () => {
+			it('writes the season ticks of a caught-up change and leaves watched alone', async () => {
+				const { mock } = stubViewFetch([seedItem(40)]);
+				vi.stubGlobal('fetch', mock);
+
+				const { items } = await loadCollectionItems(collection(), noop);
+				const result = await setCollectionWatchState(
+					collection(),
+					items,
+					[{ item: items[0], change: { watched: false, seasons: [2, 1] } }],
+					noop
+				);
+
+				expect(result![0].shared_seasons?.seasons).toEqual([1, 2]);
+				expect(result![0].shared_seasons?.at).toBeTruthy();
+				expect(result![0].shared_watch).toBeUndefined();
+			});
+
+			it('writes only what differs, so re-marking does not look like new activity', async () => {
+				const seeded = seedItem(41) as Record<string, unknown>;
+				seeded.shared_watch = { watched: true, at: '2026-08-01T00:00:00.000Z' };
+				seeded.shared_seasons = { seasons: [1, 2], at: '2026-08-01T00:00:00.000Z' };
+				const { mock } = stubViewFetch([seeded as ReturnType<typeof seedItem>]);
+				vi.stubGlobal('fetch', mock);
+
+				const { items } = await loadCollectionItems(collection(), noop);
+				const result = await setCollectionWatchState(
+					collection(),
+					items,
+					[{ item: items[0], change: { watched: true, seasons: [1, 2] } }],
+					noop
+				);
+
+				expect(result![0].shared_watch?.at).toBe('2026-08-01T00:00:00.000Z');
+				expect(result![0].shared_seasons?.at).toBe('2026-08-01T00:00:00.000Z');
+			});
+
+			it('clears the seasons of an undone catch-up, newer than the ticks it undoes', async () => {
+				const seeded = seedItem(42) as Record<string, unknown>;
+				seeded.shared_seasons = { seasons: [1, 2], at: '2026-08-01T00:00:00.000Z' };
+				const { mock } = stubViewFetch([seeded as ReturnType<typeof seedItem>]);
+				vi.stubGlobal('fetch', mock);
+
+				const { items } = await loadCollectionItems(collection(), noop);
+				const result = await setCollectionWatchState(
+					collection(),
+					items,
+					[{ item: items[0], change: { watched: false, seasons: [] } }],
+					noop
+				);
+
+				expect(result![0].shared_seasons?.seasons).toEqual([]);
+				expect(result![0].shared_seasons!.at > '2026-08-01T00:00:00.000Z').toBe(true);
+			});
 		});
 
 		it('removes several titles from the list in one write', async () => {

@@ -8,6 +8,9 @@
 		hasActiveFilters
 	} from '$lib/queue-controls.svelte';
 	import { services } from '$lib/services.svelte';
+	import { CAUGHT_UP_LABEL, nextCaughtUpMode } from '$lib/caught-up';
+
+	const CAUGHT_UP_MODE_NAME = { hide: 'Hidden', include: 'Included', only: 'Only' } as const;
 
 	// `floating` renders as a fixed pill anchored to the bottom of the viewport (small/tablet
 	// screens). Non-floating renders as a plain inline flex item — used inside the nav at lg+.
@@ -115,6 +118,26 @@
 				? 'bg-teal-100 text-teal-700 dark:bg-teal-900/70 dark:text-teal-400'
 				: 'bg-gray-100 text-gray-500 dark:bg-white/5 dark:text-gray-400'}"
 			>{queueControls.watchedOn ? '✓ Watched' : 'Watched'}</button
+		>
+
+		<!-- Caught up (#347): titles whose every aired season is ticked while the series
+		     is still returning. Their own control, apart from Watched — a show you're
+		     waiting on isn't one you've finished. Cycles hide → include → only. -->
+		<button
+			aria-label="Caught up titles: {CAUGHT_UP_MODE_NAME[queueControls.caughtUp]}"
+			title="Titles you're caught up on: {CAUGHT_UP_MODE_NAME[
+				queueControls.caughtUp
+			].toLowerCase()}. Tap for {CAUGHT_UP_MODE_NAME[
+				nextCaughtUpMode(queueControls.caughtUp)
+			].toLowerCase()}."
+			onclick={() => (queueControls.caughtUp = nextCaughtUpMode(queueControls.caughtUp))}
+			class="rounded-full px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors
+				{queueControls.caughtUp === 'only'
+				? 'bg-orange-100 text-orange-700 dark:bg-orange-900/50 dark:text-orange-300'
+				: queueControls.caughtUp === 'include'
+					? 'bg-blue-100 text-blue-700 dark:bg-blue-900/60 dark:text-blue-300'
+					: 'bg-gray-100 text-gray-500 dark:bg-white/5 dark:text-gray-400'}"
+			>{CAUGHT_UP_LABEL[queueControls.caughtUp]}</button
 		>
 
 		<span class="h-4.5 w-px bg-gray-200 dark:bg-white/10"></span>

@@ -117,6 +117,16 @@ A title's watched state and season progress can live in several places: your que
 - **A consequence worth knowing:** because your queue is one of the places a title lives, a change on list A reaches list B through any member who is on both. That is the "newest wins" rule working as written, not a leak to close.
 - A title that is only on shared lists is kept in step between those lists, and nowhere else. When a shared title enters your queue (copy, or keeping a deleted list), the new row starts from the list's state, with its stamps.
 
+### Caught up (#347)
+
+A series that is still returning is not "watched", it is waiting. **Caught up** is a third state a title can be in (`caught-up.ts`): a `Returning Series` whose every _aired_ season is ticked. **Nothing is stored for it.** It is derived from the title's release info, its seasons and its watched seasons, so there is no field to sync, no format bump and nothing to migrate, and it works the same on a queue row and on a shared item (which reads its list-wide `shared_watch` / `shared_seasons`).
+
+- **Aired** means a season with episodes, short of the season that is next to air (`release.next_season`); that season counts too once its date has passed, so a stale copy of the release info stops being caught up instead of hiding a season that has since aired. Specials (season 0) are dropped when seasons are fetched.
+- **One state at a time.** A title is `watched`, `caught-up` or `none`, and caught up wins when both hold, so it never counts twice in a filter or a hidden-titles count. Movies and ended series are only ever watched or none.
+- **✓ Watched on a returning series** ticks its aired seasons instead of setting `watched_at` (`watchedChange`), so it keeps its place and reappears on its own when a season airs; the undo unticks them. A series with no season data falls back to the plain watched flag. Anything that writes watched state from a button goes through `toggledChange` / `watchedChange`, then `setWatched` / `updateShowProgress` (queue) or `setCollectionWatchState` (shared list), which writes only what differs.
+- **Filtering** is one function, `hiddenByState`, used by the queue, personal lists and shared lists, so the three can't disagree; `queueControls.caughtUp` (`hide` / `include` / `only`) is a session setting like the Watched switch. The hidden-titles counts (#346) attribute a title to exactly one cause.
+- **Freshness.** Caught up is only as current as the release info behind it. The queue quietly re-fetches it for the caught-up titles when it opens, at most every 12 hours (`release-refresh.ts`, `sq:release-checked`, device-local), and Settings' Refresh does the same for everything; a caught-up series that has since ended with every season ticked is marked watched at that point. A shared list's copy is not refreshed (only the date rule above keeps it honest), so a season announced and aired since the title was added shows up there once its stored date passes, or once a member re-adds it.
+
 Your own account id (needed to key per-account entries such as your ranked picks, and to color your drag handles) is not known to the client at sign-in; `ensureAccountId()` asks `GET /api/auth/me` once and keeps it per account.
 
 ## 8. Storage partition: synced vs local `sq:` keys
@@ -145,6 +155,7 @@ The test is simple: _if you signed in on a new phone, would you expect it to car
 
 - **New field on shared items** → parse allowlist + merge rule + bump `COLLECTION_FORMAT` + a stamp of its own (a per-account map if it's one person's fact, one value with `at` and a deterministic tie-break if it's the list's) + a reader that derives it from the old fields until it exists.
 - **A change to watched state or seasons** → it must go through `setWatched` / `updateShowProgress` (so it is stamped) and, from a shared list, through `mirrorWatchedEverywhere`; the rule lives in `planWatchedSync`.
+- **Anything that hides or shows titles by watch state** → go through `hiddenByState` (and extend `HiddenCounts`) so the queue, lists and shared lists agree, and add the cause to the hidden-titles note.
 - **New `sq:` key** → decide synced vs local, add it to exactly one set.
 - **New column or table** → additive and defaulted, migration applied before deploy, and ask what plaintext it puts on the server.
 - **New feature that "needs the server to look at items"** → it can't; run it on a device that holds the key, or rethink it.

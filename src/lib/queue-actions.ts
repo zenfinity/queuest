@@ -1,6 +1,14 @@
 import { activeQueueTags, hasActiveTag, type WatchlistItem } from './types';
 import { remainingRuntime } from './progress';
 import type { HiddenCounts } from './hidden-titles';
+import {
+	hiddenByState,
+	toggledChange,
+	watchedChange,
+	watchState,
+	type CaughtUpMode,
+	type WatchedChange
+} from './caught-up';
 import type { SortKey, ServiceFilterKey } from './queue-controls.svelte';
 import {
 	effectiveSharedSeasons,
@@ -99,6 +107,33 @@ export async function reloadQueue(
 	gcTombstones().catch(() => {});
 }
 
+/**
+ * Writes a watched change to a queue row: the watched flag when it differs from
+ * what the row has, and the season ticks when the change carries them (#347).
+ * Only what differs is written, so a no-op doesn't stamp the row.
+ */
+async function applyWatchedChange(item: WatchlistItem, change: WatchedChange): Promise<void> {
+	if (Boolean(item.watched_at) !== change.watched) await setWatched(item.id, change.watched);
+	if (change.seasons && !sameNumbers(change.seasons, item.watched_seasons ?? [])) {
+		await updateShowProgress(item.id, change.seasons);
+	}
+}
+
+function sameNumbers(a: readonly number[], b: readonly number[]): boolean {
+	return a.length === b.length && a.every((n) => b.includes(n));
+}
+
+/** The change as the mirror carries it to shared lists: the flag, and the
+ *  seasons when the change touched them. */
+function mirrorTarget(item: WatchlistItem, change: WatchedChange) {
+	return {
+		tmdb_id: item.tmdb_id,
+		media_type: item.media_type,
+		watched: change.watched,
+		...(change.seasons ? { seasons: change.seasons } : {})
+	};
+}
+
 export async function toggleWatched(
 	item: WatchlistItem,
 	deps: QueueActionDeps,
@@ -106,13 +141,15 @@ export async function toggleWatched(
 ): Promise<void> {
 	deps.setBusy(item.id, true);
 	try {
-		const watched = !item.watched_at;
-		await setWatched(item.id, watched);
+		// A returning series is caught up, not watched (#347): its aired seasons get
+		// ticked and it stays in the queue until a new season airs.
+		const change = toggledChange(item);
+		await applyWatchedChange(item, change);
 		onSuccess?.();
 		await reloadQueue(deps);
 		// Your mark on any shared list with this title follows (#337). Not awaited:
 		// it's network work the person shouldn't wait on, and it's silent on failure.
-		void mirrorWatchedEverywhere([{ tmdb_id: item.tmdb_id, media_type: item.media_type, watched }]);
+		void mirrorWatchedEverywhere([mirrorTarget(item, change)]);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not update this title.');
 	} finally {
@@ -253,8 +290,8 @@ export function filterByService(
 
 /**
  * The titles a personal list is currently showing: everything tagged with the
- * list, minus watched ones when they're hidden, narrowed by the service
- * filter. One definition for the list body and its header (#331) so the count
+ * list, minus watched and caught-up ones when they're hidden (#347), narrowed
+ * by the service filter. One definition for the list body and its header (#331) so the count
  * and runtime never describe titles the list isn't displaying.
  */
 export function visibleInList(
@@ -264,7 +301,7 @@ export function visibleInList(
 ): WatchlistItem[] {
 	const tagged = items.filter((i) => hasActiveTag(i, tag));
 	return filterByService(
-		view.showWatched ? tagged : tagged.filter((i) => !i.watched_at),
+		tagged.filter((i) => hiddenByState(watchState(i), view) === null),
 		view.serviceFilter,
 		view.subscribedIds
 	);
@@ -273,6 +310,8 @@ export function visibleInList(
 /** The switches that decide which titles a queue or list view shows. */
 export interface TitleFilterView {
 	showWatched: boolean;
+	/** What to do with titles you're caught up on (#347). */
+	caughtUp: CaughtUpMode;
 	serviceFilter: ServiceFilterKey;
 	subscribedIds: ReadonlySet<number>;
 }
@@ -280,16 +319,22 @@ export interface TitleFilterView {
 /**
  * What `view`'s filters take out of `inScope` (the queue, or one list's titles
  * before filtering), by cause (#346). Built from the same steps as
- * `visibleInList` — the watched rule, then `filterByService` — so the counts
- * plus what's shown always add up to `inScope.length`.
+ * `visibleInList` — the watch-state rule (`hiddenByState`), then
+ * `filterByService` — so the counts plus what's shown always add up to
+ * `inScope.length`.
  */
 export function hiddenInScope(inScope: WatchlistItem[], view: TitleFilterView): HiddenCounts {
-	const unwatched = view.showWatched ? inScope : inScope.filter((i) => !i.watched_at);
-	const shown = filterByService(unwatched, view.serviceFilter, view.subscribedIds);
-	return {
-		watched: inScope.length - unwatched.length,
-		service: unwatched.length - shown.length
-	};
+	let watched = 0;
+	let caughtUp = 0;
+	const passing: WatchlistItem[] = [];
+	for (const item of inScope) {
+		const by = hiddenByState(watchState(item), view);
+		if (by === 'watched') watched++;
+		else if (by === 'caught-up') caughtUp++;
+		else passing.push(item);
+	}
+	const shown = filterByService(passing, view.serviceFilter, view.subscribedIds);
+	return { watched, caughtUp, service: passing.length - shown.length };
 }
 
 /** Header numbers for a set of visible titles: how many, and the runtime still
@@ -589,14 +634,16 @@ export async function bulkSetWatched(
 	deps: QueueActionDeps
 ): Promise<void> {
 	try {
+		const targets = [];
 		for (const item of items) {
 			deps.setBusy(item.id, true);
-			await setWatched(item.id, watched);
+			// A returning series is caught up rather than watched (#347).
+			const change = watchedChange(item, item.watched_seasons ?? [], watched);
+			await applyWatchedChange(item, change);
+			targets.push(mirrorTarget(item, change));
 		}
 		await reloadQueue(deps);
-		void mirrorWatchedEverywhere(
-			items.map((item) => ({ tmdb_id: item.tmdb_id, media_type: item.media_type, watched }))
-		);
+		void mirrorWatchedEverywhere(targets);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not update watched status.');
 	} finally {

@@ -35,11 +35,14 @@ import {
 	MAX_BALLOT_SIZE,
 	effectiveSharedSeasons,
 	effectiveSharedWatch,
+	isSharedWatched,
+	sharedSeasonList,
 	stampAfter,
 	type CollectionItem,
 	type BallotEntry
 } from './collection-sync';
 import { itemKey, hasActiveTag, soloTagMap, type WatchlistItem } from './types';
+import type { WatchedChange } from './caught-up';
 import { getSyncStatus, restoreSyncState, setAccountId } from './sync';
 
 export interface CollectionActionDeps {
@@ -583,26 +586,65 @@ export async function setCollectionWatchedMany(
 	watched: boolean,
 	deps: CollectionActionDeps
 ): Promise<CollectionItem[] | null> {
+	return setCollectionWatchState(
+		collection,
+		current,
+		targets.map((item) => ({ item, change: { watched, seasons: null } })),
+		deps
+	);
+}
+
+/**
+ * Applies watched changes to several shared items in one write (#342, #347):
+ * each change is the watched flag and, for a series that is caught up rather
+ * than watched, the season ticks too (see `watchedChange` in caught-up.ts). A
+ * value is written, with a stamp later than the one it had when it merged, only
+ * when it differs from what the item already says — marking something watched
+ * that already is doesn't tell the other members there is new activity.
+ */
+export async function setCollectionWatchState(
+	collection: SharedCollection,
+	current: CollectionItem[],
+	changes: { item: CollectionItem; change: WatchedChange }[],
+	deps: CollectionActionDeps
+): Promise<CollectionItem[] | null> {
 	deps.setBusy(true);
 	deps.setError('');
 	try {
 		const dekB64 = await openCollectionKey(collection.wrappedKey);
 		const dek = await importDek(dekB64, false);
-		const chosen = new Set(targets.map((t) => itemKey(t)));
+		const byKey = new Map(changes.map((c) => [itemKey(c.item), c.change]));
 		const now = nowIso();
 		return await syncCollectionItems(
 			collection.id,
 			dek,
 			current,
 			(merged) =>
-				merged.map((i) =>
-					chosen.has(itemKey(i))
-						? {
-								...i,
-								shared_watch: { watched, at: stampAfter(effectiveSharedWatch(i)?.at, now) }
+				merged.map((i) => {
+					const change = byKey.get(itemKey(i));
+					if (!change) return i;
+					let next = i;
+					if (change.watched !== isSharedWatched(i)) {
+						next = {
+							...next,
+							shared_watch: {
+								watched: change.watched,
+								at: stampAfter(effectiveSharedWatch(i)?.at, now)
 							}
-						: i
-				),
+						};
+					}
+					if (change.seasons) {
+						const seasons = [...new Set(change.seasons)].sort((a, b) => a - b);
+						const have = sharedSeasonList(i);
+						if (seasons.length !== have.length || seasons.some((n) => !have.includes(n))) {
+							next = {
+								...next,
+								shared_seasons: { seasons, at: stampAfter(effectiveSharedSeasons(i)?.at, now) }
+							};
+						}
+					}
+					return next;
+				}),
 			collection.memberDekVersion
 		);
 	} catch (e) {

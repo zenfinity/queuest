@@ -6,6 +6,7 @@
 	import { TMDB_IMG, formatRuntime } from '$lib/tmdb';
 	import { aggregateByProvider, saveBudgetPrefs, formatMonthsEquivalent } from '$lib/progress';
 	import { readNumber } from '$lib/storage';
+	import { watchState } from '$lib/caught-up';
 	import { scrollToHashTarget } from '$lib/scroll-to-hash';
 	import type { Provider, Suggestion } from '$lib/types';
 
@@ -100,9 +101,9 @@
 		loaded = true;
 
 		// Reuses the same `items` fetched above rather than a second getAll() —
-		// Suggest only cares about the unwatched subset, ranked by remaining
-		// runtime per provider.
-		const unwatched = items.filter((i) => !i.watched_at);
+		// Suggest only cares about titles with something left to watch (not watched,
+		// and not caught up, #347), ranked by remaining runtime per provider.
+		const unwatched = items.filter((i) => watchState(i) === 'none');
 		totalUnwatched = unwatched.length;
 		suggestions = aggregateByProvider(unwatched)
 			.map((agg): Suggestion => ({
