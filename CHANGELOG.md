@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.62.0] — 2026-12-03
+
+### feat: the queue remembers when a title's watched state last changed (#342, part 1)
+
+No visible change. This is the groundwork for #342, which makes watched (and season progress) one shared state per shared list instead of one per member. For a list's state and your queue's to be compared ("the newest change wins"), the queue has to know _when_ its own state last changed, and until now it couldn't: `watched_at` goes null on an unwatch, so an unwatch had no time of its own, and `updated_at` moves on every edit, including a tag or a note.
+
+Two new optional fields on a queue row: `watched_state_at` (the watched state, either direction) and `watched_seasons_at` (the season list). `setWatched` and `updateShowProgress` are the only things that write watched state, and they stamp them; anything that goes through them gets this for free. They sync and back up with the row.
+
+How the personal merge uses them:
+
+- **Watched state.** When both copies have a stamp and they differ, the newer one wins, even if the other copy was saved later for something unrelated. That fixes a small existing loss as a side effect: unwatching on one device could be undone by tagging the same title on another, because the tag edit made that copy newer overall.
+- **Season progress.** With a stamp on both sides the newer list wins whole, so clearing a season sticks; before, a stale copy's union would bring it back. If either side has no stamp, seasons union exactly as before, so nothing a not-yet-updated device marked is lost. A union that gained a season the stamped side lacked has no single time, so it's left unstamped.
+
+There is no format guard on the personal blob, so a device on an older build will drop the stamps when it re-saves a row. That's safe by construction: a missing stamp always loses to a present one and the seasons fall back to the union, which is today's behaviour.
+
+Nothing reads the stamps yet. Rows get them as titles are marked, and the part of #342 that compares them against shared lists follows.
+
 ## [1.61.0] — 2026-12-04
 
 ### feat: lists and the queue say how many titles their filters are hiding (#346)

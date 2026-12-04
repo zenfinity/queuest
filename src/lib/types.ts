@@ -50,6 +50,16 @@ export interface WatchlistItem {
 	watched_seasons: number[]; // season numbers fully completed
 	added_at: string;
 	watched_at: string | null;
+	// When the watched state last CHANGED, in either direction (#342). `watched_at`
+	// can't say this: it goes null on unwatch, so an unwatch has no time of its
+	// own, and `updated_at` moves on every edit (a tag, a note). The stamp is what
+	// lets "newest wins" compare a queue row against a shared list's state. Absent
+	// on rows from before it existed, and on any row an older build re-saved (it
+	// drops fields it doesn't know) — absent always means "older than any stamp".
+	watched_state_at?: string;
+	// The same for `watched_seasons`: when the season list last changed, so a
+	// cleared season can win a merge instead of being unioned back (#342).
+	watched_seasons_at?: string;
 	updated_at?: string; // last-write-wins sync timestamp; optional for pre-v3 rows until backfilled
 	deleted_at?: string | null; // soft-delete tombstone; set by removeItem, never surfaced in getAll()
 	sort_order?: number; // custom "Rank" sort position (#216); lower sorts first, need not be contiguous

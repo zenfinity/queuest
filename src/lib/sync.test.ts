@@ -183,6 +183,155 @@ describe('mergeItems', () => {
 	// merges cleanly, a newer entry on either side wins per key (not as a
 	// whole-map swap), and — the real correctness risk — a removal survives
 	// an offline device's stale copy without getting silently resurrected.
+	describe('watched-state stamps (#342)', () => {
+		const T1 = '2024-02-01T00:00:00.000Z';
+		const T2 = '2024-03-01T00:00:00.000Z';
+		const T3 = '2024-04-01T00:00:00.000Z';
+		const EARLY = '2024-01-01T00:00:00.000Z';
+
+		describe('watched state', () => {
+			it('the newer stamp wins even when the other side was saved later for an unrelated edit', () => {
+				// Device A unwatched at T2. Device B tagged the row at T3 and still
+				// has the older watched state (stamp T1): its updated_at is newer.
+				const local = makeItem({
+					id: 5,
+					watched_at: null,
+					watched_state_at: T2,
+					updated_at: T2
+				});
+				const remote = makeBackupItem({
+					watched_at: T1,
+					watched_state_at: T1,
+					title: 'Retitled on B',
+					updated_at: T3
+				});
+
+				const [merged] = mergeItems([local], [remote]);
+
+				expect(merged.watched_at).toBeNull();
+				expect(merged.watched_state_at).toBe(T2);
+				// ...while every other field still follows the row's overall winner.
+				expect(merged.title).toBe('Retitled on B');
+			});
+
+			it('works the same the other way round', () => {
+				const local = makeItem({ id: 5, watched_at: T1, watched_state_at: T1, updated_at: T3 });
+				const remote = makeBackupItem({ watched_at: null, watched_state_at: T2, updated_at: T2 });
+
+				const [merged] = mergeItems([local], [remote]);
+
+				expect(merged.watched_at).toBeNull();
+				expect(merged.watched_state_at).toBe(T2);
+			});
+
+			it('falls back to the row winner when either side has no stamp', () => {
+				const local = makeItem({ id: 5, watched_at: T1, updated_at: EARLY });
+				const remote = makeBackupItem({
+					watched_at: null,
+					watched_state_at: T1,
+					updated_at: T2 // remote wins the row
+				});
+
+				const [merged] = mergeItems([local], [remote]);
+
+				expect(merged.watched_at).toBeNull();
+				expect(merged.watched_state_at).toBe(T1);
+			});
+
+			it('keeps the stamp when the stamped side wins the row', () => {
+				const local = makeItem({ id: 5, watched_at: T1, watched_state_at: T1, updated_at: T2 });
+				const remote = makeBackupItem({ watched_at: T1, updated_at: EARLY });
+
+				const [merged] = mergeItems([local], [remote]);
+
+				expect(merged.watched_at).toBe(T1);
+				expect(merged.watched_state_at).toBe(T1);
+			});
+
+			it("never leaves a stamped loser's stamp on an unstamped winner's value", () => {
+				const local = makeItem({ id: 5, watched_at: null, updated_at: T3 });
+				const remote = makeBackupItem({ watched_at: T1, watched_state_at: T1, updated_at: T2 });
+
+				const [merged] = mergeItems([local], [remote]);
+
+				expect(merged.watched_at).toBeNull();
+				expect('watched_state_at' in merged).toBe(false);
+			});
+
+			it('leaves an unstamped row unstamped', () => {
+				const local = makeItem({ id: 5, updated_at: EARLY });
+				const remote = makeBackupItem({ updated_at: T1 });
+
+				const [merged] = mergeItems([local], [remote]);
+
+				expect('watched_state_at' in merged).toBe(false);
+				expect('watched_seasons_at' in merged).toBe(false);
+			});
+		});
+
+		describe('season progress', () => {
+			it('the newer stamp wins whole, so a cleared season stays cleared', () => {
+				const local = makeItem({
+					id: 5,
+					watched_seasons: [1],
+					watched_seasons_at: T2,
+					updated_at: T2
+				});
+				const remote = makeBackupItem({
+					watched_seasons: [1, 2],
+					watched_seasons_at: T1,
+					updated_at: T3 // the stale copy was saved later
+				});
+
+				const [merged] = mergeItems([local], [remote]);
+
+				expect(merged.watched_seasons).toEqual([1]);
+				expect(merged.watched_seasons_at).toBe(T2);
+			});
+
+			it('still unions when neither side has a stamp', () => {
+				const local = makeItem({ id: 5, watched_seasons: [1, 2] });
+				const remote = makeBackupItem({ watched_seasons: [2, 3] });
+
+				const [merged] = mergeItems([local], [remote]);
+
+				expect(merged.watched_seasons).toEqual([1, 2, 3]);
+				expect('watched_seasons_at' in merged).toBe(false);
+			});
+
+			it('unions with an unstamped side, so its additions are not lost, and drops the stamp', () => {
+				const local = makeItem({ id: 5, watched_seasons: [1], watched_seasons_at: T2 });
+				const remote = makeBackupItem({ watched_seasons: [1, 2] });
+
+				const [merged] = mergeItems([local], [remote]);
+
+				expect(merged.watched_seasons).toEqual([1, 2]);
+				expect('watched_seasons_at' in merged).toBe(false);
+			});
+
+			it('keeps the stamp when an unstamped side adds nothing', () => {
+				const local = makeItem({ id: 5, watched_seasons: [1, 2], watched_seasons_at: T2 });
+				const remote = makeBackupItem({ watched_seasons: [2] });
+
+				const [merged] = mergeItems([local], [remote]);
+
+				expect(merged.watched_seasons).toEqual([1, 2]);
+				expect(merged.watched_seasons_at).toBe(T2);
+			});
+
+			it('is the same whichever side is local', () => {
+				const a = { watched_seasons: [1], watched_seasons_at: T2 };
+				const b = { watched_seasons: [1, 2], watched_seasons_at: T1 };
+				const [ab] = mergeItems([makeItem({ id: 5, ...a })], [makeBackupItem(b)]);
+				const [ba] = mergeItems([makeItem({ id: 5, ...b })], [makeBackupItem(a)]);
+
+				expect(ab.watched_seasons).toEqual([1]);
+				expect(ba.watched_seasons).toEqual([1]);
+				expect(ab.watched_seasons_at).toBe(ba.watched_seasons_at);
+			});
+		});
+	});
+
 	describe('queue_tags merge (#274)', () => {
 		it('takes the one side that has a tag when the other side has none', () => {
 			const local = [

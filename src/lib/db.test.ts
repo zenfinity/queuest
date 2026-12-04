@@ -333,6 +333,48 @@ describe('db: watchlist items', () => {
 		expect(item.watched_at).toBeNull();
 	});
 
+	it('stamps when the watched state changed, in both directions (#342)', async () => {
+		await db.addItem(makeItem());
+		const [{ id }] = await db.getAll();
+		expect((await db.getAll())[0].watched_state_at).toBeUndefined();
+
+		await db.setWatched(id, true);
+		let item = (await db.getAll())[0];
+		expect(item.watched_state_at).toBe(item.watched_at);
+
+		// An unwatch has no watched_at, so the stamp is the only record of when.
+		await new Promise((r) => setTimeout(r, 5));
+		await db.setWatched(id, false);
+		item = (await db.getAll())[0];
+		expect(item.watched_at).toBeNull();
+		expect(item.watched_state_at).toBeDefined();
+		expect(item.watched_state_at! > '2000-01-01').toBe(true);
+		expect(item.watched_state_at).toBe(item.updated_at);
+	});
+
+	it('carries a given watched timestamp into the stamp (#342)', async () => {
+		await db.addItem(makeItem());
+		const [{ id }] = await db.getAll();
+		const at = '2026-03-04T05:06:07.000Z';
+
+		await db.setWatched(id, true, at);
+
+		const item = (await db.getAll())[0];
+		expect(item.watched_at).toBe(at);
+		expect(item.watched_state_at).toBe(at);
+	});
+
+	it('stamps when the season list changed, and leaves the watched stamp alone (#342)', async () => {
+		await db.addItem(makeItem({ media_type: 'tv' }));
+		const [{ id }] = await db.getAll();
+
+		await db.updateShowProgress(id, [1]);
+		const item = (await db.getAll())[0];
+
+		expect(item.watched_seasons_at).toBe(item.updated_at);
+		expect(item.watched_state_at).toBeUndefined();
+	});
+
 	it('updates show progress', async () => {
 		await db.addItem(makeItem({ media_type: 'tv' }));
 		const [{ id }] = await db.getAll();

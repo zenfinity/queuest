@@ -243,9 +243,11 @@ export async function restoreSyncState(): Promise<void> {
 // (device A marks something watched while device B updates its own copy of
 // the same title — one edit silently wins and the other vanishes). Instead,
 // whichever side has the newer updated_at wins every field *except*
-// watched_seasons (unions — monotonic and conflict-free) and queue_tags
-// (its own per-key LWW-element-set, since unlike watched_seasons a list
-// membership has to be removable — see mergeQueueTags).
+// watched_seasons (unions — monotonic and conflict-free — until both sides
+// carry a stamp, see mergeSeasons), the watched state (its own stamp, see
+// mergeWatchedState) and queue_tags (its own per-key LWW-element-set, since
+// unlike watched_seasons a list membership has to be removable — see
+// mergeQueueTags).
 //
 // (The originating issue's merge table lists per-field LWW groups —
 // watched_at/current_season/current_episode, queue_tag/title,
@@ -284,6 +286,70 @@ function mergeQueueTags(
 	return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
+type WatchedFields = Pick<
+	WatchlistItem,
+	'watched_at' | 'watched_state_at' | 'watched_seasons' | 'watched_seasons_at'
+>;
+
+/**
+ * Watched state (#342): when both copies carry a `watched_state_at` and they
+ * differ, the newer stamp's state wins — so an unwatch on one device isn't
+ * undone by an unrelated edit (a tag, a note) that happened to be saved later
+ * on another. Otherwise, including whenever either side has no stamp (a row
+ * from before stamps, or one an older build re-saved), the row's overall
+ * winner decides, exactly as before. The stamp travels with its value.
+ */
+function mergeWatchedState(
+	local: WatchedFields,
+	remote: WatchedFields,
+	winner: WatchedFields
+): Pick<WatchedFields, 'watched_at' | 'watched_state_at'> {
+	const l = local.watched_state_at;
+	const r = remote.watched_state_at;
+	const source = l && r && l !== r ? (r > l ? remote : local) : winner;
+	return {
+		watched_at: source.watched_at,
+		...(source.watched_state_at ? { watched_state_at: source.watched_state_at } : {})
+	};
+}
+
+/**
+ * Season progress (#342). When both copies carry a `watched_seasons_at` and
+ * they differ, the newer stamp's list wins whole, so clearing a season sticks
+ * instead of being unioned back by a stale copy. Anything else unions, as it
+ * always did: it's monotonic and loses nothing, which matters for an unstamped
+ * side (an older build's copy) whose additions would otherwise vanish. A
+ * stamp is kept only while it's still true of the result — a union that
+ * gained a season the stamped side didn't have has no single time, so it goes
+ * unstamped and a shared list's stamped state outranks it.
+ */
+function mergeSeasons(
+	local: WatchedFields,
+	remote: WatchedFields
+): Pick<WatchedFields, 'watched_seasons' | 'watched_seasons_at'> {
+	const sorted = (xs: number[]) => Array.from(new Set(xs)).sort((a, b) => a - b);
+	const l = local.watched_seasons_at;
+	const r = remote.watched_seasons_at;
+	if (l && r && l !== r) {
+		const newer = r > l ? remote : local;
+		return {
+			watched_seasons: sorted(newer.watched_seasons ?? []),
+			watched_seasons_at: newer.watched_seasons_at
+		};
+	}
+	const union = sorted([...(local.watched_seasons ?? []), ...(remote.watched_seasons ?? [])]);
+	const same = (xs: number[] | undefined) => {
+		const s = sorted(xs ?? []);
+		return s.length === union.length && s.every((n, i) => n === union[i]);
+	};
+	const stamps = [local, remote]
+		.filter((x) => x.watched_seasons_at && same(x.watched_seasons))
+		.map((x) => x.watched_seasons_at as string)
+		.sort();
+	const at = stamps.at(-1);
+	return { watched_seasons: union, ...(at ? { watched_seasons_at: at } : {}) };
+}
+
 function mergeOne(local: LocalItem | undefined, remote: BackupItem | undefined): MergeCandidate {
 	if (!local) return { ...(remote as BackupItem) };
 	if (!remote) return { ...local };
@@ -292,20 +358,24 @@ function mergeOne(local: LocalItem | undefined, remote: BackupItem | undefined):
 	const remoteTime = remote.updated_at ?? remote.added_at;
 	const winner = remoteTime > localTime ? remote : local;
 
-	const watched_seasons = Array.from(
-		new Set([...(local.watched_seasons ?? []), ...(remote.watched_seasons ?? [])])
-	).sort((a, b) => a - b);
-
 	// added_at: keep whichever is earlier — it's "when this title first
 	// entered the queue," which shouldn't move just because a later sync's
 	// winner happened to have a different (e.g. defaulted) value.
 	const added_at = local.added_at < remote.added_at ? local.added_at : remote.added_at;
 
+	// The winner's own stamps are stripped first: they're re-derived below, and a
+	// stale one must not survive next to a value from the other side.
+	const {
+		watched_state_at: _stateAt,
+		watched_seasons_at: _seasonsAt,
+		...rest
+	} = winner as MergeCandidate;
 	return {
-		...winner,
+		...rest,
 		id: local.id,
 		added_at,
-		watched_seasons,
+		...mergeWatchedState(local, remote, winner),
+		...mergeSeasons(local, remote),
 		// Always the per-key merge below, never winner's raw value — a tag
 		// change must survive independently of which side wins everything else.
 		queue_tags: mergeQueueTags(local.queue_tags, remote.queue_tags)

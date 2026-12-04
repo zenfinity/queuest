@@ -414,6 +414,26 @@ describe('promoteCollection', () => {
 		expect(blob[0].watch[ALICE]).toBeTruthy();
 	});
 
+	// #342: a queue row's state-change stamps describe the row, not the shared
+	// item, and the list's blob is read by builds that predate them.
+	it("does not carry the queue row's state-change stamps into the shared blob", async () => {
+		const items = await seedLocal([{ tmdb_id: 41, queue_tag: 'Date night' }]);
+		const { setWatched, updateShowProgress, getAll } = await dbMod();
+		await setWatched(items[0].id, true);
+		await updateShowProgress(items[0].id, [1]);
+		const stamped = (await getAll())[0];
+		expect(stamped.watched_state_at).toBeDefined();
+		expect(stamped.watched_seasons_at).toBeDefined();
+
+		const { mock, seeded } = stubPromoteFetch();
+		vi.stubGlobal('fetch', mock);
+		const created = await promoteCollection('Date night', await getAll(), noop);
+
+		const { items: blob } = await decryptSeeded(seeded()!, created!.wrappedKey);
+		expect(blob[0]).not.toHaveProperty('watched_state_at');
+		expect(blob[0]).not.toHaveProperty('watched_seasons_at');
+	});
+
 	// #155: toCollectionItem() carries every WatchlistItem field through via
 	// object spread rather than an explicit allowlist, so a personal-queue
 	// note should survive promotion with zero extra plumbing. This guards
