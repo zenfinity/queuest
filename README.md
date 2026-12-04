@@ -82,10 +82,11 @@ Can't agree on what to watch? Everyone can **rank their top 5 picks**, and Queue
 - 🏷️ **Lists** — group titles into named, colour-coded lists (date night, with the kids, horror October). A title can be in several lists at once, and each list keeps its own order and runtime total. Accepting a read-only link automatically creates a list from it. Select multiple titles at once from the queue to assign, clear, mark watched, or remove them in bulk.
 - 📋 **Grid, List, and Gantt views** with sort (A–Z, runtime, date added, watched, and a manual **Rank** you set by dragging) and optional grouping by list.
 - ✋ **Drag and drop** — every card has a drag handle. Drag to reorder, or drop a card on the action bar that appears to move it to the top or bottom, or copy it into another list. On a shared list, the same bar copies a title into your own queue or edits your ranked picks.
-- 🧭 **Queue dock** — the main filter surface: view switcher, inclusive Watched toggle, and sort/service/list filters.
+- 🧭 **Queue dock** — the main filter surface: view switcher, inclusive Watched toggle, a Caught up control, and sort/service/list filters.
 - 📀 **On my media server** — check a box in any title's detail panel to mark it as already on your own media server, with a badge on its card. On a shared list, everyone sees the badge when any member has the title on their server, and the detail panel says whose. Optionally, connect a Jellyfin server and Queuest marks the titles it has for you: see [Connecting Jellyfin over Tailscale](docs/jellyfin-tailscale.md).
 - 📝 **Notes** — add a note to any title. A shared list has one note per title, which only the list's owner can edit.
-- ✅ **Watch tracking** — mark titles done; season-level progress (with episode counts) shrinks bar widths automatically. On a shared list, each collaborator's own watch mark is tracked independently.
+- ✅ **Watch tracking** — mark titles done; season-level progress (with episode counts) shrinks bar widths automatically. On a shared list, watched and season progress are one state for the whole list.
+- ⏳ **Caught up** — a series that is still returning isn't "watched", it's waiting. Watch every season that has aired and it steps out of the queue as **caught up**, with its own switch in the dock (hidden, shown with a badge, or only those), and comes back by itself when the next season airs. Separate from Watched, which stays for things you're done with for good.
 
 ### Finding and adding titles
 

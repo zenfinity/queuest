@@ -97,6 +97,7 @@
 	import ListHint from '$lib/components/ListHint.svelte';
 	import ShareHint from '$lib/components/ShareHint.svelte';
 	import Button from '$lib/components/Button.svelte';
+	import { watchButtonLabel, watchButtonTitle, watchState } from '$lib/caught-up';
 	import QueueGridView from '$lib/components/QueueGridView.svelte';
 	import QueueListView from '$lib/components/QueueListView.svelte';
 
@@ -550,6 +551,7 @@
 	function titleFilterView(): TitleFilterView {
 		return {
 			showWatched: queueControls.watchedOn,
+			caughtUp: queueControls.caughtUp,
 			serviceFilter: queueControls.serviceFilter,
 			subscribedIds: services.ids
 		};
@@ -1854,14 +1856,15 @@
 		{#snippet footer(item)}
 			<button
 				class="flex-1 rounded-lg py-2 text-sm font-medium transition-colors
-					{item.watched_at
+					{watchState(item) !== 'none'
 					? 'bg-teal-100 text-teal-700 hover:bg-teal-200 dark:bg-teal-900/40 dark:text-teal-400 dark:hover:bg-teal-900/60'
 					: 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'}"
 				disabled={listItemBusy.has(item.id)}
+				title={watchButtonTitle(item)}
 				onclick={async () => {
 					await toggle(di);
 					detailItem = items.find((i) => i.id === item.id) ?? null;
-				}}>{item.watched_at ? '↩ Unwatch' : '✓ Watched'}</button
+				}}>{watchButtonLabel(item, 'detail')}</button
 			>
 			{#if detailListTag}
 				{@const tag = detailListTag}

@@ -7,7 +7,7 @@
 	import { resolvedHue } from '$lib/colors';
 	import { remainingRuntime, releaseChip } from '$lib/progress';
 	import { motion } from '$lib/motion.svelte';
-	import { queueControls } from '$lib/queue-controls.svelte';
+	import { watchButtonLabel, watchButtonTitle, watchState } from '$lib/caught-up';
 	import type { ItemChips } from '$lib/queue-actions';
 	import { dragSession, endDragSession } from '$lib/drag-session.svelte';
 	import { account } from '$lib/account.svelte';
@@ -193,10 +193,15 @@
 				✓
 			</span>
 		{/if}
-		{#if queueControls.watchedOn && item.watched_at}
+		{#if watchState(item) === 'watched'}
 			<span
 				class="absolute top-2 left-2 rounded bg-teal-900/85 px-1.5 py-0.5 text-[10px] font-semibold text-teal-400"
 				>✓ Watched</span
+			>
+		{:else if watchState(item) === 'caught-up'}
+			<span
+				class="absolute top-2 left-2 rounded bg-blue-900/85 px-1.5 py-0.5 text-[10px] font-semibold text-blue-300"
+				>✓ Caught up</span
 			>
 		{/if}
 		{#if badge}{@render badge(item, 'grid')}{/if}
@@ -315,7 +320,7 @@
 				{/if}
 			</div>
 		{/if}
-		{#if item.media_type === 'movie' && releaseChip(item.release)}
+		{#if (item.media_type === 'movie' || watchState(item) === 'caught-up') && releaseChip(item.release)}
 			<p class="text-xs leading-snug text-amber-600 dark:text-amber-400">
 				{releaseChip(item.release)}
 			</p>
@@ -326,12 +331,13 @@
 				<button
 					class="flex-1 rounded-md bg-gray-100 py-1 text-xs font-medium transition-colors hover:bg-gray-200 disabled:opacity-40 dark:bg-gray-800 dark:hover:bg-gray-700"
 					disabled={busy.has(item.id)}
+					title={watchButtonTitle(item)}
 					onclick={(e) => {
 						e.stopPropagation();
 						onToggle(item);
 					}}
 				>
-					{item.watched_at ? 'Unwatch' : '✓ Watched'}
+					{watchButtonLabel(item, 'card')}
 				</button>
 				{#if removeAction}
 					{@render removeAction(item)}

@@ -6,7 +6,7 @@
 //
 // ── The synced/local key partition is the sync contract ─────────────────
 //
-// There are 16 real sq:-prefixed localStorage keys. Some of them describe
+// There are 18 real sq:-prefixed localStorage keys. Some of them describe
 // *this device* rather than the user's account, and must never sync:
 //
 //   sq:welcomed                 — onboarding seen on this device
@@ -15,6 +15,10 @@
 //   sq:budget-callout-dismissed — first-visit callout state
 //   sq:last-export              — when this device last downloaded a backup
 //                                 file (#258): describes a file on this device
+//   sq:release-checked          — when this device last re-checked the release
+//                                 info of titles you're caught up on (#347);
+//                                 describes this device's own refresh, and
+//                                 each device keeps its own copy of the data
 //   sq:shared-list-colors       — per-device color swatches for shared lists;
 //                                 unlike sq:queue:colors (personal lists),
 //                                 not wired into buildPrefs/applyPrefs, so it
@@ -86,7 +90,8 @@ export const LOCAL_KEYS = [
 	'sq:dismiss-cancel',
 	'sq:budget-callout-dismissed',
 	'sq:shared-list-colors',
-	'sq:last-export'
+	'sq:last-export',
+	'sq:release-checked'
 ] as const;
 
 export const APP_STATE_VERSION = 3;

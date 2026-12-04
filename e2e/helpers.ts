@@ -38,6 +38,8 @@ type E2EGlobal = {
 	__e2e: {
 		addItem: (item: Record<string, unknown>) => Promise<unknown>;
 		syncNow: () => Promise<void>;
+		getAll: () => Promise<{ id: number; title: string }[]>;
+		patchProviders: (...args: unknown[]) => Promise<void>;
 	};
 };
 
@@ -98,5 +100,67 @@ export async function seedTvItem(page: Page, title: string, queueTag?: string): 
 			await __e2e.syncNow();
 		},
 		{ t: title, tag: queueTag }
+	);
+}
+
+/** A TV series that is still returning, with `aired` seasons out (#347): the
+ *  kind of title that can be caught up on. */
+export async function seedReturningTvItem(
+	page: Page,
+	title: string,
+	queueTag?: string,
+	aired = 2
+): Promise<void> {
+	await page.waitForFunction(() => Boolean((window as unknown as Partial<E2EGlobal>).__e2e));
+	await page.evaluate(
+		async ({ t, tag, n }: { t: string; tag: string | undefined; n: number }) => {
+			const { __e2e } = window as unknown as E2EGlobal;
+			await __e2e.addItem({
+				tmdb_id: Math.floor(Math.random() * 1_000_000),
+				media_type: 'tv',
+				title: t,
+				poster_path: null,
+				overview: null,
+				providers: [],
+				runtime_minutes: 45,
+				seasons: Array.from({ length: n }, (_, i) => ({
+					season_number: i + 1,
+					episode_count: 8,
+					name: `Season ${i + 1}`,
+					runtime_minutes: 360
+				})),
+				watched_seasons: [],
+				release: { status: 'Returning Series' },
+				queue_tags: tag ? { [tag]: { at: new Date().toISOString() } } : undefined
+			});
+			await __e2e.syncNow();
+		},
+		{ t: title, tag: queueTag, n: aired }
+	);
+}
+
+/** Gives a seeded title another aired season, as a refresh would when it
+ *  premieres (#347). */
+export async function addAiredSeason(page: Page, title: string, season: number): Promise<void> {
+	await page.waitForFunction(() => Boolean((window as unknown as Partial<E2EGlobal>).__e2e));
+	await page.evaluate(
+		async ({ t, n }: { t: string; n: number }) => {
+			const { __e2e } = window as unknown as E2EGlobal;
+			const row = (await __e2e.getAll()) as unknown as {
+				id: number;
+				title: string;
+				providers: unknown;
+				rentable: boolean;
+				release: unknown;
+				seasons: { season_number: number }[];
+			}[];
+			const item = row.find((r) => r.title === t);
+			if (!item) throw new Error(`no seeded title ${t}`);
+			await __e2e.patchProviders(item.id, item.providers, item.rentable, item.release, [
+				...item.seasons,
+				{ season_number: n, episode_count: 8, name: `Season ${n}`, runtime_minutes: 360 }
+			]);
+		},
+		{ t: title, n: season }
 	);
 }

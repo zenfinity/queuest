@@ -1,3 +1,5 @@
+import type { CaughtUpMode } from './caught-up';
+
 // Shared queue filter/view state — read by both the layout (nav-inline dock at lg+)
 // and the queue page (fixed floating dock below lg, and applying filters/sort).
 // 'rank' (#216) is custom manual order, backed by WatchlistItem.sort_order —
@@ -34,6 +36,11 @@ export const queueControls = $state({
 	// per-list accordions, not dock-driven (#273 follow-up).
 	collectionNames: [] as string[],
 	watchedOn: false,
+	// What to do with titles you're caught up on (#347): hidden by default, mixed
+	// in with a badge, or the only thing shown. Separate from the Watched switch
+	// — a series you're waiting on isn't one you've finished. Like watchedOn, a
+	// session setting rather than a saved preference.
+	caughtUp: 'hide' as CaughtUpMode,
 	filterOpen: false,
 	ready: false, // true once the queue page has hydrated sort/view prefs from localStorage
 	hasItems: false // true once the queue page has loaded and has at least one item — gates dock visibility

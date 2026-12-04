@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.64.0] — 2026-12-03
+
+### feat: "caught up" — a series you're waiting on isn't one you've finished (#347)
+
+If you've watched every season of a show that's still going, it used to sit in your queue forever (or disappear under Watched, as if you were done with it, until you remembered to look). A series that is still returning is now **caught up** once every season that has aired is ticked, and it steps out of the queue until the next season airs.
+
+**✓ Caught up.** On a returning series, the ✓ Watched button says "✓ Caught up" and ticks every aired season instead of marking the whole show watched. The undo, "Not caught up", unticks them. Movies and series that have ended work as before. Select → Mark watched does the same for a mix of both.
+
+**A control of its own.** The dock has a new **Caught up** chip next to Watched. It cycles through three states: hidden (the default), included (mixed into the queue with a "✓ Caught up" badge and its next-season date), and only (just the caught-up titles). It is separate from the Watched switch, which stays for things you're done with for good: Watched doesn't bring caught-up titles back, and the other way round. It applies to the queue, to personal lists and to shared lists.
+
+**It says what it's hiding.** The hidden-titles note from 1.61.0 now counts caught-up titles apart from watched ones ("2 caught up hidden"; in Only mode, "5 not caught up hidden"), and a tap puts them back.
+
+**It comes back by itself.** Nothing is stored: a title is caught up because of its seasons, which ones are ticked, and whether the series is still returning, so when a new season airs the title stops being caught up and shows up in the queue again, with no sync or format change. To notice a new season, the queue now quietly re-checks the release info of your caught-up titles when it opens, at most every 12 hours (the "Refresh providers" button in Settings does it for everything, on demand). A series that has ended by then, with every season ticked, is marked watched. A shared list's copy of a title isn't refreshed, so there a new season shows up once the season's stored date has passed (or a member re-adds the title).
+
+**Already marked watched?** Existing watched series stay as they are. A returning series you'd marked watched before this, with its seasons not all ticked, still lives under Watched; tick its seasons, or use Not caught up and then Caught up, to move it.
+
+Smaller: the cancel-alerts and budget numbers no longer count a title you're caught up on (it has nothing left to watch yet); marking a title watched that already is, on a shared list, no longer counts as new activity for the other members.
+
+Tests: the derivation (aired seasons, the next season's date, precedence over a leftover watched mark), the filters and counts in every mode, the writes for a returning series and for everything else, the shared-list write, the refresh and the "ended" case; and e2e on the queue (mark, hide, count, include, only, undo, a new season returns it) and on a shared list.
+
 ## [1.63.0] — 2026-12-03
 
 ### feat: watched is one state for the whole shared list, and every member's queue follows it (#342)

@@ -161,6 +161,78 @@ describe('toggleWatched', () => {
 		]);
 	});
 
+	describe('a returning series is caught up, not watched (#347)', () => {
+		const season = (n: number) => ({
+			season_number: n,
+			episode_count: 8,
+			name: `Season ${n}`,
+			runtime_minutes: 400
+		});
+		const returning = (overrides = {}) =>
+			makeItem({
+				id: 7,
+				tmdb_id: 77,
+				media_type: 'tv',
+				seasons: [season(1), season(2)],
+				release: { status: 'Returning Series' },
+				...overrides
+			});
+
+		it('ticks the aired seasons and leaves watched_at alone', async () => {
+			const { deps } = makeDeps();
+			updateShowProgress.mockResolvedValue(undefined);
+			getAll.mockResolvedValue([]);
+
+			await toggleWatched(returning(), deps);
+
+			expect(setWatched).not.toHaveBeenCalled();
+			expect(updateShowProgress).toHaveBeenCalledWith(7, [1, 2]);
+			expect(mirrorWatchedEverywhere).toHaveBeenLastCalledWith([
+				{ tmdb_id: 77, media_type: 'tv', watched: false, seasons: [1, 2] }
+			]);
+		});
+
+		it('undoes it by unticking them', async () => {
+			const { deps } = makeDeps();
+			updateShowProgress.mockResolvedValue(undefined);
+			getAll.mockResolvedValue([]);
+
+			await toggleWatched(returning({ watched_seasons: [1, 2] }), deps);
+
+			expect(setWatched).not.toHaveBeenCalled();
+			expect(updateShowProgress).toHaveBeenCalledWith(7, []);
+		});
+
+		it('still marks a series that has ended as watched', async () => {
+			const { deps } = makeDeps();
+			setWatched.mockResolvedValue(undefined);
+			getAll.mockResolvedValue([]);
+
+			await toggleWatched(returning({ release: null }), deps);
+
+			expect(setWatched).toHaveBeenCalledWith(7, true);
+			expect(updateShowProgress).not.toHaveBeenCalled();
+		});
+
+		it('catches up every selected series in bulk and marks the rest watched', async () => {
+			const { deps } = makeDeps();
+			setWatched.mockResolvedValue(undefined);
+			updateShowProgress.mockResolvedValue(undefined);
+			getAll.mockResolvedValue([]);
+			const movie = makeItem({ id: 8, tmdb_id: 88, media_type: 'movie' });
+
+			await bulkSetWatched([returning(), movie], true, deps);
+
+			expect(updateShowProgress).toHaveBeenCalledWith(7, [1, 2]);
+			expect(setWatched).toHaveBeenCalledWith(8, true);
+			expect(setWatched).not.toHaveBeenCalledWith(7, expect.anything());
+			expect(mirrorWatchedEverywhere).toHaveBeenLastCalledWith([
+				{ tmdb_id: 77, media_type: 'tv', watched: false, seasons: [1, 2] },
+				{ tmdb_id: 88, media_type: 'movie', watched: true }
+			]);
+		});
+	});
+
 	it('does not mirror a change that failed to save locally', async () => {
 		const { deps } = makeDeps();
 		setWatched.mockRejectedValue(new Error('storage full'));
@@ -499,6 +571,7 @@ describe('visibleInList / summarizeList (#331)', () => {
 	const provider = { provider_id: 1, provider_name: 'A', logo_path: '' };
 	const view = {
 		showWatched: true,
+		caughtUp: 'hide' as const,
 		serviceFilter: 'all' as const,
 		subscribedIds: new Set<number>()
 	};
@@ -549,7 +622,12 @@ describe('hiddenInScope (#346)', () => {
 	const mine = { provider_id: 1, provider_name: 'Mine', logo_path: '' };
 	const other = { provider_id: 2, provider_name: 'Other', logo_path: '' };
 	const subscribedIds = new Set([1]);
-	const view = { showWatched: true, serviceFilter: 'all' as const, subscribedIds };
+	const view = {
+		showWatched: true,
+		caughtUp: 'hide' as const,
+		serviceFilter: 'all' as const,
+		subscribedIds
+	};
 	const items = [
 		makeItem({ id: 1, queue_tags: { Drama: { at: AT } }, providers: [mine] }),
 		makeItem({ id: 2, queue_tags: { Drama: { at: AT } }, providers: [other] }),
@@ -559,12 +637,13 @@ describe('hiddenInScope (#346)', () => {
 	];
 
 	it('reports nothing hidden when no filter is dropping anything', () => {
-		expect(hiddenInScope(items, view)).toEqual({ watched: 0, service: 0 });
+		expect(hiddenInScope(items, view)).toEqual({ watched: 0, caughtUp: 0, service: 0 });
 	});
 
 	it('counts watched titles that the watched switch is hiding', () => {
 		expect(hiddenInScope(items, { ...view, showWatched: false })).toEqual({
 			watched: 2,
+			caughtUp: 0,
 			service: 0
 		});
 	});
@@ -572,14 +651,70 @@ describe('hiddenInScope (#346)', () => {
 	it('counts titles the service filter is dropping, separately from watched ones', () => {
 		expect(hiddenInScope(items, { ...view, serviceFilter: 'subscribed' })).toEqual({
 			watched: 0,
+			caughtUp: 0,
 			service: 2
+		});
+	});
+
+	describe('caught-up titles (#347)', () => {
+		const season = (n: number) => ({
+			season_number: n,
+			episode_count: 8,
+			name: `Season ${n}`,
+			runtime_minutes: 400
+		});
+		const caughtUp = makeItem({
+			id: 10,
+			media_type: 'tv',
+			queue_tags: { Drama: { at: AT } },
+			providers: [mine],
+			seasons: [season(1), season(2)],
+			watched_seasons: [1, 2],
+			release: { status: 'Returning Series' }
+		});
+		const mixed = [...items, caughtUp];
+
+		it('shows a caught-up title only when asked to', () => {
+			const ids = (caughtUpMode: 'hide' | 'include' | 'only') =>
+				visibleInList(mixed, 'Drama', { ...view, showWatched: false, caughtUp: caughtUpMode }).map(
+					(i) => i.id
+				);
+			expect(ids('hide')).toEqual([1, 2]);
+			expect(ids('include')).toEqual([1, 2, 10]);
+			expect(ids('only')).toEqual([10]);
+		});
+
+		it('counts it apart from watched titles, and Watched does not bring it back', () => {
+			expect(hiddenInScope(mixed, { ...view, showWatched: true })).toEqual({
+				watched: 0,
+				caughtUp: 1,
+				service: 0
+			});
+			expect(hiddenInScope(mixed, { ...view, showWatched: false })).toEqual({
+				watched: 2,
+				caughtUp: 1,
+				service: 0
+			});
+		});
+
+		it('counts everything that is not caught up as hidden in Only mode', () => {
+			expect(hiddenInScope(mixed, { ...view, showWatched: true, caughtUp: 'only' })).toEqual({
+				watched: 0,
+				caughtUp: 4,
+				service: 0
+			});
 		});
 	});
 
 	it('counts a title that both filters would drop once, as watched', () => {
 		expect(
-			hiddenInScope(items, { showWatched: false, serviceFilter: 'subscribed', subscribedIds })
-		).toEqual({ watched: 2, service: 1 });
+			hiddenInScope(items, {
+				showWatched: false,
+				caughtUp: 'hide' as const,
+				serviceFilter: 'subscribed',
+				subscribedIds
+			})
+		).toEqual({ watched: 2, caughtUp: 0, service: 1 });
 	});
 
 	it('is not fooled by a service filter that has nothing to filter against', () => {
@@ -587,21 +722,25 @@ describe('hiddenInScope (#346)', () => {
 		expect(
 			hiddenInScope(items, {
 				showWatched: true,
+				caughtUp: 'hide' as const,
 				serviceFilter: 'subscribed',
 				subscribedIds: new Set()
 			})
-		).toEqual({ watched: 0, service: 0 });
+		).toEqual({ watched: 0, caughtUp: 0, service: 0 });
 	});
 
 	it('always adds up with what visibleInList shows, whatever the filters', () => {
 		for (const showWatched of [true, false]) {
 			for (const serviceFilter of ['all', 'subscribed', 'not-subscribed'] as const) {
-				const v = { showWatched, serviceFilter, subscribedIds };
+				const v = { showWatched, caughtUp: 'hide' as const, serviceFilter, subscribedIds };
 				const tagged = items.filter((i) => hasActiveTag(i, 'Drama'));
 				const hidden = hiddenInScope(tagged, v);
-				expect(visibleInList(items, 'Drama', v).length + hidden.watched + hidden.service).toBe(
-					tagged.length
-				);
+				expect(
+					visibleInList(items, 'Drama', v).length +
+						hidden.watched +
+						hidden.caughtUp +
+						hidden.service
+				).toBe(tagged.length);
 			}
 		}
 	});
@@ -930,8 +1069,8 @@ describe('bulkSetWatched', () => {
 	it('mirrors every selected title onto the shared lists in one pass (#337)', async () => {
 		const { deps } = makeDeps();
 		const items = [
-			makeItem({ id: 1, tmdb_id: 10, media_type: 'movie' }),
-			makeItem({ id: 2, tmdb_id: 20, media_type: 'tv' })
+			makeItem({ id: 1, tmdb_id: 10, media_type: 'movie', watched_at: '2026-06-01T00:00:00.000Z' }),
+			makeItem({ id: 2, tmdb_id: 20, media_type: 'tv', watched_at: '2026-06-01T00:00:00.000Z' })
 		];
 		setWatched.mockResolvedValue(undefined);
 		getAll.mockResolvedValue([]);
@@ -947,7 +1086,7 @@ describe('bulkSetWatched', () => {
 
 	it('surfaces an error and still clears busy state', async () => {
 		const { state, deps } = makeDeps();
-		const items = [makeItem({ id: 5 })];
+		const items = [makeItem({ id: 5, watched_at: '2026-06-01T00:00:00.000Z' })];
 		setWatched.mockRejectedValue(new Error('locked'));
 
 		await bulkSetWatched(items, false, deps);

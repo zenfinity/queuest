@@ -1,4 +1,5 @@
-import { getAll, replaceAll, patchProviders, setServices } from './db';
+import { getAll, replaceAll, setServices } from './db';
+import { applyRefreshResult } from './release-refresh';
 import { forgetJellyfinConfigLocally } from './jellyfin';
 import { encrypt } from './crypto';
 import { throwIfNotOk } from './http';
@@ -46,22 +47,9 @@ export async function refreshProviders(deps: SettingsActionDeps): Promise<void> 
 
 		const results = (await res.json()) as RefreshResult[];
 
+		const byId = new Map(items.map((i) => [i.id, i]));
 		for (const r of results) {
-			await patchProviders(
-				r.id,
-				r.providers,
-				r.rentable ?? false,
-				r.release,
-				r.seasons,
-				r.runtime_minutes,
-				r.genres,
-				r.cast,
-				r.director,
-				r.director_id,
-				r.creator,
-				r.imdb_id,
-				r.backdrop_path
-			);
+			await applyRefreshResult(r, byId.get(r.id));
 			deps.setRefreshDone(results.indexOf(r) + 1);
 		}
 		deps.setRefreshSuccess(true);
