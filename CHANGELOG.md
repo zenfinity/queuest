@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.65.0] — 2026-12-03
+
+### feat: a list's settings live in its Info panel, members show in their colors, and Rankings sit under the cards (#350)
+
+An expanded list used to carry a row of buttons (Rename, Share, Read-only link, Delete or Leave, plus a "You own this" label) and, on a shared list, a header that turned into a text box when you renamed it. All of that was in the way of the titles.
+
+**Info holds the settings.** Both personal and shared lists now end in a short footer: **Info** (and **Invite**, on a shared list you own). Info opens the list's settings: the name, edited in place (Save and Cancel appear once you've changed it, Enter saves, Escape reverts, and the list stays open); the color; and, last, **Delete** or **Leave**, which still takes a second tap. On a personal list, Share and Read-only link are in there too; on a shared list, the invite link, the pending invites and the member list. A member sees a shared list's name and color but can't change them.
+
+**Members in their colors.** The member list shows each person's email in the color of their drag handles in the list, with their role (owner or member) in gray beside it, so it doubles as the key to who added what. The "Added by" legend uses the same.
+
+**Rankings under the cards.** On a shared list the Rankings toggle moves below the titles, above Info, and Select stays at the top with the views.
+
+Collapsing a list closes its Info panel and drops a Delete, Leave or remove-member that was waiting for its second tap. Nothing is stored or synced differently: no format change.
+
+Tests: a new e2e for the personal list (rename in place, delete behind two taps, collapse disarms it) and for a shared list with two members (what is in the footer, where Rankings sit, colors and roles, the owner renaming, a member's read-only view and Leave); the existing specs that shared a list now open Info first.
+
 ## [1.64.0] — 2026-12-03
 
 ### feat: "caught up" — a series you're waiting on isn't one you've finished (#347)

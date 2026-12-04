@@ -18,6 +18,8 @@ test('a writer below the list’s format is refused with 426 and nothing is over
 	// Promote to a shared list through the UI, so there's a real collection.
 	await page.goto('/lists');
 	await page.getByRole('button', { name: `Toggle ${list}`, exact: true }).click();
+	// Share lives in the list's Info panel (#350).
+	await page.getByRole('button', { name: 'Info', exact: true }).click();
 	await page.getByRole('button', { name: 'Share', exact: true }).click();
 	await page.getByRole('button', { name: 'Share it' }).click();
 	// Promotion is async: wait for the shared list itself to appear.

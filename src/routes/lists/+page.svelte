@@ -99,6 +99,8 @@
 	import Button from '$lib/components/Button.svelte';
 	import { watchButtonLabel, watchButtonTitle, watchState } from '$lib/caught-up';
 	import QueueGridView from '$lib/components/QueueGridView.svelte';
+	import ListSettings from '$lib/components/ListSettings.svelte';
+	import MemberLabel from '$lib/components/MemberLabel.svelte';
 	import QueueListView from '$lib/components/QueueListView.svelte';
 
 	// Mirrors app/+page.svelte's own helper — sortBy/sortDir/viewMode are
@@ -152,10 +154,6 @@
 	let revokingInviteId: string | null = $state(null);
 	let revokeError = $state('');
 	let newActivityCounts: Record<string, number> = $state({});
-	let renamingSharedId: string | null = $state(null);
-	let sharedRenameInput = $state('');
-	let sharedRenameBusy = $state(false);
-	let sharedRenameError = $state('');
 	// Deliberately its own map, not queueColors — that one is keyed by
 	// personal list *name* and doubles as the "which names exist" source for
 	// the Lists section (see listCollections's extraNames below). Reusing it
@@ -407,28 +405,46 @@
 		}
 	}
 
-	function startSharedRename(coll: SharedCollection) {
-		renamingSharedId = coll.id;
-		sharedRenameInput = coll.name;
-		sharedRenameError = '';
-	}
-
-	async function saveSharedRename(coll: SharedCollection) {
-		const name = sharedRenameInput.trim();
-		if (!name || name === coll.name) {
-			renamingSharedId = null;
-			return;
-		}
-		sharedRenameBusy = true;
+	/** Renames a shared list; resolves to an error message to show, or null. */
+	async function renameShared(coll: SharedCollection, name: string): Promise<string | null> {
+		if (!name || name === coll.name) return null;
+		let error = '';
 		const result = await renameSharedCollection(coll, name, {
 			setBusy: () => {},
-			setError: (e) => (sharedRenameError = e)
+			setError: (e) => (error = e)
 		});
-		sharedRenameBusy = false;
-		if (result) {
-			sharedCollections = sharedCollections.map((c) => (c.id === coll.id ? result : c));
-			renamingSharedId = null;
+		if (!result) return error || 'Could not rename this list.';
+		sharedCollections = sharedCollections.map((c) => (c.id === coll.id ? result : c));
+		return null;
+	}
+
+	// Opens a shared list's Info panel and loads what it shows. Idempotent, so the
+	// Invite button can use it too.
+	function openSharedInfo(coll: SharedCollection) {
+		if (openCollection?.id === coll.id) return;
+		openCollection = coll;
+		openMembers = [];
+		outstandingInvites = [];
+		revokingInviteId = null;
+		revokeError = '';
+		// Not another list's link: the invite state is one set for the open panel.
+		inviteLink = '';
+		inviteQr = '';
+		showInviteQr = false;
+		inviteError = '';
+		loadOpenMembers();
+		loadOutstandingInvites();
+	}
+
+	// Collapsing a shared list drops what it had open or armed (#350, #273
+	// follow-up): the Info panel, and a delete or leave waiting for its confirm.
+	function collapseShared(coll: SharedCollection) {
+		if (openCollection?.id === coll.id) openCollection = null;
+		if (sharedRemoveArmed === coll.id) {
+			sharedRemoveArmed = null;
+			sharedRemoveError = '';
 		}
+		if (removingMember?.collectionId === coll.id) removingMember = null;
 	}
 
 	// ── Personal Lists ────────────────────────────────────────────────────────
@@ -458,8 +474,8 @@
 		return stats;
 	});
 	let items = $state<WatchlistItem[]>([]);
-	let renamingCollection = $state<string | null>(null);
-	let renameInput = $state('');
+	// Which personal lists have their Info panel open (#350).
+	const infoCollections = new SvelteSet<string>();
 	let deleteArmed = $state<string | null>(null);
 	let manageBusy = $state(false);
 	let newCollectionInput = $state('');
@@ -633,10 +649,7 @@
 			if (deleteArmed === name) deleteArmed = null;
 			if (promoteArmed === name) promoteArmed = null;
 			if (readOnlyLinkFor === name) readOnlyLinkFor = null;
-			if (renamingCollection === name) {
-				renamingCollection = null;
-				renameInput = '';
-			}
+			infoCollections.delete(name);
 		} else {
 			expandedCollections.add(name);
 		}
@@ -858,12 +871,14 @@
 		newCollectionInput = '';
 	}
 
-	async function renameCollection(oldName: string, newName: string) {
-		if (!newName.trim() || newName === oldName) {
-			renamingCollection = null;
-			renameInput = '';
-			return;
-		}
+	function toggleInfo(name: string) {
+		if (infoCollections.has(name)) infoCollections.delete(name);
+		else infoCollections.add(name);
+	}
+
+	/** Renames a list; resolves to an error message to show, or null. */
+	async function renameCollection(oldName: string, newName: string): Promise<string | null> {
+		if (!newName.trim() || newName === oldName) return null;
 
 		manageBusy = true;
 		try {
@@ -887,15 +902,23 @@
 			renameCollectionColor(oldName, newName);
 			queueColors = getQueueColors();
 			collections = listCollections(items, Object.keys(queueColors));
-			renamingCollection = null;
-			renameInput = '';
+			// The card is keyed by the list's name, so it is a new card now: carry over
+			// what was open on it, so saving a name doesn't collapse the list.
+			for (const set of [expandedCollections, infoCollections]) {
+				if (set.delete(oldName)) set.add(newName);
+			}
+			return null;
+		} catch (e) {
+			return e instanceof Error ? e.message : 'Could not rename this list.';
 		} finally {
 			manageBusy = false;
 		}
 	}
 
 	async function deleteCollection(name: string) {
-		if (!deleteArmed) {
+		// Armed for this list, not just for some list: with several open, another
+		// list's pending confirm must not stand in for this one's.
+		if (deleteArmed !== name) {
 			deleteArmed = name;
 			return;
 		}
@@ -1030,8 +1053,8 @@
 						hidden: NONE_HIDDEN
 					}}
 					{@const count = stats.count}
-					{@const isRenaming = renamingCollection === collection}
 					{@const isDeleting = deleteArmed === collection}
+					{@const isInfoOpen = infoCollections.has(collection)}
 					{@const isPromoting = promoteArmed === collection}
 					{@const isReadOnlyLink = readOnlyLinkFor === collection}
 					{@const isExpanded = expandedCollections.has(collection)}
@@ -1045,72 +1068,38 @@
 						style="border-color: {color}"
 						data-list-card={collection}
 					>
-						<div class="flex items-center gap-2.5 px-3 py-2.5 {isRenaming ? 'max-w-md' : ''}">
-							{#if isRenaming}
-								<!-- svelte-ignore a11y_autofocus -->
-								<input
-									type="text"
-									aria-label="New list name"
-									maxlength="40"
-									value={renameInput}
-									oninput={(e) => (renameInput = e.currentTarget.value)}
-									onkeydown={(e) => {
-										if (e.key === 'Enter') renameCollection(collection, renameInput);
-										if (e.key === 'Escape') renamingCollection = null;
-									}}
-									autofocus
-									class="min-w-0 flex-1 rounded px-1 py-0.5 text-sm bg-white border border-gray-300 dark:bg-gray-900 dark:border-gray-600 dark:text-white focus:outline-none focus:ring-1 focus:ring-orange-500"
-								/>
-								<button
-									disabled={manageBusy}
-									onclick={() => renameCollection(collection, renameInput)}
-									class="shrink-0 text-xs px-2 py-1 rounded text-orange-500 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
+						<div class="flex items-center gap-2.5 px-3 py-2.5">
+							<button
+								onclick={() => toggleExpanded(collection)}
+								class="flex flex-1 min-w-0 items-center gap-2 text-left"
+								aria-expanded={isExpanded}
+								aria-label="Toggle {collection}"
+							>
+								<span
+									class="shrink-0 text-gray-400 transition-transform dark:text-gray-500 {isExpanded
+										? 'rotate-90'
+										: ''}">▸</span
 								>
-									Save
-								</button>
-								<button
-									disabled={manageBusy}
-									onclick={() => {
-										renamingCollection = null;
-										renameInput = '';
-									}}
-									class="shrink-0 text-xs px-2 py-1 rounded text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
+								<span
+									class="min-w-0 flex-1 truncate text-sm font-medium text-gray-800 dark:text-gray-200"
 								>
-									Cancel
-								</button>
-							{:else}
-								<button
-									onclick={() => toggleExpanded(collection)}
-									class="flex flex-1 min-w-0 items-center gap-2 text-left"
-									aria-expanded={isExpanded}
-									aria-label="Toggle {collection}"
-								>
-									<span
-										class="shrink-0 text-gray-400 transition-transform dark:text-gray-500 {isExpanded
-											? 'rotate-90'
-											: ''}">▸</span
-									>
-									<span
-										class="min-w-0 flex-1 truncate text-sm font-medium text-gray-800 dark:text-gray-200"
-									>
-										{collection}
-									</span>
-									<span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
-										{count} title{count === 1 ? '' : 's'}{count > 0
-											? ` · ~${hms(stats.runtime)}`
-											: ''}{hiddenTotal(stats.hidden) > 0
-											? ` · ${hiddenTotal(stats.hidden)} hidden`
-											: ''}
-									</span>
-								</button>
-								<a
-									href={resolve(addHrefForList(collection))}
-									class="shrink-0 text-xs px-2 py-1 rounded text-orange-600 hover:bg-orange-50 dark:text-orange-400 dark:hover:bg-orange-900/20"
-									aria-label="Add items to {collection}"
-								>
-									+ Add
-								</a>
-							{/if}
+									{collection}
+								</span>
+								<span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
+									{count} title{count === 1 ? '' : 's'}{count > 0
+										? ` · ~${hms(stats.runtime)}`
+										: ''}{hiddenTotal(stats.hidden) > 0
+										? ` · ${hiddenTotal(stats.hidden)} hidden`
+										: ''}
+								</span>
+							</button>
+							<a
+								href={resolve(addHrefForList(collection))}
+								class="shrink-0 text-xs px-2 py-1 rounded text-orange-600 hover:bg-orange-50 dark:text-orange-400 dark:hover:bg-orange-900/20"
+								aria-label="Add items to {collection}"
+							>
+								+ Add
+							</a>
 						</div>
 
 						{#if isExpanded}
@@ -1244,86 +1233,61 @@
 							<div
 								class="border-t border-gray-100 px-3 py-2 dark:border-gray-800/60 flex flex-wrap items-center gap-1"
 							>
-								{#if isDeleting}
-									<div class="text-xs text-gray-600 dark:text-gray-400 mr-2">
-										Delete list? Items stay.
-									</div>
-									<button
-										disabled={manageBusy}
-										onclick={() => deleteCollection(collection)}
-										class="text-xs px-2 py-1 rounded text-red-500 hover:bg-red-100 dark:hover:bg-red-900/20 disabled:opacity-50"
-									>
-										Confirm
-									</button>
-									<button
-										disabled={manageBusy}
-										onclick={() => (deleteArmed = null)}
-										class="text-xs px-2 py-1 rounded text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
-									>
-										Cancel
-									</button>
-								{:else}
-									<label class="relative shrink-0 cursor-pointer" title="Change color">
-										<span
-											class="block h-4 w-4 rounded-full border border-gray-300 shadow-sm dark:border-gray-600"
-											style="background:{color};"
-										></span>
-										<input
-											type="color"
-											aria-label="List color"
-											value={color}
-											oninput={(e) =>
-												updateCollectionColor(
-													collection,
-													(e.currentTarget as HTMLInputElement).value
-												)}
-											class="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-										/>
-									</label>
-									{#if syncEnabled}
-										<button
-											disabled={manageBusy || promoting}
-											onclick={() => {
-												promoteArmed = collection;
-												promoteError = '';
-											}}
-											class="text-xs px-2 py-1 rounded text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
-											title="Share this list with other people — everyone gets an account and stays in sync"
-										>
-											Share
-										</button>
-									{/if}
-									<button
-										disabled={manageBusy || readOnlyLinkCreating || count === 0}
-										onclick={() => createReadOnlyLink(collection)}
-										class="text-xs px-2 py-1 rounded text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
-										title={count === 0
-											? 'Add a title to this list first'
-											: "Get a link anyone can open to view this list — no account needed, and it won't update after they open it"}
-									>
-										Read-only link
-									</button>
-									<button
-										disabled={manageBusy}
-										onclick={() => {
-											renamingCollection = collection;
-											renameInput = collection;
-										}}
-										class="text-xs px-2 py-1 rounded text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
-										title="Rename list"
-									>
-										Rename
-									</button>
-									<button
-										disabled={manageBusy}
-										onclick={() => deleteCollection(collection)}
-										class="text-xs px-2 py-1 rounded text-gray-500 hover:bg-red-100 dark:hover:bg-red-900/20 disabled:opacity-50"
-										title="Delete list"
-									>
-										Delete
-									</button>
-								{/if}
+								<button
+									onclick={() => toggleInfo(collection)}
+									aria-expanded={isInfoOpen}
+									class="text-xs px-2 py-1 rounded text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-700"
+								>
+									{isInfoOpen ? 'Hide' : 'Info'}
+								</button>
 							</div>
+							{#if isInfoOpen}
+								<div
+									class="border-t border-gray-100 px-3 py-2.5 text-xs text-gray-600 dark:border-gray-800/60 dark:text-gray-400"
+								>
+									<ListSettings
+										name={collection}
+										canEditName
+										maxlength={40}
+										onRename={(name) => renameCollection(collection, name)}
+										{color}
+										canEditColor
+										onColor={(c) => updateCollectionColor(collection, c)}
+										removeLabel="Delete"
+										removePrompt="Delete list? Items stay."
+										removeArmed={isDeleting}
+										removeBusy={manageBusy}
+										onRemove={() => deleteCollection(collection)}
+										onCancelRemove={() => (deleteArmed = null)}
+									>
+										<div class="flex flex-wrap items-center gap-1">
+											{#if syncEnabled}
+												<button
+													disabled={manageBusy || promoting}
+													onclick={() => {
+														promoteArmed = collection;
+														promoteError = '';
+													}}
+													class="rounded px-2 py-1 text-gray-600 hover:bg-gray-100 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-700"
+													title="Share this list with other people — everyone gets an account and stays in sync"
+												>
+													Share
+												</button>
+											{/if}
+											<button
+												disabled={manageBusy || readOnlyLinkCreating || count === 0}
+												onclick={() => createReadOnlyLink(collection)}
+												class="rounded px-2 py-1 text-gray-600 hover:bg-gray-100 disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-700"
+												title={count === 0
+													? 'Add a title to this list first'
+													: "Get a link anyone can open to view this list — no account needed, and it won't update after they open it"}
+											>
+												Read-only link
+											</button>
+										</div>
+									</ListSettings>
+								</div>
+							{/if}
 
 							{#if isPromoting}
 								<div
@@ -1540,279 +1504,201 @@
 			{:else if sharedCollections.length > 0}
 				<div class="space-y-2">
 					{#each sharedCollections as coll (coll.id)}
-						{@const isRenamingShared = renamingSharedId === coll.id}
 						<SharedListSection
 							collection={coll}
 							chipsFor={(item) => chipsForSharedItem(coll, item)}
 							listContext={sharedListContext}
 							color={sharedListColors[coll.id] ?? '#9ca3af'}
 							{budgetHours}
-							isRenaming={isRenamingShared}
+							onCollapse={() => collapseShared(coll)}
 							newCount={newActivityCounts[coll.id]}
 							addPath={addHrefForSharedList(coll.id)}
 							initiallyOpen={revealShared === coll.id}
 						>
-							{#snippet nameSlot()}
-								<!-- svelte-ignore a11y_autofocus -->
-								<input
-									type="text"
-									aria-label="New list name"
-									maxlength="100"
-									value={sharedRenameInput}
-									oninput={(e) => (sharedRenameInput = e.currentTarget.value)}
-									onkeydown={(e) => {
-										if (e.key === 'Enter') saveSharedRename(coll);
-										if (e.key === 'Escape') renamingSharedId = null;
-									}}
-									autofocus
-									class="min-w-0 flex-1 rounded px-1 py-0.5 text-sm bg-white border border-gray-300 dark:bg-gray-900 dark:border-gray-600 dark:text-white focus:outline-none focus:ring-1 focus:ring-orange-500"
-								/>
-								<button
-									disabled={sharedRenameBusy}
-									onclick={() => saveSharedRename(coll)}
-									class="shrink-0 text-xs px-2 py-1 rounded text-orange-500 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
-								>
-									Save
-								</button>
-								<button
-									disabled={sharedRenameBusy}
-									onclick={() => (renamingSharedId = null)}
-									class="shrink-0 text-xs px-2 py-1 rounded text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
-								>
-									Cancel
-								</button>
-							{/snippet}
 							{#snippet footerActions()}
-								{#if coll.role === 'owner'}
-									<label class="relative shrink-0 cursor-pointer" title="Change color">
-										<span
-											class="block h-4 w-4 rounded-full border border-gray-300 shadow-sm dark:border-gray-600"
-											style="background:{sharedListColors[coll.id] ?? '#888888'};"
-										></span>
-										<input
-											type="color"
-											aria-label="List color"
-											value={sharedListColors[coll.id] ?? '#888888'}
-											oninput={(e) =>
-												updateSharedListColor(coll, (e.currentTarget as HTMLInputElement).value)}
-											class="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-										/>
-									</label>
-								{:else}
-									<span
-										class="block h-4 w-4 shrink-0 rounded-full border border-gray-300 shadow-sm dark:border-gray-600"
-										style="background:{sharedListColors[coll.id] ?? '#888888'};"
-										title="List color — only the owner can change this"
-									></span>
-								{/if}
-								<span class="shrink-0 text-xs text-gray-500 dark:text-gray-400">
-									{coll.role === 'owner' ? 'You own this' : 'Member'}
-								</span>
 								{#if coll.role === 'owner'}
 									<button
 										onclick={async () => {
-											openCollection = coll;
+											openSharedInfo(coll);
 											await generateInviteLink();
 										}}
 										class="text-xs px-2 py-1 rounded text-orange-600 hover:bg-orange-50 dark:text-orange-400 dark:hover:bg-orange-900/20"
 									>
 										Invite
 									</button>
-									<button
-										onclick={() => startSharedRename(coll)}
-										class="text-xs px-2 py-1 rounded text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-700"
-									>
-										Rename
-									</button>
 								{/if}
 								<button
 									onclick={() => {
-										if (openCollection?.id === coll.id) {
-											openCollection = null;
-										} else {
-											openCollection = coll;
-											openMembers = [];
-											outstandingInvites = [];
-											revokingInviteId = null;
-											revokeError = '';
-											loadOpenMembers();
-											loadOutstandingInvites();
-										}
+										if (openCollection?.id === coll.id) openCollection = null;
+										else openSharedInfo(coll);
 									}}
+									aria-expanded={openCollection?.id === coll.id}
 									class="text-xs px-2 py-1 rounded text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-700"
 								>
 									{openCollection?.id === coll.id ? 'Hide' : 'Info'}
 								</button>
-								{#if sharedRemoveArmed === coll.id}
-									<span class="text-xs text-gray-600 dark:text-gray-400">
-										{coll.role === 'owner'
-											? 'Delete for everyone? Members keep its titles as their own list.'
-											: 'Leave this list? You keep its titles as your own list.'}
-									</span>
-									<button
-										disabled={sharedRemoveBusy}
-										onclick={() => removeSharedList(coll)}
-										class="text-xs px-2 py-1 rounded text-red-500 hover:bg-red-100 dark:hover:bg-red-900/20 disabled:opacity-50"
-									>
-										{sharedRemoveBusy ? 'Working…' : 'Confirm'}
-									</button>
-									<button
-										disabled={sharedRemoveBusy}
-										onclick={() => {
-											sharedRemoveArmed = null;
-											sharedRemoveError = '';
-										}}
-										class="text-xs px-2 py-1 rounded text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-700 disabled:opacity-50"
-									>
-										Cancel
-									</button>
-								{:else}
-									<button
-										onclick={() => removeSharedList(coll)}
-										class="text-xs px-2 py-1 rounded text-red-500 hover:bg-red-100 dark:hover:bg-red-900/20"
-									>
-										{coll.role === 'owner' ? 'Delete' : 'Leave'}
-									</button>
-								{/if}
-								{#if sharedRemoveError && sharedRemoveArmed === coll.id}
-									<p class="w-full text-xs text-red-600 dark:text-red-400">{sharedRemoveError}</p>
-								{/if}
-								{#if sharedRenameError && isRenamingShared}
-									<p class="w-full text-xs text-red-600 dark:text-red-400">{sharedRenameError}</p>
-								{/if}
 								{#if openCollection?.id === coll.id}
 									<div
-										class="w-full mt-1 rounded-lg border border-gray-100 p-2 space-y-2 text-xs text-gray-600 dark:border-gray-800/60 dark:text-gray-400"
+										class="mt-1 w-full rounded-lg border border-gray-100 p-2 text-xs text-gray-600 dark:border-gray-800/60 dark:text-gray-400"
 									>
-										{#if inviteLink && openCollection.id === coll.id}
-											<div class="flex gap-1">
-												<input
-													type="text"
-													readonly
-													value={inviteLink}
-													class="flex-1 rounded px-2 py-1 bg-white border border-gray-300 text-gray-900 dark:bg-gray-900 dark:border-gray-600 dark:text-white"
-												/>
-												<button
-													onclick={copyInviteLink}
-													class="px-2 py-1 rounded text-orange-600 hover:bg-orange-50 dark:text-orange-400 dark:hover:bg-orange-900/20"
-												>
-													{inviteCopied ? '✓' : 'Copy'}
-												</button>
-												<button
-													onclick={toggleInviteQr}
-													class="px-2 py-1 rounded text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-700"
-												>
-													{showInviteQr ? 'Hide QR' : 'QR code'}
-												</button>
-											</div>
-											{#if showInviteQr}
-												<div class="flex justify-center rounded bg-white p-2">
-													{#if inviteQr}
-														<!-- eslint-disable-next-line svelte/no-at-html-tags -->
-														{@html inviteQr}
-													{:else}
-														<p class="py-8 text-gray-500">Generating…</p>
+										<ListSettings
+											name={coll.name}
+											canEditName={coll.role === 'owner'}
+											maxlength={100}
+											onRename={(name) => renameShared(coll, name)}
+											color={sharedListColors[coll.id] ?? '#888888'}
+											canEditColor={coll.role === 'owner'}
+											colorReadOnlyTitle="only the owner can change this"
+											onColor={(c) => updateSharedListColor(coll, c)}
+											removeLabel={coll.role === 'owner' ? 'Delete' : 'Leave'}
+											removePrompt={coll.role === 'owner'
+												? 'Delete for everyone? Members keep its titles as their own list.'
+												: 'Leave this list? You keep its titles as your own list.'}
+											removeArmed={sharedRemoveArmed === coll.id}
+											removeBusy={sharedRemoveBusy}
+											removeError={sharedRemoveError}
+											onRemove={() => removeSharedList(coll)}
+											onCancelRemove={() => {
+												sharedRemoveArmed = null;
+												sharedRemoveError = '';
+											}}
+										>
+											<div class="space-y-2">
+												{#if inviteLink && openCollection.id === coll.id}
+													<div class="flex gap-1">
+														<input
+															type="text"
+															readonly
+															value={inviteLink}
+															class="flex-1 rounded px-2 py-1 bg-white border border-gray-300 text-gray-900 dark:bg-gray-900 dark:border-gray-600 dark:text-white"
+														/>
+														<button
+															onclick={copyInviteLink}
+															class="px-2 py-1 rounded text-orange-600 hover:bg-orange-50 dark:text-orange-400 dark:hover:bg-orange-900/20"
+														>
+															{inviteCopied ? '✓' : 'Copy'}
+														</button>
+														<button
+															onclick={toggleInviteQr}
+															class="px-2 py-1 rounded text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-700"
+														>
+															{showInviteQr ? 'Hide QR' : 'QR code'}
+														</button>
+													</div>
+													{#if showInviteQr}
+														<div class="flex justify-center rounded bg-white p-2">
+															{#if inviteQr}
+																<!-- eslint-disable-next-line svelte/no-at-html-tags -->
+																{@html inviteQr}
+															{:else}
+																<p class="py-8 text-gray-500">Generating…</p>
+															{/if}
+														</div>
 													{/if}
-												</div>
-											{/if}
-										{/if}
-										{#if inviteError}
-											<p class="text-red-600 dark:text-red-400">{inviteError}</p>
-										{/if}
-										{#if coll.role === 'owner'}
-											{#if loadingInvites}
-												<p>Loading invites…</p>
-											{:else if outstandingInvites.length > 0}
-												<div>
-													<p class="font-medium text-gray-500 dark:text-gray-400">
-														Pending invites
-													</p>
-													<ul class="mt-1 space-y-1">
-														{#each outstandingInvites as invite (invite.id)}
+												{/if}
+												{#if inviteError}
+													<p class="text-red-600 dark:text-red-400">{inviteError}</p>
+												{/if}
+												{#if coll.role === 'owner'}
+													{#if loadingInvites}
+														<p>Loading invites…</p>
+													{:else if outstandingInvites.length > 0}
+														<div>
+															<p class="font-medium text-gray-500 dark:text-gray-400">
+																Pending invites
+															</p>
+															<ul class="mt-1 space-y-1">
+																{#each outstandingInvites as invite (invite.id)}
+																	<li class="flex items-center justify-between gap-2">
+																		<span class="truncate">
+																			Sent {new Date(invite.createdAt).toLocaleDateString()},
+																			expires {new Date(invite.expiresAt).toLocaleDateString()}
+																		</span>
+																		{#if revokingInviteId === invite.id}
+																			<span class="shrink-0 flex items-center gap-1">
+																				<button
+																					onclick={() => doRevokeInvite(invite)}
+																					class="text-red-500 hover:underline"
+																				>
+																					Confirm
+																				</button>
+																				<button
+																					onclick={() => (revokingInviteId = null)}
+																					class="text-gray-500 hover:underline"
+																				>
+																					Cancel
+																				</button>
+																			</span>
+																		{:else}
+																			<button
+																				onclick={() => doRevokeInvite(invite)}
+																				class="shrink-0 text-red-500 hover:underline"
+																			>
+																				Revoke
+																			</button>
+																		{/if}
+																	</li>
+																{/each}
+															</ul>
+															{#if revokeError}
+																<p class="mt-1 text-red-600 dark:text-red-400">{revokeError}</p>
+															{/if}
+														</div>
+													{/if}
+												{/if}
+												{#if loadingMembers}
+													<p>Loading members…</p>
+												{:else if removingMember?.collectionId !== coll.id}
+													<ul class="space-y-1">
+														{#each openMembers as member (member.userId)}
 															<li class="flex items-center justify-between gap-2">
-																<span class="truncate">
-																	Sent {new Date(invite.createdAt).toLocaleDateString()}, expires {new Date(
-																		invite.expiresAt
-																	).toLocaleDateString()}
-																</span>
-																{#if revokingInviteId === invite.id}
-																	<span class="shrink-0 flex items-center gap-1">
-																		<button
-																			onclick={() => doRevokeInvite(invite)}
-																			class="text-red-500 hover:underline"
-																		>
-																			Confirm
-																		</button>
-																		<button
-																			onclick={() => (revokingInviteId = null)}
-																			class="text-gray-500 hover:underline"
-																		>
-																			Cancel
-																		</button>
-																	</span>
-																{:else}
+																<MemberLabel
+																	userId={member.userId}
+																	email={member.email}
+																	role={member.role}
+																/>
+																{#if coll.role === 'owner' && member.role !== 'owner'}
 																	<button
-																		onclick={() => doRevokeInvite(invite)}
+																		onclick={() => {
+																			removingMember = {
+																				collectionId: coll.id,
+																				userId: member.userId
+																			};
+																			removalError = '';
+																		}}
 																		class="shrink-0 text-red-500 hover:underline"
 																	>
-																		Revoke
+																		Remove
 																	</button>
 																{/if}
 															</li>
 														{/each}
 													</ul>
-													{#if revokeError}
-														<p class="mt-1 text-red-600 dark:text-red-400">{revokeError}</p>
-													{/if}
-												</div>
-											{/if}
-										{/if}
-										{#if loadingMembers}
-											<p>Loading members…</p>
-										{:else if removingMember?.collectionId !== coll.id}
-											<ul class="space-y-1">
-												{#each openMembers as member (member.userId)}
-													<li class="flex items-center justify-between gap-2">
-														<span class="truncate"
-															>{member.email}{member.role === 'owner' ? ' (owner)' : ''}</span
-														>
-														{#if coll.role === 'owner' && member.role !== 'owner'}
+												{/if}
+												{#if removingMember?.collectionId === coll.id}
+													<div class="bg-red-50 dark:bg-red-900/20 rounded p-2 space-y-1">
+														<p>Remove member and rotate key?</p>
+														<div class="flex gap-1">
 															<button
-																onclick={() => {
-																	removingMember = { collectionId: coll.id, userId: member.userId };
-																	removalError = '';
-																}}
-																class="shrink-0 text-red-500 hover:underline"
+																onclick={doRemoveMember}
+																class="px-2 py-1 rounded text-white text-xs bg-red-600 hover:bg-red-700"
 															>
-																Remove
+																Confirm
 															</button>
+															<button
+																onclick={() => (removingMember = null)}
+																class="px-2 py-1 rounded text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-700"
+															>
+																Cancel
+															</button>
+														</div>
+														{#if removalError}
+															<p class="text-red-600 dark:text-red-400">{removalError}</p>
 														{/if}
-													</li>
-												{/each}
-											</ul>
-										{/if}
-										{#if removingMember?.collectionId === coll.id}
-											<div class="bg-red-50 dark:bg-red-900/20 rounded p-2 space-y-1">
-												<p>Remove member and rotate key?</p>
-												<div class="flex gap-1">
-													<button
-														onclick={doRemoveMember}
-														class="px-2 py-1 rounded text-white text-xs bg-red-600 hover:bg-red-700"
-													>
-														Confirm
-													</button>
-													<button
-														onclick={() => (removingMember = null)}
-														class="px-2 py-1 rounded text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-700"
-													>
-														Cancel
-													</button>
-												</div>
-												{#if removalError}
-													<p class="text-red-600 dark:text-red-400">{removalError}</p>
+													</div>
 												{/if}
 											</div>
-										{/if}
+										</ListSettings>
 									</div>
 								{/if}
 							{/snippet}

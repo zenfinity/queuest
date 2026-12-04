@@ -43,6 +43,8 @@ test('list cards show the other lists a title is in, personal and shared', async
 
 	// Share A. On the shared card the title's personal lists show — both, since
 	// the shared list is a different thing from your own list of the same name.
+	// Share lives in the list's Info panel (#350).
+	await page.getByRole('button', { name: 'Info', exact: true }).click();
 	await page.getByRole('button', { name: 'Share', exact: true }).click();
 	await page.getByRole('button', { name: 'Share it' }).click();
 	const shared = page.locator('section', {

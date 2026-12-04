@@ -24,6 +24,8 @@ test('from a shared list you can put a title that is not in your queue into one 
 
 	// Share A, so the title is on a shared list.
 	await page.getByRole('button', { name: `Toggle ${a}`, exact: true }).click();
+	// Share lives in the list's Info panel (#350).
+	await page.getByRole('button', { name: 'Info', exact: true }).click();
 	await page.getByRole('button', { name: 'Share', exact: true }).click();
 	await page.getByRole('button', { name: 'Share it' }).click();
 	const shared = page.locator('section', {

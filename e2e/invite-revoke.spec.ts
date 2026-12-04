@@ -26,6 +26,8 @@ test('revoking a pending invite from the UI kills the link', async ({ browser })
 
 	// Promote the seeded personal list to a shared one — invites only exist
 	// on shared lists.
+	// Share lives in the list's Info panel (#350).
+	await ownerPage.getByRole('button', { name: 'Info', exact: true }).click();
 	await ownerPage.getByRole('button', { name: 'Share', exact: true }).click();
 	await ownerPage.getByRole('button', { name: 'Share it' }).click();
 
@@ -41,7 +43,10 @@ test('revoking a pending invite from the UI kills the link', async ({ browser })
 		has: ownerPage.getByRole('heading', { name: 'Shared Lists' })
 	});
 	await sharedListsSection.getByRole('button', { name: `Toggle ${listName}`, exact: true }).click();
-	await expect(ownerPage.getByText('You own this')).toBeVisible();
+	// Invite only shows once the list has mounted and you're its owner.
+	await expect(
+		sharedListsSection.getByRole('button', { name: 'Invite', exact: true })
+	).toBeVisible();
 
 	// Mint an invite and read the real link (fragment included) straight from
 	// the readonly field the UI shows it in.

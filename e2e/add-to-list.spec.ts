@@ -137,6 +137,8 @@ test('from a shared list: "+ Add" is on the list, the button wears its color, an
 
 	await page.goto('/lists');
 	await page.getByRole('button', { name: `Toggle ${list}`, exact: true }).click();
+	// Share lives in the list's Info panel (#350).
+	await page.getByRole('button', { name: 'Info', exact: true }).click();
 	await page.getByRole('button', { name: 'Share', exact: true }).click();
 	await page.getByRole('button', { name: 'Share it' }).click();
 	const shared = page.locator('section', {
@@ -144,8 +146,9 @@ test('from a shared list: "+ Add" is on the list, the button wears its color, an
 	});
 	await expect(shared.getByRole('button', { name: `Toggle ${list}`, exact: true })).toBeVisible();
 
-	// Give the shared list a color of its own (owner-only picker, in its footer).
+	// Give the shared list a color of its own (owner-only picker, in its Info panel).
 	await shared.getByRole('button', { name: `Toggle ${list}`, exact: true }).click();
+	await shared.getByRole('button', { name: 'Info', exact: true }).click();
 	await shared.getByLabel('List color').fill('#3b82f6');
 
 	// Both a personal list and a shared list are called `list` now; the shared
