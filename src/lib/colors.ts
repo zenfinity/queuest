@@ -61,6 +61,25 @@ export function hexToHue(hex: string): number | null {
 	return h < 0 ? h + 360 : h;
 }
 
+/**
+ * Text color to put on a button filled with `hex`: white, or near-black when
+ * the fill is light. A list's color is whatever the owner picked, so a pale or
+ * yellow one would be unreadable under the white text the orange default uses.
+ * Uses perceived brightness (YIQ) rather than strict WCAG contrast so the
+ * palette's saturated mid-tones (blue, red, green, orange) keep white text like
+ * every other button in the app; only genuinely light fills flip. Anything that
+ * isn't a 6-digit hex gets white.
+ */
+export function readableTextOn(hex: string): string {
+	const m = /^#?([0-9a-f]{6})$/i.exec(hex);
+	if (!m) return '#ffffff';
+	const r = parseInt(m[1].slice(0, 2), 16);
+	const g = parseInt(m[1].slice(2, 4), 16);
+	const b = parseInt(m[1].slice(4, 6), 16);
+	const brightness = (r * 299 + g * 587 + b * 114) / 1000;
+	return brightness >= 150 ? '#111827' : '#ffffff';
+}
+
 // ── Lane colour palette from a known hue ─────────────────────────────────
 export function laneColors(
 	hue: number | null,

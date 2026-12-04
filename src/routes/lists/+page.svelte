@@ -11,7 +11,9 @@
 	import { SvelteSet } from 'svelte/reactivity';
 	import { hasActiveTag, itemKey, activeQueueTags, type WatchlistItem } from '$lib/types';
 	import { resolve } from '$app/paths';
-	import { onMount } from 'svelte';
+	import { page } from '$app/state';
+	import { onMount, tick } from 'svelte';
+	import { addHrefForList, addHrefForSharedList } from '$lib/add-actions';
 	import { getAll, renameCollectionTag, clearCollectionTag } from '$lib/db';
 	import { isSyncEnabled } from '$lib/sync';
 	import { copyText } from '$lib/clipboard';
@@ -102,6 +104,24 @@
 	}
 
 	let syncEnabled = $state(false);
+
+	// ── Coming back from /add (#340) ──────────────────────────────────────────
+	// /add returns here with ?list=<name> or ?shared=<id> once a title lands in
+	// that list: open it and scroll to it, so the title just added is in view.
+	// Read once at load, not tracked: later changes to the URL shouldn't re-open
+	// a list someone just collapsed.
+	const revealList = page.url.searchParams.get('list');
+	const revealShared = page.url.searchParams.get('shared');
+
+	async function revealRequestedList() {
+		if (!revealList || !collections.includes(revealList)) return;
+		expandedCollections.add(revealList);
+		await tick();
+		const card = [...document.querySelectorAll<HTMLElement>('[data-list-card]')].find(
+			(el) => el.dataset.listCard === revealList
+		);
+		card?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+	}
 
 	// ── Shared Lists ──────────────────────────────────────────────────────────
 	let sharedCollections: SharedCollection[] = $state([]);
@@ -897,6 +917,7 @@
 			items = await getAll();
 			collections = listCollections(items, Object.keys(queueColors));
 			loaded = true;
+			await revealRequestedList();
 		})();
 
 		ensureSubscribedLoaded();
@@ -992,7 +1013,11 @@
 					     the rename input in its place) is always visible; titles and
 					     management actions reveal on expand instead of sitting pinned
 					     above a separate accordion box. -->
-					<div class="rounded-tl-xl border-t-2 border-l-2" style="border-color: {color}">
+					<div
+						class="scroll-mt-16 rounded-tl-xl border-t-2 border-l-2"
+						style="border-color: {color}"
+						data-list-card={collection}
+					>
 						<div class="flex items-center gap-2.5 px-3 py-2.5 {isRenaming ? 'max-w-md' : ''}">
 							{#if isRenaming}
 								<!-- svelte-ignore a11y_autofocus -->
@@ -1050,7 +1075,7 @@
 									</span>
 								</button>
 								<a
-									href={resolve(`/add?list=${encodeURIComponent(collection)}`)}
+									href={resolve(addHrefForList(collection))}
 									class="shrink-0 text-xs px-2 py-1 rounded text-orange-600 hover:bg-orange-50 dark:text-orange-400 dark:hover:bg-orange-900/20"
 									aria-label="Add items to {collection}"
 								>
@@ -1490,6 +1515,8 @@
 							{budgetHours}
 							isRenaming={isRenamingShared}
 							newCount={newActivityCounts[coll.id]}
+							addPath={addHrefForSharedList(coll.id)}
+							initiallyOpen={revealShared === coll.id}
 						>
 							{#snippet nameSlot()}
 								<!-- svelte-ignore a11y_autofocus -->

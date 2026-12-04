@@ -2,6 +2,7 @@ import { hasActiveTag, soloTagMap, type SearchResult, type WatchlistItem } from 
 import { addItem, addQueueTag, getItemByTmdbId, nowIso, reviveItem } from './db';
 import { isConstraintError } from './http';
 import { addItemsToSharedCollection, type SharedCollection } from './collection-actions';
+import { sharedListColor } from './queue-colors';
 
 export interface AddActionDeps {
 	setAdding: (id: number, adding: boolean) => void;
@@ -118,4 +119,85 @@ export async function addSearchResultToList(
 		return addAndPlace(result, target.tag, undefined, deps);
 	}
 	return addAndPlace(result, undefined, target.collection, deps);
+}
+
+// ── Adding from a list (#340) ─────────────────────────────────────────────
+// A list's "+ Add" opens /add already aimed at it. A personal list is named by
+// `?list=<name>`; a shared one by `?shared=<id>`, because a shared list's name
+// can collide with a personal list's (or another shared list's). Both carry
+// back the same way, so once a title is added the page can return to the list.
+
+/** `/add` aimed at a personal list. */
+export function addHrefForList(name: string): `/add?list=${string}` {
+	return `/add?list=${encodeURIComponent(name)}`;
+}
+
+/** `/add` aimed at a shared list, by id. */
+export function addHrefForSharedList(id: string): `/add?shared=${string}` {
+	return `/add?shared=${encodeURIComponent(id)}`;
+}
+
+/** `/lists` with a personal list opened and scrolled into view. */
+export function listsHrefForList(name: string): `/lists?list=${string}` {
+	return `/lists?list=${encodeURIComponent(name)}`;
+}
+
+/** `/lists` with a shared list opened and scrolled into view. */
+export function listsHrefForSharedList(id: string): `/lists?shared=${string}` {
+	return `/lists?shared=${encodeURIComponent(id)}`;
+}
+
+/** Where /add was aimed, and what its big button should say and look like. */
+export interface AddDestination {
+	/** "+ Add to <label>": the list's name. */
+	label: string;
+	target: AddListTarget;
+	/** The list's own color, or null when it has none (the button stays orange). */
+	color: string | null;
+	/** Where "back to the list" goes on /lists. */
+	listHref: `/lists?list=${string}` | `/lists?shared=${string}`;
+}
+
+/**
+ * Turns /add's `list` / `shared` params into a destination, or null for plain
+ * "add to my queue". A `shared` param that doesn't match a list you can see
+ * (you left it, it was deleted, you're signed out, or the lists haven't
+ * loaded yet) resolves to null rather than falling back to `list`: adding
+ * to the wrong place is worse than adding to the queue.
+ */
+export function resolveAddDestination(
+	params: { list: string | null; shared: string | null },
+	known: {
+		sharedCollections: SharedCollection[];
+		queueColors: Record<string, string>;
+		sharedListColors: Record<string, string>;
+	}
+): AddDestination | null {
+	if (params.shared) {
+		const collection = known.sharedCollections.find((c) => c.id === params.shared);
+		if (!collection) return null;
+		return {
+			label: collection.name,
+			target: { collection },
+			color: known.sharedListColors[collection.id] ?? sharedListColor(collection),
+			listHref: listsHrefForSharedList(collection.id)
+		};
+	}
+	if (params.list) {
+		return {
+			label: params.list,
+			target: { tag: params.list },
+			color: known.queueColors[params.list] ?? null,
+			listHref: listsHrefForList(params.list)
+		};
+	}
+	return null;
+}
+
+/** Whether an add went to the list /add was opened for (as opposed to the
+ *  queue or some other list picked from the menu). */
+export function isAddToDestination(dest: AddDestination | null, target: AddListTarget): boolean {
+	if (!dest) return false;
+	if ('tag' in target) return 'tag' in dest.target && dest.target.tag === target.tag;
+	return 'collection' in dest.target && dest.target.collection.id === target.collection.id;
 }

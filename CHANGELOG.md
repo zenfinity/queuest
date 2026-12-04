@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.60.0] — 2026-12-04
+
+### feat: "+ Add" for shared lists, a list-aware Add button, and back to the list afterwards (#340)
+
+Adding titles to a specific list took more steps than it should: personal lists had a "+ Add" link, shared lists had none, and on `/add` the big button still said "+ Add to Queue" in orange even when you'd arrived from a list, then left you on `/add` once the title was in.
+
+- **Shared lists have "+ Add" too,** in the list's header like personal ones. It links to `/add?shared=<id>`, by id rather than name, since a shared list's name can match a personal list's (or another shared list's). `/add` resolves the id to the list; a list you can't see (you left it, it was deleted, you're signed out) says so and falls back to your queue rather than guessing. The add buttons wait for the shared lists to load first, so they never briefly point at the queue.
+- **The big add button matches the list.** Opened from a list, the card button and the detail panel's footer button read "+ Add to *List Name*" (then "✓ Added to *List Name*"), wear that list's color, and the default click adds there. A list with no color keeps the orange. Text is white unless the color is light (yellow, pale), where it flips to dark so it stays readable. The ▾ menu still offers the queue and other lists, minus the one you're already aimed at.
+- **Back to the list afterwards.** Once a title lands in the list the page was opened for, `/add` goes to `/lists` with that list opened and scrolled into view, after a short beat so the "✓ Added" is seen. Adding to the queue or a different list from the ▾ menu stays on `/add`, and `/add` and `/add?onboarding=1` with no list behave exactly as before.
+
+Left open, as in the issue: whether to go back after the first add or offer "Add more" / "Go to list". For now it goes back every time, which means adding several titles to one list is a "+ Add" per title.
+
+Tests: unit tests for resolving the list from the params (including a shared and a personal list with the same name, an unknown id, and the colors), for which adds count as "to this list", and for the text color; an e2e spec that drives personal and shared lists end to end (link, button name and color in the card and the detail panel, the redirect and the opened list), the no-redirect and unchanged-default cases, and the missing-list fallback.
+
 ## [1.59.0] — 2026-12-02
 
 ### feat: Settings says when you last backed up, and what happens if you lose access

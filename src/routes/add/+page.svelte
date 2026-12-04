@@ -8,7 +8,7 @@
 	import { releaseChip, DEFAULT_BUDGET_HOURS, saveBudgetPrefs } from '$lib/progress';
 	import { readNumber } from '$lib/storage';
 	import { page, navigating } from '$app/state';
-	import { invalidateAll } from '$app/navigation';
+	import { goto, invalidateAll } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { getAll, getServices, toggleService } from '$lib/db';
 	import { listCollections } from '$lib/queue-actions';
@@ -24,21 +24,28 @@
 	import DetailPanel from '$lib/components/DetailPanel.svelte';
 	import AddToListButton from '$lib/components/AddToListButton.svelte';
 	import Button from '$lib/components/Button.svelte';
+	import { readableTextOn } from '$lib/colors';
 	import {
 		addSearchResultToQueue,
 		addSearchResultToList,
-		isDestinationEmpty
+		isAddToDestination,
+		isDestinationEmpty,
+		resolveAddDestination
 	} from '$lib/add-actions';
 
 	let isOnboarding = $derived(page.url.searchParams.has('onboarding'));
 
-	// ── Destination awareness (#293) ──────────────────────────────────────────
+	// ── Destination awareness (#293, #340) ────────────────────────────────────
 	// /add has no page-level "destination" concept beyond isOnboarding today —
 	// every result routes independently via its own AddToListButton popover.
-	// listParam (set only when arriving via a /lists "+ Add" link) gives this
-	// page a destination to orient around: name it in copy, default each
-	// card's primary action to it, and know when it's still empty.
+	// Arriving via a /lists "+ Add" link gives this page a destination to orient
+	// around: name it in copy, default each card's primary action (and the big
+	// detail-panel button) to it in the list's own color, know when it's still
+	// empty, and return to the list once something is added. A personal list
+	// arrives as ?list=<name>, a shared one as ?shared=<id> (ids, because a
+	// shared list's name can match a personal list's).
 	let listParam = $derived(page.url.searchParams.get('list'));
+	let sharedParam = $derived(page.url.searchParams.get('shared'));
 	let items: WatchlistItem[] = $state([]);
 	let loaded = $state(false);
 	let destinationEmpty = $derived(
@@ -256,6 +263,26 @@
 	let queueColors: Record<string, string> = $state({});
 	let sharedCollections: SharedCollection[] = $state([]);
 	let sharedListColors: Record<string, string> = $state({});
+	// Whether the shared lists have been looked up yet (or there is nothing to
+	// look up). A ?shared= destination can't be resolved before that, and until
+	// it is, the add buttons wait rather than briefly defaulting to the queue.
+	let sharedLoaded = $state(false);
+
+	let destination = $derived(
+		isOnboarding
+			? null
+			: resolveAddDestination(
+					{ list: listParam, shared: sharedParam },
+					{ sharedCollections, queueColors, sharedListColors }
+				)
+	);
+	let destinationPending = $derived(!isOnboarding && !!sharedParam && !sharedLoaded);
+	let destinationMissing = $derived(!isOnboarding && !!sharedParam && sharedLoaded && !destination);
+
+	// After an add to the destination list, go back to it on /lists — after a
+	// beat, so the "✓ Added to …" confirmation is seen first.
+	const RETURN_TO_LIST_MS = 700;
+	let returnTimer: ReturnType<typeof setTimeout> | undefined;
 
 	onMount(() => {
 		queueColors = getQueueColors();
@@ -266,13 +293,20 @@
 		});
 		isSyncEnabled().then((enabled) => {
 			syncEnabled = enabled;
-			if (!enabled) return;
-			listSharedCollections({ setBusy: () => {}, setError: () => {} }).then((colls) => {
-				sharedCollections = colls;
-				const colors: Record<string, string> = {};
-				for (const c of colls) colors[c.id] = sharedListColor(c);
-				sharedListColors = colors;
-			});
+			if (!enabled) {
+				sharedLoaded = true;
+				return;
+			}
+			listSharedCollections({ setBusy: () => {}, setError: () => {} })
+				.then((colls) => {
+					sharedCollections = colls;
+					const colors: Record<string, string> = {};
+					for (const c of colls) colors[c.id] = sharedListColor(c);
+					sharedListColors = colors;
+				})
+				.finally(() => {
+					sharedLoaded = true;
+				});
 		});
 
 		if (isOnboarding) {
@@ -291,6 +325,8 @@
 					providersLoaded = true;
 				});
 		}
+
+		return () => clearTimeout(returnTimer);
 	});
 
 	function addDeps(label: string): Parameters<typeof addSearchResultToQueue>[1] {
@@ -329,6 +365,13 @@
 	) {
 		const label = 'tag' in target ? target.tag : target.collection.name;
 		await addSearchResultToList(result, target, addDeps(label));
+		// Only an add that landed, and only into the list this page was opened
+		// for: adding to the queue or another list from the ▾ menu stays put.
+		if (destination && added.has(result.id) && isAddToDestination(destination, target)) {
+			const listHref = destination.listHref;
+			clearTimeout(returnTimer);
+			returnTimer = setTimeout(() => goto(resolve(listHref)), RETURN_TO_LIST_MS);
+		}
 	}
 </script>
 
@@ -527,6 +570,7 @@
 		</div>
 		{#if isOnboarding}<input type="hidden" name="onboarding" value="1" />{/if}
 		{#if listParam}<input type="hidden" name="list" value={listParam} />{/if}
+		{#if sharedParam}<input type="hidden" name="shared" value={sharedParam} />{/if}
 		<Button type="submit" disabled={!network.online} class="px-5 py-2.5 text-sm">Search</Button>
 	</form>
 
@@ -539,6 +583,15 @@
 		</p>
 	{/if}
 
+	{#if destinationMissing}
+		<p
+			role="status"
+			class="rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:bg-amber-950/30 dark:text-amber-300"
+		>
+			That shared list isn't available, so titles you add will go to your queue.
+		</p>
+	{/if}
+
 	{#if !isOnboarding && addedTo.size > 0}
 		<div
 			class="flex items-center justify-between gap-3 rounded-lg bg-teal-50 px-4 py-3 text-sm dark:bg-teal-900/20"
@@ -546,8 +599,8 @@
 			<p class="text-teal-700 dark:text-teal-400">
 				✓ Added {addedTo.size} title{addedTo.size === 1 ? '' : 's'}.
 			</p>
-			<Button href={resolve(listParam ? '/lists' : '/app')} class="px-4 py-2 text-sm">
-				{listParam ? `Go to ${listParam} →` : 'Go to my queue →'}
+			<Button href={resolve(destination?.listHref ?? '/app')} class="px-4 py-2 text-sm">
+				{destination ? `Go to ${destination.label} →` : 'Go to my queue →'}
 			</Button>
 		</div>
 	{/if}
@@ -634,14 +687,17 @@
 					<AddToListButton
 						busy={adding.has(result.id)}
 						done={added.has(result.id)}
+						disabled={destinationPending}
 						doneLabel={addedTo.get(result.id)}
-						existingCollections={listParam
+						existingCollections={destination && 'tag' in destination.target
 							? existingCollections.filter((n) => n !== listParam)
 							: existingCollections}
 						{queueColors}
-						{sharedCollections}
+						sharedCollections={destination && 'collection' in destination.target
+							? sharedCollections.filter((c) => c.id !== sharedParam)
+							: sharedCollections}
 						{sharedListColors}
-						defaultTarget={listParam ? { label: listParam, target: { tag: listParam } } : null}
+						defaultTarget={destination}
 						onAddToQueue={() => addToQueue(result)}
 						onAddToList={(target) => addToList(result, target)}
 					/>
@@ -717,14 +773,20 @@
 	{:else}
 		<div class="py-12 text-center text-gray-400 xs:py-20 dark:text-gray-600">
 			<p class="mb-3 text-4xl xs:mb-4 xs:text-5xl">🔍</p>
-			{#if listParam}
-				<p class="text-sm xs:text-base">Search for movies and TV shows to add to "{listParam}"</p>
+			{#if destination}
+				<p class="text-sm xs:text-base">
+					Search for movies and TV shows to add to "{destination.label}"
+				</p>
 				{#if destinationEmpty}
 					<p class="mt-1 text-sm">
 						<a href={resolve('/lists')} class="text-orange-500 hover:underline">← Back to Lists</a>
 						· or add to Queue via the ▾ menu
 					</p>
 				{/if}
+			{:else if destinationPending}
+				<p class="text-sm xs:text-base">
+					Search for movies and TV shows to add to your shared list
+				</p>
 			{:else}
 				<p class="text-sm xs:text-base">Search for movies and TV shows to add to your queue</p>
 			{/if}
@@ -819,21 +881,29 @@
 	{@const di = detailItem}
 	<DetailPanel item={di} {budgetHours} showSeasons={false} onClose={() => (detailItem = null)}>
 		{#snippet footer(item)}
+			{@const tint = destination?.color ?? null}
 			<div class="w-full">
+				<!-- Matches the list /add was opened from (#340): its name and color,
+				     and the default click goes there rather than to the queue. -->
 				<button
 					class="w-full rounded-lg py-2.5 text-sm font-medium transition-colors disabled:opacity-50
 						{added.has(item.id)
 						? 'bg-teal-100 text-teal-700 dark:bg-teal-900/40 dark:text-teal-400'
-						: 'bg-orange-500 text-white hover:bg-orange-400'}"
-					disabled={adding.has(item.id) || added.has(item.id)}
-					onclick={() => addToQueue(di)}
+						: tint
+							? 'hover:brightness-110'
+							: 'bg-orange-500 text-white hover:bg-orange-400'}"
+					style={tint && !added.has(item.id)
+						? `background:${tint};color:${readableTextOn(tint)}`
+						: undefined}
+					disabled={adding.has(item.id) || added.has(item.id) || destinationPending}
+					onclick={() => (destination ? addToList(di, destination.target) : addToQueue(di))}
 				>
 					{#if adding.has(item.id)}
 						Adding…
 					{:else if added.has(item.id)}
-						✓ Added to Queue
+						✓ Added to {addedTo.get(item.id) ?? 'Queue'}
 					{:else}
-						+ Add to Queue
+						+ Add to {destination?.label ?? 'Queue'}
 					{/if}
 				</button>
 				{#if errors.has(item.id)}
