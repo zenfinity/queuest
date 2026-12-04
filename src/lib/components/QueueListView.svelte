@@ -10,6 +10,8 @@
 	import { queueControls } from '$lib/queue-controls.svelte';
 	import type { ItemChips } from '$lib/queue-actions';
 	import { dragSession, endDragSession } from '$lib/drag-session.svelte';
+	import { account } from '$lib/account.svelte';
+	import { memberColor } from '$lib/queue-colors';
 	import DragHandle from './DragHandle.svelte';
 
 	let {
@@ -22,11 +24,19 @@
 		dragBusy = false,
 		onToggle,
 		onRemove,
+		removeLabel = 'Remove',
 		onOpenDetail,
 		onToggleSelect,
 		onReorder,
 		onDragStart,
-		seasonPicker
+		seasonPicker,
+		handleColor,
+		handleTitle,
+		badge,
+		metaExtra,
+		actionsBefore,
+		removeAction,
+		libraryTitle = 'On your media server'
 	}: {
 		items: WatchlistItem[];
 		budgetHours: number;
@@ -44,6 +54,9 @@
 		dragBusy?: boolean;
 		onToggle: (item: WatchlistItem) => Promise<void>;
 		onRemove: (item: WatchlistItem) => Promise<void>;
+		/** What the ✕ button is called for assistive tech and the tooltip — a list
+		 * page passes "Remove from {list}" since there ✕ only unlists (#330). */
+		removeLabel?: string;
 		onOpenDetail: (item: WatchlistItem) => void;
 		onToggleSelect?: (item: WatchlistItem) => void;
 		/** Fires once a drag gesture settles, with the full new order. */
@@ -55,10 +68,34 @@
 		 * snapshotSortOrderLocally), and to populate the drop-zone action bar
 		 * (drag-session.svelte.ts) with actions bound to this item. */
 		onDragStart?: (id: number) => void;
-		seasonPicker: Snippet<[WatchlistItem]>;
+		/** The season chips row; surfaces without season progress omit it. */
+		seasonPicker?: Snippet<[WatchlistItem]>;
+		/** Extras a surface can add without forking the card (#334). All optional;
+		 * the queue and personal lists pass none of them. The shared-list page
+		 * uses them for what only a shared list has: the member-color edge and
+		 * "Added by" tooltip, the New badge, watcher avatars, the ☆ ranking
+		 * button, and an owner-only two-tap ✕. */
+		/** Whose card this is, as the color of its drag handle (#338). Defaults to
+		 * your own member color; a shared list passes the member who added the title. */
+		handleColor?: (item: WatchlistItem) => string | null;
+		/** Tooltip for the drag handle, e.g. "Added by …". */
+		handleTitle?: (item: WatchlistItem) => string | undefined;
+		/** A small badge: over the poster's corner in the grid, beside the title in the list. */
+		badge?: Snippet<[WatchlistItem, 'grid' | 'row']>;
+		/** Appended to the type/providers row (e.g. who has watched it). */
+		metaExtra?: Snippet<[WatchlistItem]>;
+		/** Buttons placed before Watched in the action row. */
+		actionsBefore?: Snippet<[WatchlistItem]>;
+		/** Replaces the ✕ button entirely (it can render nothing). */
+		removeAction?: Snippet<[WatchlistItem]>;
+		/** Tooltip for the 📀 icon; defaults to "On your media server". */
+		libraryTitle?: string;
 	} = $props();
 
 	let libraryPopupId: number | null = $state(null);
+	// Your own member color, for handles with no other owner (the queue, personal
+	// lists). Null with sync off, so the handle stays plain gray.
+	let ownColor = $derived(account.id ? memberColor(account.id) : null);
 
 	// See QueueGridView.svelte for why this is a writable $derived rather
 	// than plain $state.
@@ -106,7 +143,12 @@
 	{@const isSelected = selected.has(item.id)}
 	<div class="flex items-center gap-3">
 		{#if !selectMode}
-			<DragHandle variant="row" label={item.title} />
+			<DragHandle
+				variant="row"
+				label={item.title}
+				color={handleColor ? handleColor(item) : ownColor}
+				title={handleTitle?.(item)}
+			/>
 		{/if}
 		{#if selectMode}
 			<span
@@ -143,6 +185,7 @@
 			}}
 			data-detail-trigger>{item.title}</button
 		>
+		{#if badge}{@render badge(item, 'row')}{/if}
 		{#if queueControls.watchedOn && item.watched_at}
 			<span
 				class="shrink-0 rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-semibold text-teal-700 dark:bg-teal-900/60 dark:text-teal-400"
@@ -151,6 +194,7 @@
 		{/if}
 		{#if !selectMode}
 			<div class="flex shrink-0 gap-1">
+				{#if actionsBefore}{@render actionsBefore(item)}{/if}
 				<button
 					class="rounded bg-gray-100 px-2 py-1 text-[10px] font-medium text-gray-700 transition-colors hover:bg-gray-200 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
 					disabled={busy.has(item.id)}
@@ -161,15 +205,20 @@
 				>
 					{item.watched_at ? 'Unwatch' : '✓'}
 				</button>
-				<button
-					class="rounded bg-gray-100 px-1.5 py-1 text-[10px] text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400"
-					disabled={busy.has(item.id)}
-					onclick={(e) => {
-						e.stopPropagation();
-						onRemove(item);
-					}}
-					aria-label="Remove">✕</button
-				>
+				{#if removeAction}
+					{@render removeAction(item)}
+				{:else}
+					<button
+						class="rounded bg-gray-100 px-1.5 py-1 text-[10px] text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400"
+						disabled={busy.has(item.id)}
+						onclick={(e) => {
+							e.stopPropagation();
+							onRemove(item);
+						}}
+						aria-label={removeLabel}
+						title={removeLabel}>✕</button
+					>
+				{/if}
 			</div>
 		{/if}
 	</div>
@@ -182,7 +231,7 @@
 			{item.media_type === 'movie' ? '🎬' : '📺'}
 		</span>
 		{#if item.notes}<span class="shrink-0 text-xs leading-none" title="Has a note">📝</span>{/if}
-		{#if item.in_library_at}<span class="shrink-0 text-xs leading-none" title="On your media server"
+		{#if item.in_library_at}<span class="shrink-0 text-xs leading-none" title={libraryTitle}
 				>📀</span
 			>{/if}
 		{#if item.providers.length > 0}
@@ -241,6 +290,7 @@
 				{/if}
 			</div>
 		{/if}
+		{#if metaExtra}{@render metaExtra(item)}{/if}
 		<div class="relative min-w-0 flex-1">
 			<div class="h-px w-full bg-gray-200 dark:bg-gray-800"></div>
 			<div
@@ -269,7 +319,7 @@
 	{/if}
 
 	<!-- Row 4: season picker -->
-	{#if item.media_type === 'tv' && (item.seasons?.length || releaseChip(item.release))}
+	{#if seasonPicker && item.media_type === 'tv' && (item.seasons?.length || releaseChip(item.release))}
 		<div class="ml-11 mt-1">
 			{@render seasonPicker(item)}
 		</div>

@@ -1,5 +1,172 @@
 # Changelog
 
+## [1.59.0] — 2026-12-02
+
+### feat: Settings says when you last backed up, and what happens if you lose access
+
+The recovery story is built carefully at signup and then never mentioned again, but nobody loses a recovery code the day they get it. They lose it a year later, on a device they no longer own. These are the two cheapest useful pieces of #258, both informational and neither nagging:
+
+- **A "Last backup from this device" line** under Export Watchlist: *Never*, *Today*, *12 days ago*, *8 months ago*. It's amber when there's never been one or the last was 90 or more days ago, and updates the moment a download succeeds. It's this device's own record (`sq:last-export`, a device-local key: it describes a file on this device, and the key partition test now covers it), so it doesn't follow the account.
+- **A "What if I lose access?" disclosure** that says it plainly: without sync your queue exists only in this browser and a backup file is the only other copy; with sync it's also encrypted in your account, a recovery code gets you back in if you forget the passphrase, and if you lose both nobody can recover it, by design, so a backup is the one copy that depends on neither; backups don't include shared lists.
+
+Not done here: the second option in the issue, a one-time dismissible nudge once a queue holds real investment. It needs a threshold and a dismiss state, so I held it until the first two have been seen in use.
+
+Unit tests for the formatter and storage (including a garbled value and unavailable storage); an e2e spec that drives a real download and checks the line updates and survives a reload.
+
+## [1.58.1] — 2026-12-02
+
+### docs: an architecture doc (#260), which also answers the code-tour request (#157)
+
+The subtle parts of the system lived only in inline comments and in whoever last worked on them. `docs/ARCHITECTURE.md` is a decision-heavy map rather than a per-file tour:
+
+- **The encryption model:** the four kinds of key and how they chain (passphrase → auth key and a random DEK wrapped per unlock method; the keypair for shared lists; per-list DEKs; invites carrying the key in the URL fragment; rotation on member removal), and what that rules out server-side.
+- **What the server can and can't see:** the plaintext columns, the ciphertext, and the consequence that "only the owner can remove" is a UI rule, not a server one.
+- **Identity:** `id` vs `itemKey` vs a shared item's key, why `syntheticId()` exists, and tombstones.
+- **The two merge engines and why they differ,** including the per-account field pattern that `watch`, `in_library`, `season_watch` and ballots follow.
+- **The shared-blob format guard and rolling upgrades,** and the deploy order for a database change.
+- **Keeping your own marks in step** between the queue and shared lists (#337, #329).
+- **The `sq:` synced/local partition rule,** server-side notes, how the tests are organized, and a checklist for common changes.
+
+It's linked from the README and from `CLAUDE.md`, since the latter is what an agent reads first. No code changes.
+
+## [1.58.0] — 2026-12-02
+
+### feat: Select mode and bulk actions inside lists
+
+The queue has **Select** with bulk actions; lists had none, so acting on several titles in a list meant doing it one at a time. Every expanded list now has **Select**, with a bar of actions that fit the list. One list is in select mode at a time, tapping a card or row selects it, and collapsing the list or tapping **Cancel** leaves select mode.
+
+- **Personal lists:** **Mark watched** / **Mark unwatched**, **Remove from list** (takes the selection off *this* list only, per #330; the titles stay in your queue and other lists), and **Assign** to other lists: your other personal lists and your shared lists, picked as chips and committed together, like the queue's bar.
+- **Shared lists:** **Mark watched** / **Mark unwatched** (your own mark, in one write to the list; your queue rows and any other shared list with the titles follow, as in #337), **Copy to my queue** (carrying your own marks, as in #332), and for the owner **Remove from list**, which asks for a second tap since it removes the titles for everyone.
+- The two new bulk writes to a shared list, `setCollectionWatchedMany` and `removeItemsFromSharedCollection`, each make **one push** for the whole selection rather than one per title.
+- The bar is one component, `ListSelectBar.svelte`, used by both kinds of list.
+- Unit tests for the two bulk actions (one write, only your own mark touched, a failed write reported); an e2e spec on each kind of list.
+
+## [1.57.0] — 2026-12-02
+
+### feat: shared lists can see and change which of your lists a title is in
+
+Opening a title from the queue or a personal list shows a **List** section in its detail panel: chips for every list it's in, plus **Choose lists →**. Opening one from a **shared** list showed none, so from there you couldn't see whether a title was in your queue or any of your lists, or add it to one. The only way into your queue was the drag bar's **Copy to my queue** tile.
+
+- **The same List section on a shared title's panel:** chips for your personal lists that have it (from your queue row, if it's there) and your shared lists, and **Choose lists →** opens the same dialog as the queue's.
+- **A title that isn't in your queue yet works.** Picking a personal list for it makes your copy first, the way Copy to my queue does, and then tags it. Opening the dialog and cancelling adds nothing: the copy is only made when you actually pick a list. You can also assign it to another shared list from there.
+- **An "Add to list" tile on the shared drag bar,** next to Copy to my queue and the ballot tiles, as in the queue.
+- **Copying a shared title into your queue now keeps your watched mark.** Copy to my queue (and the new path above) used to start the queue row unwatched. Since #337 the queue is the source of truth for your mark, so loading the shared lists would then have cleared your watched mark on that list. The copy now carries your own mark across (and only yours).
+- The Lists page supplies what the shared list needs (your lists, your other shared lists, the Choose lists dialog) through one `SharedListContext`, instead of threading each piece down separately.
+- Not done, left as the issue's open question: whether "in my queue" should be its own chip or state in this section.
+- New e2e spec: take a title out of your queue so it lives only on a shared list, open it from there, cancel the dialog (nothing is added), then pick one of your lists and see your copy appear in it. Unit tests for the watched carry-over, including the revive path.
+
+## [1.56.0] — 2026-12-02
+
+### feat: the drag handle says whose title it is; tighter lists on phones
+
+Shared lists were cramped on a phone, and each card's left edge carried two competing colored stripes: the list's border and the card's own added-by color. The added-by color moved to the drag handle, the list's color now shows only on its top and left edges, and the page margin, padding and gap were trimmed.
+
+- **The drag handle carries the color,** everywhere it appears: a **colored ⠿ plus one thin line**, with the handle's gray background left alone. On a card (grid) the line is a **1px top edge** on the handle bar, and the glyph is raised from 12px to 16px so the color shows; in a list row it's a **short 1px rule right after the glyph**, between the handle and the poster. On a **shared list** it's the member who added the title (the old 3px left stripe is gone, and "Added by …" is now the handle's tooltip); on the **queue and personal lists** it's your own color, the same one your additions carry on shared lists, so you learn which is yours. With sync off, or before your account id is known, the handle is the plain gray ⠿ it was, with no line.
+- **A brighter member palette.** Member colors are now their own set: 600 shades on light and 400 on dark, in the same hue order as the list colors so no member's hue changed. They're CSS variables (`--member-0` … `--member-7` in `app.css`), so they follow the theme with no JavaScript, and everything that used `memberColor` switches together: the handle, the detail panel's "Added by" dot and the Rankings legend.
+- **Your account id is known once,** from a new `GET /api/auth/me` (the session's own `{ id, email }`, no database read), kept on the sync status and stored on the device for the account it belongs to. Before, the client only knew its email and worked its id out per shared list, which fails for someone with no shared lists. Signing out forgets it; a 401 here is reported as an expired sign-in (#320).
+- **Lists use the width.** The list's color is drawn on the **top and left borders only**, only the top-left corner is rounded, the padding on the right is dropped so the grid runs to the page margin, and the column gap on phones is `gap-2` (a `compact` option on the grid view, used by the Lists page; the queue keeps its gap). Personal lists get the same, so the page doesn't mix two styles. Together each card is roughly 10–12px wider on a phone.
+- The shared-list views no longer take `accentColor`/`cardTitle` (added in #334) in favor of `handleColor`/`handleTitle`.
+- New e2e spec: with sync off the handle has no line; signed in, its color is one of the member palette for the active theme, light and dark, and the line matches the glyph. Unit tests for `memberColor` (same hue order as the list palette) and the account id (asking once, storing and restoring it only for its own account, signing out, a 401, offline).
+
+### fix: an Unwatch right after first use is no longer undone by the one-time backfill
+
+The first reconcile on a device (#337) is "watched wins", so a mark made in only one place long ago isn't lost. But it could also see an Unwatch you'd just made ("shared still watched, queue not") and put the mark back, if you acted before that first pass had finished. Titles you act on while the backfill is still pending are now remembered (`watched_mirror_settled`) and planned as an ordinary mirror, where the queue wins, so an explicit action always beats the backfill; the list is dropped once the backfill completes. Unit-tested. (This was found while chasing an intermittent e2e failure that turned out, most likely, to be slow-machine timeouts: the two e2e specs that poll for background pushes now allow generous time. Reproduced under deliberate CPU load: 1 failure in 10 before, 0 in 12 after.)
+
+## [1.55.0] — 2026-12-02
+
+### feat: list cards show the other lists a title is in
+
+Queue cards show which lists a title is also in: filled chips for personal lists, outlined chips for shared ones. Cards on the Lists page showed none, in personal and shared lists alike, so you couldn't tell what else a title belonged to without opening it. They now show the same chip row.
+
+- **Personal lists** pass the queue's chip data to the grid and list views. **Shared lists** show the title's personal lists (from your queue row, if it's there) and your other shared lists that have it. A title that isn't in your queue just has no personal chips.
+- **The list you're looking at is left out**, since a chip for "this list" inside it is noise. A promoted personal list and its shared twin are different things, so each still shows as a chip on the other's cards.
+- The chip logic moved out of the queue page into `buildItemChips` in `queue-actions.ts`, which the queue page now also uses.
+- New unit tests for it, and an e2e spec checking the chips on both kinds of list card.
+
+## [1.54.0] — 2026-12-02
+
+### feat: season progress on shared lists is yours, and visible to the list
+
+On a shared list, TV titles had no season chips on their cards, and the detail panel's season chips did nothing. Behind that, a shared title had one `watched_seasons` array for the whole list: copied from whoever added it, frozen at that moment, and read by everyone as "the" progress. Per #274's rule, **watched anywhere means watched everywhere**, your season progress is one fact about you wherever the title appears, so it's now yours, and visible to the other members.
+
+- **Chips on shared cards and rows,** the same S1 / ✓S2 chips and next-season chip as the queue's (grid and list), showing *your* progress; tapping one toggles it. The shared card's remaining runtime and the list header use your progress too. The detail panel's chips toggle, and each season shows the initials of the members who've watched it, like the watcher avatars on cards.
+- **Same record as your queue.** When the title is in your queue, your queue's `watched_seasons` is the source of truth: toggling a season on a shared card, or in the queue or a personal list, changes it, and every shared list with the title gets your updated entry (the #337 mirror, extended). The queue row is written first and locally, so closing the page mid-write can't undo the tap; loading the shared lists also reconciles any list that disagrees. A title that's only on shared lists keeps your progress only there.
+- **Stored per member, merged per member.** A new `season_watch` field on shared items maps each account to `{ seasons, at }`. The newer entry per account wins whole (like ballots), so writing yours never touches anyone else's, and clearing a season sticks, which a union couldn't do (a note on the design: #329 sketched a bare `number[]`, but an array has no ordering signal to merge two of one person's devices, so each entry carries its own timestamp). Parsed through the same untrusted-input allowlist as `watch` (account keys checked, seasons whole numbers 0–1000, capped).
+- **Carry-over.** When a shared title enters your queue, `watched_seasons` starts from your own `season_watch` entry instead of empty: Copy to my queue, and a list being deleted or left. Never from anyone else's. Promoting a personal list seeds your entry from your queue progress, and the old group array is no longer written or read (values already in existing lists are simply ignored).
+- **Format 2.** This is the field the #336 guard exists for: the client now writes blob format 2 (`COLLECTION_FORMAT = 2`). Once someone on this build writes to a list, members on older builds can still view it but must reload before they can edit it. **This needs migration 0007 applied before this deploys** (it came with v1.51.0).
+- **One season chips component.** The chips markup was duplicated in the queue and Lists pages; it's now `SeasonChips.svelte`, used by both and by shared lists.
+- New e2e spec: tap a season on a shared card, see it in the queue; tap one in the queue, see it on the shared list; and the detail panel toggles.
+
+## [1.53.0] — 2026-12-02
+
+### refactor: shared lists use the queue's own cards and rows
+
+`SharedListSection` kept its own copy of the grid card and list row instead of using `QueueGridView`/`QueueListView`, and the copy had drifted. Shared cards now *are* the queue's cards, so they stop drifting and pick up the queue's behavior:
+
+- **Click anywhere on a card or row to open it,** not just the poster (grid) or the title (list); shared rows get the queue's hover highlight.
+- **🚫 "Not on streaming services" is a button** that opens the Kanopy / Hoopla "Check your library" popup, as in the queue.
+- **The runtime line is the queue's** provider-colored line with a dot, instead of the list's color with no dot, so shared and personal lists match side by side on the Lists page.
+
+What only a shared list has is kept, passed to the views through new optional slots (`accentColor`, `cardTitle`, `highlight`, `badge`, `metaExtra`, `actionsBefore`, `removeAction`, `libraryTitle`): the ☆ ranking button, the **New** badge and ring, watcher avatars, the member-color left edge with "Added by", the owner-only two-tap ✕, and drag-to-rank (the view's drag zone now feeds your ballot, with the ordering frozen during the gesture as before). A shared item is adapted to the view's shape by `toViewItem`: `watched_at` is your own mark, and a stable negative id stands in for its tmdb_id+media_type identity. The views' `seasonPicker` is now optional, which is what #329 will fill in for shared lists. Queue and personal-list callers are unchanged.
+
+Removed the dead code the old fork left behind: the `inline` mode and `onStats` (nothing passes them since #273), and the `compactCard` snippet (the Lists page coerces the Timeline view to grid). `SharedListSection` is 306 lines shorter.
+
+New e2e specs on a shared list: a click on the card's own text opens the detail and 🚫 shows the library popup (grid and list); ☆ ranking and the owner two-tap remove still work; and a real mouse drag on a card handle commits your ranking.
+
+## [1.52.0] — 2026-12-02
+
+### fix: watched in your queue and on your shared lists stay in step
+
+Marking a title watched in your queue didn't change your mark on the shared lists that have it, so other members never saw your initial among the watchers; marking it watched in a shared list didn't change your queue either. That broke #274's rule, "watched anywhere means watched everywhere", where everywhere means one person's memberships of a title and a shared list is one of those. Shared lists still keep each person's marks separate; this only links *your own* two records. It adds no new fields, so it doesn't depend on #336's guard.
+
+- **Queue → shared lists.** `toggleWatched` and the bulk Watched/Unwatched now also set or clear your `watch` entry on every shared list that has the title, in one pass per list (`mirrorWatchedEverywhere` in the new `lib/watched-mirror.ts`). It runs in the background, is silent on failure, and only touches your own entry.
+- **Shared list → queue.** Toggling watched on a shared card updates your queue row first (local and instant, so closing the page mid-write can't undo it), then the shared list, then any other shared lists with the title. A title that isn't in your queue still mirrors between shared lists.
+- **Reconcile on load.** Mirror writes are network pushes and can fail or happen offline, so whenever the Queue or Lists page loads your shared lists it also pushes your entry wherever it disagrees with your queue (the queue wins, so Unwatch sticks). `planWatchedSync` is the one pure rule behind all of this.
+- **One-time backfill.** The first reconcile on a device is watched-wins in both directions, so nobody loses a mark they only made in one place; it's recorded only if every list loaded and wrote cleanly, and after that the queue wins. (If a mirror write failed after an Unwatch on another device before this device's first run, that device's backfill can bring the mark back once.)
+- **Mounted views refresh.** A mirror that changes something announces it (`queuest:watched-mirrored`), so an open queue, personal lists and open shared lists reload instead of showing the old mark.
+- **Your account id is resolved once** (`getMyAccountId`, kept on the sync status as `accountId`) instead of per list per action; the Jellyfin shared-list pass uses it too. `setWatched` can carry an existing timestamp so a mark made on a shared list keeps its time in the queue.
+- Unit tests for the plan, the mirror, the reconcile and the queue hooks; an e2e spec runs queue → shared list → queue through real encrypted pushes.
+
+## [1.51.0] — 2026-12-02
+
+### feat: shared lists refuse writes from builds too old to keep a newer field
+
+When a release adds a field to shared-list titles, any member still on an older build could silently delete that field for everyone: older builds drop fields they don't know when they re-read a list, and the next change they make pushes the list back without it (this includes an open tab that hasn't reloaded since a deploy). Personal sync already refuses a newer format; shared lists had nothing. This is the guard, and it ships first so the next field (#329) can rely on it.
+
+The server can't read a list, but it can see what the writer says it speaks, so the server enforces it. That also works against builds already in use, which a client-side check couldn't.
+
+- **Every list write now says its format** (`X-Collection-Format`, `COLLECTION_FORMAT = 1` in `collection-sync.ts`). A missing header counts as format 1, which is every build in use today, so nothing changes for anyone until a later release sends 2.
+- **The server keeps a minimum per list** (`collection_blobs.min_format`). A write below it is refused with **426** and the stored list is left untouched; a write at or above it succeeds and raises the minimum to the writer's, in the same statement as the write, so two preconditions (the version and the format) can't race. Reading is never affected: an older build can still view the list.
+- **426, not 409:** builds in use today retry a 409 until they give up, but stop at any other status with their write refused and nothing lost.
+- **New builds treat a 426 as final**, with no retry, and say "This list was updated by a newer version of Queuest. Reload to keep editing it." It's counted as a new content-free failure class, `collection_format_refused` (#254), so we can see how often it happens.
+- **Bump the format only for changes an older build would strip** from shared titles, not for every release, since every bump makes older members reload before they can edit.
+
+**Needs migration `0007_collection_min_format.sql`** (one defaulted column on `collection_blobs`, additive), applied before this code deploys: `npx wrangler d1 migrations apply queuest-db --remote`. Not run from here. It was applied to the local database only, and a new e2e spec sends real requests at it (200 at format 2, 426 below it with `X-Collection-Min-Format`, reads unaffected, a stale version still 409).
+
+## [1.50.0] — 2026-12-02
+
+### feat: "More results" on search · fix: expired sign-in is surfaced · fix: recovery code Copy button
+
+- **More results (#319).** Search showed the top 8 matches and stopped. When there are more, a **More results** button now loads the next 8 under the ones you have, as many times as you like. Each batch is fetched from a new endpoint, `GET /api/search-more?q=&offset=`, and hydrated exactly like the first screenful (providers and runtime). It's same-origin only, rate limited to 20 a minute because each title costs two more TMDB calls, capped at 5 TMDB pages per query, and the button hides when the results run out. Searching again resets it. The hydrate step moved to `lib/server/search-hydrate.ts` so the page and the endpoint share it.
+- **An expired sign-in is now said out loud (#320).** When the server stopped accepting a device's session, the shared-list requests failed silently: the Lists page rendered "No shared lists yet" and the only trace was a "Sync GET failed: 401" in Settings. Now:
+  - Sync and every shared-list request (`apiFetch`, wrapping `fetch` for those calls) report a 401 to one place, `markSessionExpired()`, which sets `sessionExpired` on the sync status. It does nothing on a device with sync off, so a signed-out visitor's 401 isn't called an expiry.
+  - A banner on every page except Settings says sync and shared lists are paused, that your saved titles are safe on the device, and links to **Sign in again**.
+  - Settings shows a passphrase field right in the sync status ("Sign in again"), with no sign-out first. The next good sync clears the flag.
+  - The Lists page shows why the shared lists didn't load instead of the empty state, keeps whatever it had already loaded rather than wiping it, and offers **Try again** for other failures.
+- **The recovery code's Copy button (#318)** was small gray text that looked disabled, gave no sign it had worked, and did nothing where the clipboard API isn't available. It's now a bordered **Copy code** button that turns into **Copied ✓**, falls back to the legacy copy path, and says so if neither works, and tapping the code selects all of it. The same helper (`lib/clipboard.ts`) now backs the invite, read-only and whole-queue link copy buttons on the Lists page, which used to throw on a refused clipboard.
+- New e2e specs for the expired session and the copy button; unit tests for `copyText`, the 401 handling in sync and shared-list loading, `searchMultiPage` and the new endpoint.
+
+## [1.49.2] — 2026-12-02
+
+### fix: ✕ in a personal list only removes the title from that list; the list header stays accurate
+
+Two bugs on the Lists page, both in how a personal list behaves once it's expanded.
+
+- **✕ no longer deletes the title from your queue (#330).** On a card or row inside a personal list, ✕ (and the detail panel's remove button) used the queue's remove, which soft-deleted the whole title: gone from the queue and from every other list it was in. Now ✕ takes the title off *that list only* and says so: its label is "Remove from {list}". Deleting from the queue entirely is still possible from the detail panel, as a separate "Delete from queue…" button that needs a second tap to confirm.
+- **The header's count and runtime stay live and match what the list shows (#331).** "12 titles · ~31h" was stored state that only a few handlers refreshed, so it went stale after removing a title or toggling a season, and it counted watched or filtered-out titles the list wasn't displaying. It's now computed from the same visible set as the list body (`visibleInList` / `summarizeList` in `queue-actions.ts`), the way the queue's summary line and shared-list headers already work. The "Nothing here yet" and share-warning copy still talk about the whole list.
+- `QueueGridView` and `QueueListView` take an optional `removeLabel` so a page can say what ✕ does.
+- New e2e spec `e2e/list-remove.spec.ts` covers both: removing from a list leaves the title in the queue, and the header drops as titles are removed or marked watched.
+
 ## [1.49.1] — 2026-11-21
 
 ### perf: rate limiting no longer writes to KV on every request

@@ -14,6 +14,11 @@
 	import { onMount } from 'svelte';
 	import { getAll, renameCollectionTag, clearCollectionTag } from '$lib/db';
 	import { isSyncEnabled } from '$lib/sync';
+	import { copyText } from '$lib/clipboard';
+	import { WATCHED_MIRRORED_EVENT, reconcileWatched } from '$lib/watched-mirror';
+	import type { CollectionItem } from '$lib/collection-sync';
+	import type { SharedListContext } from '$lib/shared-list-context';
+	import { account } from '$lib/account.svelte';
 	import {
 		listCollections as listSharedCollections,
 		promoteCollection,
@@ -45,9 +50,16 @@
 	} from '$lib/queue-colors';
 	import {
 		listCollections,
+		buildItemChips,
+		bulkAddToCollection,
+		bulkRemoveFromCollection,
+		bulkSetWatched,
+		addCollectionItemToQueue,
+		type ItemChips,
 		sortByRank,
 		sortByField,
-		filterByService,
+		visibleInList,
+		summarizeList,
 		reorderCollectionItems,
 		snapshotTagRankLocally,
 		moveCollectionItemToEdge,
@@ -62,13 +74,15 @@
 		type QueueActionDeps
 	} from '$lib/queue-actions';
 	import { startDragSession, type DragAction } from '$lib/drag-session.svelte';
-	import { DEFAULT_BUDGET_HOURS, releaseChip, remainingRuntime, hms } from '$lib/progress';
+	import { DEFAULT_BUDGET_HOURS, hms } from '$lib/progress';
 	import { readNumber } from '$lib/storage';
 	import { services, ensureSubscribedLoaded } from '$lib/services.svelte';
 	import { queueControls, SORT_DEFAULT_DIR, setSortBy } from '$lib/queue-controls.svelte';
 	import type { SortKey, ViewKey } from '$lib/queue-controls.svelte';
 	import SharedListSection from '$lib/components/SharedListSection.svelte';
+	import ListSelectBar from '$lib/components/ListSelectBar.svelte';
 	import DetailPanel from '$lib/components/DetailPanel.svelte';
+	import SeasonChips from '$lib/components/SeasonChips.svelte';
 	import ChooseListDialog from '$lib/components/ChooseListDialog.svelte';
 	import ListHint from '$lib/components/ListHint.svelte';
 	import ShareHint from '$lib/components/ShareHint.svelte';
@@ -145,7 +159,6 @@
 		items = await getAll();
 		queueColors = getQueueColors();
 		collections = listCollections(items, Object.keys(queueColors));
-		updateCounts();
 	}
 
 	async function removeSharedList(coll: SharedCollection) {
@@ -168,11 +181,21 @@
 		await absorbDemotions();
 	}
 
+	// Why the last load of the shared lists failed, or '' (#320). A failed load
+	// used to come back as an empty list and render as "No shared lists yet" —
+	// indistinguishable from really having none (an expired sign-in did exactly
+	// that). Now it keeps whatever was already showing and says what went wrong.
+	let sharedLoadError = $state('');
+
 	async function loadSharedCollections() {
-		sharedCollections = await listSharedCollections({
+		let loadError = '';
+		const loaded = await listSharedCollections({
 			setBusy: () => {},
-			setError: () => {}
+			setError: (e) => (loadError = e)
 		});
+		sharedLoadError = loadError;
+		if (loadError) return;
+		sharedCollections = loaded;
 		await absorbDemotions();
 		// Fire off per-list "what's new" checks in the background — each is
 		// a decrypt, so this shouldn't block the list itself from rendering.
@@ -208,10 +231,19 @@
 	// Powers DetailPanel's shared-list chips (#287) — mirrors
 	// app/+page.svelte's loadSharedMembership exactly.
 	async function loadSharedMembership() {
-		const silentDeps: CollectionActionDeps = { setBusy: () => {}, setError: () => {} };
 		const grouped: Record<string, { id: string; name: string; color: string }[]> = {};
+		const loaded: { collection: SharedCollection; items: CollectionItem[] }[] = [];
+		let complete = true;
 		for (const coll of sharedCollections) {
-			const { items: collItems } = await loadCollectionItems(coll, silentDeps);
+			let failed = false;
+			const { items: collItems } = await loadCollectionItems(coll, {
+				setBusy: () => {},
+				setError: (e) => {
+					if (e) failed = true;
+				}
+			});
+			if (failed) complete = false;
+			else loaded.push({ collection: coll, items: collItems });
 			const color = sharedListColors[coll.id] ?? sharedListColor(coll);
 			for (const ci of collItems) {
 				const key = itemKey(ci);
@@ -219,6 +251,16 @@
 			}
 		}
 		sharedMembership = new Map(Object.entries(grouped));
+		// Bring my own watched marks on these lists in line with my queue (#337);
+		// announces on WATCHED_MIRRORED_EVENT if it changed the queue.
+		void reconcileWatched(loaded, { complete });
+	}
+
+	// A watched mark made on a shared list can change the queue, and the reverse
+	// (#337) — re-read the personal items so the lists above reflect it.
+	async function reloadPersonalItems() {
+		items = await getAll();
+		collections = listCollections(items, Object.keys(queueColors));
 	}
 
 	// Promotion is the only way a shared list is born (#145) — there is no
@@ -249,7 +291,6 @@
 				// is the correct, intended state, not a leftover to clean up.
 				items = await getAll();
 				collections = listCollections(items, Object.keys(queueColors));
-				updateCounts();
 			}
 		} finally {
 			promoting = false;
@@ -319,7 +360,7 @@
 
 	async function copyInviteLink() {
 		if (!inviteLink) return;
-		await navigator.clipboard.writeText(inviteLink);
+		if (!(await copyText(inviteLink))) return;
 		inviteCopied = true;
 		setTimeout(() => (inviteCopied = false), 2000);
 	}
@@ -366,8 +407,21 @@
 	let loaded = $state(false);
 	let queueColors = $state<Record<string, string>>({});
 	let collections = $state<string[]>([]);
-	let collectionCounts = $state<Record<string, number>>({});
-	let collectionRuntimes = $state<Record<string, number>>({});
+	// Header count/runtime per list, derived from `items` and the same filters the
+	// list body applies (#331) — so it can't go stale after a remove or a
+	// season toggle, and it never counts titles the list is hiding. `total` is
+	// every title in the list regardless of filters, for the copy that has to
+	// talk about the whole list (empty state, promote warning).
+	const listStats = $derived.by(() => {
+		const stats: Record<string, { count: number; runtime: number; total: number }> = {};
+		for (const collection of collections) {
+			stats[collection] = {
+				...summarizeList(visibleFor(collection)),
+				total: items.filter((i) => hasActiveTag(i, collection)).length
+			};
+		}
+		return stats;
+	});
 	let items = $state<WatchlistItem[]>([]);
 	let renamingCollection = $state<string | null>(null);
 	let renameInput = $state('');
@@ -392,9 +446,51 @@
 	let reorderError = $state('');
 	let budgetHours = $state(DEFAULT_BUDGET_HOURS);
 	let detailItem = $state<WatchlistItem | null>(null);
+	// The list the open detail panel was opened from — what its ✕ acts on
+	// (#330). Null when nothing is open.
+	let detailListTag = $state<string | null>(null);
+	// Arms the "delete from my queue entirely" action in the panel footer —
+	// that's the destructive one, so it takes a second tap.
+	let deleteFromQueueArmed = $state(false);
 	// Separate from detailItem — see app/+page.svelte's identical state for why.
 	let chooseListItem = $state<WatchlistItem | null>(null);
-	let releasePopupId: number | null = $state(null);
+	// Set when the dialog was opened from a shared list for a title that isn't in
+	// your queue (#332): `chooseListItem` is then a stand-in (negative id), and
+	// your queue copy is only made the moment you actually pick a list, so
+	// opening and cancelling adds nothing.
+	let chooseListSource = $state<CollectionItem | null>(null);
+
+	// ── Select mode inside a personal list (#335) ────────────────────────────
+	// One list at a time is in select mode; the selection is that list's titles.
+	let selectingList = $state<string | null>(null);
+	let selectedIds = new SvelteSet<number>();
+	let bulkBusy = $state(false);
+
+	function exitSelect() {
+		selectingList = null;
+		selectedIds.clear();
+	}
+	function startSelect(name: string) {
+		exitSelect();
+		selectingList = name;
+	}
+	function toggleSelected(item: WatchlistItem) {
+		if (selectedIds.has(item.id)) selectedIds.delete(item.id);
+		else selectedIds.add(item.id);
+	}
+	/** Runs a bulk action on the selected titles of one list, then leaves select mode. */
+	async function runBulk(
+		listItems: WatchlistItem[],
+		act: (targets: WatchlistItem[]) => Promise<void>
+	) {
+		bulkBusy = true;
+		try {
+			await act(listItems.filter((i) => selectedIds.has(i.id)));
+		} finally {
+			bulkBusy = false;
+		}
+		exitSelect();
+	}
 
 	const listActionDeps: QueueActionDeps = {
 		setItems: (next) => {
@@ -417,14 +513,16 @@
 	// The filtered+sorted order a given personal list is currently showing —
 	// pulled out of the template's own {@const} so the drag-start snapshot
 	// below (and the template) share one definition.
+	function visibleFor(tag: string): WatchlistItem[] {
+		return visibleInList(items, tag, {
+			showWatched: queueControls.watchedOn,
+			serviceFilter: queueControls.serviceFilter,
+			subscribedIds: services.ids
+		});
+	}
+
 	function currentOrderFor(tag: string): WatchlistItem[] {
-		const filtered = filterByService(
-			(queueControls.watchedOn ? items : items.filter((i) => !i.watched_at)).filter((i) =>
-				hasActiveTag(i, tag)
-			),
-			queueControls.serviceFilter,
-			services.ids
-		);
+		const filtered = visibleFor(tag);
 		return queueControls.sortBy === 'rank'
 			? sortByRank(filtered, tag, queueControls.sortDir)
 			: sortByField(filtered, queueControls.sortBy, queueControls.sortDir);
@@ -491,6 +589,7 @@
 	function toggleExpanded(name: string) {
 		if (expandedCollections.has(name)) {
 			expandedCollections.delete(name);
+			if (selectingList === name) exitSelect();
 			if (deleteArmed === name) deleteArmed = null;
 			if (promoteArmed === name) promoteArmed = null;
 			if (readOnlyLinkFor === name) readOnlyLinkFor = null;
@@ -506,11 +605,104 @@
 	async function toggle(item: WatchlistItem) {
 		await toggleWatched(item, listActionDeps);
 	}
-	async function remove(item: WatchlistItem) {
+	// ✕ inside a list means "take it off THIS list" (#330) — the title stays in
+	// the queue and in every other list. Deleting it from the queue entirely is
+	// a separate, explicitly worded action in the detail panel.
+	async function removeFromList(item: WatchlistItem, tag: string) {
+		await removeItemFromCollection(item, tag, listActionDeps);
+	}
+	async function deleteFromQueue(item: WatchlistItem) {
 		await removeQueueItem(item, listActionDeps);
+	}
+	function openDetail(item: WatchlistItem, tag: string) {
+		detailItem = item;
+		detailListTag = tag;
+		deleteFromQueueArmed = false;
+	}
+	function closeDetail() {
+		detailItem = null;
+		detailListTag = null;
+		deleteFromQueueArmed = false;
 	}
 	async function toggleSeason(item: WatchlistItem, seasonNum: number) {
 		await toggleSeasonProgress(item, seasonNum, listActionDeps);
+	}
+
+	// List chips on the cards (#333): the lists a title is also in, personal
+	// (filled) and shared (outlined), same as the queue's. The list being viewed
+	// is left out — a chip for "this list" inside it is just noise.
+	let personalByKey = $derived(new Map(items.map((i) => [itemKey(i), i])));
+
+	function chipsForPersonalList(tag: string, listItems: WatchlistItem[]): Map<number, ItemChips> {
+		return new Map(
+			listItems.map((item) => [
+				item.id,
+				buildItemChips(item, sharedMembership.get(itemKey(item)) ?? [], queueColors, {
+					personal: tag
+				})
+			])
+		);
+	}
+
+	function chipsForSharedItem(coll: SharedCollection, item: CollectionItem): ItemChips {
+		return buildItemChips(
+			personalByKey.get(itemKey(item)) ?? null,
+			sharedMembership.get(itemKey(item)) ?? [],
+			queueColors,
+			{ sharedId: coll.id }
+		);
+	}
+
+	// What the shared lists' detail panels and drag bars need to offer the same
+	// list controls the queue has (#332).
+	const sharedListContext: SharedListContext = {
+		get queueColors() {
+			return queueColors;
+		},
+		get sharedCollections() {
+			return sharedCollections;
+		},
+		get sharedListColors() {
+			return sharedListColors;
+		},
+		membershipOf: (item) => {
+			const key = itemKey(item);
+			const row = personalByKey.get(key);
+			return {
+				personal: row ? activeQueueTags(row) : [],
+				sharedIds: (sharedMembership.get(key) ?? []).map((c) => c.id)
+			};
+		},
+		chooseLists: (item) => {
+			const row = personalByKey.get(itemKey(item));
+			if (row) {
+				chooseListSource = null;
+				chooseListItem = row;
+				return;
+			}
+			// Not in your queue: a stand-in carrying your own marks, so assigning it
+			// to another shared list seeds that list's entry from them.
+			chooseListSource = item;
+			chooseListItem = {
+				...item,
+				id: -1,
+				watched_at: account.id ? (item.watch?.[account.id] ?? null) : null,
+				watched_seasons: account.id ? (item.season_watch?.[account.id]?.seasons ?? []) : [],
+				in_library_at: account.id ? (item.in_library?.[account.id] ?? null) : null,
+				queue_tags: undefined
+			};
+		}
+	};
+
+	// The queue copy a dialog change needs: the real row, or — for a stand-in — a
+	// new one made from the shared title (carrying your own marks), once.
+	async function queueRowFor(cli: WatchlistItem): Promise<WatchlistItem | null> {
+		if (cli.id >= 0) return cli;
+		const source = chooseListSource;
+		if (!source) return null;
+		await addCollectionItemToQueue(source, listActionDeps, account.id);
+		chooseListSource = null;
+		return items.find((i) => itemKey(i) === itemKey(source)) ?? null;
 	}
 
 	// ── Read-only link ───────────────────────────────────────────────────────
@@ -542,7 +734,7 @@
 
 	async function copyReadOnlyLink() {
 		if (!readOnlyLinkUrl) return;
-		await navigator.clipboard.writeText(readOnlyLinkUrl);
+		if (!(await copyText(readOnlyLinkUrl))) return;
 		readOnlyLinkCopied = true;
 		setTimeout(() => (readOnlyLinkCopied = false), 2000);
 	}
@@ -591,7 +783,7 @@
 
 	async function copyWholeQueueLink() {
 		if (!wholeQueueLinkUrl) return;
-		await navigator.clipboard.writeText(wholeQueueLinkUrl);
+		if (!(await copyText(wholeQueueLinkUrl))) return;
 		wholeQueueLinkCopied = true;
 		setTimeout(() => (wholeQueueLinkCopied = false), 2000);
 	}
@@ -621,7 +813,6 @@
 		}
 		updateCollectionColor(name, queueColors[name] ?? '#888888');
 		collections = listCollections(items, Object.keys(queueColors));
-		updateCounts();
 		newCollectionInput = '';
 	}
 
@@ -654,7 +845,6 @@
 			renameCollectionColor(oldName, newName);
 			queueColors = getQueueColors();
 			collections = listCollections(items, Object.keys(queueColors));
-			updateCounts();
 			renamingCollection = null;
 			renameInput = '';
 		} finally {
@@ -678,23 +868,10 @@
 			deleteCollectionColor(name);
 			queueColors = getQueueColors();
 			collections = listCollections(items, Object.keys(queueColors));
-			updateCounts();
 			deleteArmed = null;
 		} finally {
 			manageBusy = false;
 		}
-	}
-
-	function updateCounts() {
-		const counts: Record<string, number> = {};
-		const runtimes: Record<string, number> = {};
-		for (const collection of collections) {
-			const inList = items.filter((i) => hasActiveTag(i, collection));
-			counts[collection] = inList.length;
-			runtimes[collection] = inList.reduce((s, i) => s + remainingRuntime(i), 0);
-		}
-		collectionCounts = counts;
-		collectionRuntimes = runtimes;
 	}
 
 	onMount(() => {
@@ -719,13 +896,15 @@
 		(async () => {
 			items = await getAll();
 			collections = listCollections(items, Object.keys(queueColors));
-			updateCounts();
 			loaded = true;
 		})();
 
 		ensureSubscribedLoaded();
 
+		window.addEventListener(WATCHED_MIRRORED_EVENT, reloadPersonalItems);
+
 		return () => {
+			window.removeEventListener(WATCHED_MIRRORED_EVENT, reloadPersonalItems);
 			queueControls.ready = false;
 			queueControls.hasItems = false;
 		};
@@ -761,60 +940,8 @@
 
 <svelte:head><title>Queuest — Lists</title></svelte:head>
 
-<svelte:document
-	onclick={(e) => {
-		const t = e.target as Element;
-		if (!t.closest('[data-release-popup]')) {
-			releasePopupId = null;
-		}
-	}}
-/>
-
 {#snippet seasonPicker(item: WatchlistItem)}
-	{@const chip = releaseChip(item.release)}
-	{#if item.media_type === 'tv' && (item.seasons?.length || chip)}
-		<div class="flex flex-wrap gap-0.5 pt-0.5">
-			{#each (item.seasons ?? []).filter((s) => s.episode_count > 0 && (!chip || item.release?.next_season == null || s.season_number < item.release.next_season)) as season (season.season_number)}
-				{@const watched = (item.watched_seasons ?? []).includes(season.season_number)}
-				<button
-					class="inline-flex items-center rounded px-1.5 py-0.5 text-[9px] font-semibold leading-none transition-colors
-						{watched
-						? 'bg-teal-100 text-teal-700 dark:bg-teal-900/60 dark:text-teal-400'
-						: 'bg-gray-100 text-gray-500 hover:text-gray-700 dark:bg-gray-800 dark:text-gray-500 dark:hover:text-gray-300'}"
-					onclick={(e) => {
-						e.stopPropagation();
-						toggleSeason(item, season.season_number);
-					}}
-					title="{season.name} · {season.episode_count} eps"
-				>
-					{watched ? '✓' : 'S'}{season.season_number}
-				</button>
-			{/each}
-			{#if chip}
-				{@const isOpen = releasePopupId === item.id}
-				<button
-					class="relative inline-flex items-center rounded px-1.5 py-0.5 text-[9px] font-semibold leading-none ring-1 transition-colors
-						{isOpen
-						? 'bg-orange-100 text-orange-700 ring-orange-400 dark:bg-orange-950/40 dark:text-orange-300 dark:ring-orange-500'
-						: 'text-orange-600 ring-orange-300 hover:bg-orange-50 dark:text-orange-500 dark:ring-orange-700 dark:hover:bg-orange-950/30'}"
-					onclick={(e) => {
-						e.stopPropagation();
-						releasePopupId = isOpen ? null : item.id;
-					}}
-					data-release-popup
-				>
-					{item.release?.next_season != null ? `S${item.release.next_season}` : 'Next'}
-					{#if isOpen}
-						<div
-							class="absolute top-full left-0 z-20 mt-1 w-max max-w-[14rem] rounded-lg bg-white px-2.5 py-1.5 text-[10px] leading-snug text-gray-700 shadow-lg ring-1 ring-gray-200 dark:bg-gray-900 dark:text-gray-300 dark:ring-gray-700"
-						>
-							{chip}
-						</div>
-					{/if}
-				</button>
-			{/if}
-		</div>
-	{/if}
+	<SeasonChips {item} onToggle={(n) => toggleSeason(item, n)} />
 {/snippet}
 
 <h1 class="sr-only">Lists</h1>
@@ -853,7 +980,8 @@
 			<div class="space-y-2">
 				{#each collections as collection (collection)}
 					{@const color = queueColors[collection] ?? '#888888'}
-					{@const count = collectionCounts[collection] ?? 0}
+					{@const stats = listStats[collection] ?? { count: 0, runtime: 0, total: 0 }}
+					{@const count = stats.count}
 					{@const isRenaming = renamingCollection === collection}
 					{@const isDeleting = deleteArmed === collection}
 					{@const isPromoting = promoteArmed === collection}
@@ -864,7 +992,7 @@
 					     the rename input in its place) is always visible; titles and
 					     management actions reveal on expand instead of sitting pinned
 					     above a separate accordion box. -->
-					<div class="rounded-xl border-2" style="border-color: {color}">
+					<div class="rounded-tl-xl border-t-2 border-l-2" style="border-color: {color}">
 						<div class="flex items-center gap-2.5 px-3 py-2.5 {isRenaming ? 'max-w-md' : ''}">
 							{#if isRenaming}
 								<!-- svelte-ignore a11y_autofocus -->
@@ -917,7 +1045,7 @@
 									</span>
 									<span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
 										{count} title{count === 1 ? '' : 's'}{count > 0
-											? ` · ~${hms(collectionRuntimes[collection] ?? 0)}`
+											? ` · ~${hms(stats.runtime)}`
 											: ''}
 									</span>
 								</button>
@@ -933,10 +1061,66 @@
 
 						{#if isExpanded}
 							{@const sortedItems = currentOrderFor(collection)}
-							<div class="border-t border-gray-100 p-3 dark:border-gray-800/60">
+							<div class="border-t border-gray-100 py-3 pl-3 dark:border-gray-800/60">
+								{#if sortedItems.length > 0}
+									<div class="mb-2 flex justify-end">
+										<button
+											onclick={() =>
+												selectingList === collection ? exitSelect() : startSelect(collection)}
+											class="text-xs font-medium {selectingList === collection
+												? 'text-orange-500'
+												: 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'}"
+										>
+											{selectingList === collection ? 'Cancel' : 'Select'}
+										</button>
+									</div>
+								{/if}
+								{#if selectingList === collection}
+									<ListSelectBar
+										count={selectedIds.size}
+										busy={bulkBusy}
+										assign={{
+											personal: collections.filter((n) => n !== collection),
+											shared: sharedCollections,
+											queueColors,
+											sharedColors: sharedListColors,
+											onAssign: (tags, sharedIds) =>
+												runBulk(sortedItems, async (targets) => {
+													for (const tag of tags)
+														await bulkAddToCollection(targets, tag, listActionDeps);
+													for (const id of sharedIds) {
+														const coll = sharedCollections.find((c) => c.id === id);
+														if (coll)
+															await addItemsToSharedCollection(coll, targets, collectionActionDeps);
+													}
+													if (sharedIds.length > 0) await loadSharedMembership();
+												})
+										}}
+										actions={[
+											{
+												label: 'Mark watched',
+												run: () =>
+													runBulk(sortedItems, (t) => bulkSetWatched(t, true, listActionDeps))
+											},
+											{
+												label: 'Mark unwatched',
+												run: () =>
+													runBulk(sortedItems, (t) => bulkSetWatched(t, false, listActionDeps))
+											},
+											{
+												label: 'Remove from list',
+												danger: true,
+												run: () =>
+													runBulk(sortedItems, (t) =>
+														bulkRemoveFromCollection(t, collection, listActionDeps)
+													)
+											}
+										]}
+									/>
+								{/if}
 								{#if sortedItems.length === 0}
 									<p class="text-xs text-gray-400 dark:text-gray-600">
-										{count === 0 ? 'Nothing here yet.' : 'Nothing matches these filters.'}
+										{stats.total === 0 ? 'Nothing here yet.' : 'Nothing matches these filters.'}
 									</p>
 								{:else if queueControls.viewMode === 'list'}
 									<QueueListView
@@ -944,9 +1128,14 @@
 										{budgetHours}
 										busy={listItemBusy}
 										dragBusy={reorderingCollections.has(collection)}
+										chipsByItemId={chipsForPersonalList(collection, sortedItems)}
+										selectMode={selectingList === collection}
+										selected={selectedIds}
+										onToggleSelect={toggleSelected}
 										onToggle={toggle}
-										onRemove={remove}
-										onOpenDetail={(item) => (detailItem = item)}
+										onRemove={(item) => removeFromList(item, collection)}
+										removeLabel="Remove from {collection}"
+										onOpenDetail={(item) => openDetail(item, collection)}
 										onReorder={async (newOrder) => {
 											reorderingCollections.add(collection);
 											try {
@@ -967,9 +1156,15 @@
 										{budgetHours}
 										busy={listItemBusy}
 										dragBusy={reorderingCollections.has(collection)}
+										compact
+										chipsByItemId={chipsForPersonalList(collection, sortedItems)}
+										selectMode={selectingList === collection}
+										selected={selectedIds}
+										onToggleSelect={toggleSelected}
 										onToggle={toggle}
-										onRemove={remove}
-										onOpenDetail={(item) => (detailItem = item)}
+										onRemove={(item) => removeFromList(item, collection)}
+										removeLabel="Remove from {collection}"
+										onOpenDetail={(item) => openDetail(item, collection)}
 										onReorder={async (newOrder) => {
 											reorderingCollections.add(collection);
 											try {
@@ -1079,11 +1274,9 @@
 										Share “{collection}” with other people?
 									</p>
 									<p class="mt-1 text-gray-700 dark:text-gray-300">
-										Its {collectionCounts[collection] ?? 0} title{(collectionCounts[collection] ??
-											0) === 1
-											? ''
-											: 's'} also join a new shared list — they stay in “{collection}” here too. The
-										shared copy lives online, reachable only through this account —
+										Its {stats.total} title{stats.total === 1 ? '' : 's'} also join a new shared list
+										— they stay in “{collection}” here too. The shared copy lives online, reachable
+										only through this account —
 										<span class="font-medium"
 											>if you lose both your passphrase and your recovery code, that copy is gone
 											for good.</span
@@ -1264,14 +1457,35 @@
 				</div>
 			{/each}
 
-			{#if sharedCollections.length === 0}
+			{#if sharedLoadError}
+				<div
+					role="alert"
+					class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
+				>
+					{#if sharedLoadError === 'Sign in required'}
+						Your sign-in expired, so your shared lists can't be loaded.
+						<a href={resolve('/settings#sync')} class="font-medium underline">Sign in again</a>
+					{:else}
+						Couldn't load your shared lists: {sharedLoadError}
+						<button
+							type="button"
+							onclick={() => loadSharedCollections()}
+							class="ml-1 font-medium underline">Try again</button
+						>
+					{/if}
+				</div>
+			{/if}
+
+			{#if sharedCollections.length === 0 && !sharedLoadError}
 				<p class="text-sm text-gray-400 dark:text-gray-600">No shared lists yet.</p>
-			{:else}
+			{:else if sharedCollections.length > 0}
 				<div class="space-y-2">
 					{#each sharedCollections as coll (coll.id)}
 						{@const isRenamingShared = renamingSharedId === coll.id}
 						<SharedListSection
 							collection={coll}
+							chipsFor={(item) => chipsForSharedItem(coll, item)}
+							listContext={sharedListContext}
 							color={sharedListColors[coll.id] ?? '#9ca3af'}
 							{budgetHours}
 							isRenaming={isRenamingShared}
@@ -1563,7 +1777,7 @@
 		{budgetHours}
 		showSeasons={true}
 		onToggleSeason={(seasonNum) => toggleSeason(di, seasonNum)}
-		onClose={() => (detailItem = null)}
+		onClose={closeDetail}
 		{queueColors}
 		onChooseLists={() => (chooseListItem = di)}
 		onSetNote={async (notes) => {
@@ -1590,13 +1804,30 @@
 					detailItem = items.find((i) => i.id === item.id) ?? null;
 				}}>{item.watched_at ? '↩ Unwatch' : '✓ Watched'}</button
 			>
+			{#if detailListTag}
+				{@const tag = detailListTag}
+				<button
+					class="rounded-lg bg-gray-100 px-4 py-2 text-sm text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400"
+					disabled={listItemBusy.has(item.id)}
+					onclick={async () => {
+						await removeFromList(di, tag);
+						closeDetail();
+					}}>✕ Remove from {tag}</button
+				>
+			{/if}
 			<button
 				class="rounded-lg bg-gray-100 px-4 py-2 text-sm text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400"
 				disabled={listItemBusy.has(item.id)}
 				onclick={async () => {
-					await remove(di);
-					detailItem = null;
-				}}>✕ Remove</button
+					if (!deleteFromQueueArmed) {
+						deleteFromQueueArmed = true;
+						return;
+					}
+					await deleteFromQueue(di);
+					closeDetail();
+				}}
+				title="Deletes it from your queue and every list it's in"
+				>{deleteFromQueueArmed ? 'Confirm: delete from queue' : 'Delete from queue…'}</button
 			>
 		{/snippet}
 	</DetailPanel>
@@ -1604,9 +1835,8 @@
 
 <!-- ── Choose List dialog (#294-drag) — see app/+page.svelte's identical
      block for why this is separate from detailItem/DetailPanel above.
-     Tag-mutating closures also call updateCounts() so the per-list
-     count/runtime badges (#285) stay live without collapsing/reopening
-     the card. -->
+     The per-list count/runtime badges (#285) are derived from `items`, so
+     tag changes here keep them live without collapsing/reopening the card. -->
 {#if chooseListItem}
 	{@const cli = chooseListItem}
 	<ChooseListDialog
@@ -1614,25 +1844,27 @@
 		existingCollections={collections}
 		{queueColors}
 		onAddTag={async (tag) => {
-			await addItemToCollection(cli, tag, listActionDeps);
-			const fresh = items.find((i) => i.id === cli.id) ?? null;
+			// A stand-in (a shared title not in your queue) gets its queue copy now.
+			const target = await queueRowFor(cli);
+			if (!target) return;
+			await addItemToCollection(target, tag, listActionDeps);
+			const fresh = items.find((i) => i.id === target.id) ?? null;
 			chooseListItem = fresh;
-			if (detailItem?.id === cli.id) detailItem = fresh;
-			updateCounts();
+			if (detailItem?.id === target.id) detailItem = fresh;
 		}}
 		onRemoveTag={async (tag) => {
+			if (cli.id < 0) return; // nothing in your queue to untag yet
 			await removeItemFromCollection(cli, tag, listActionDeps);
 			const fresh = items.find((i) => i.id === cli.id) ?? null;
 			chooseListItem = fresh;
 			if (detailItem?.id === cli.id) detailItem = fresh;
-			updateCounts();
 		}}
 		onClearTags={async () => {
+			if (cli.id < 0) return;
 			await clearItemCollections(cli, listActionDeps);
 			const fresh = items.find((i) => i.id === cli.id) ?? null;
 			chooseListItem = fresh;
 			if (detailItem?.id === cli.id) detailItem = fresh;
-			updateCounts();
 		}}
 		{sharedCollections}
 		activeSharedCollectionIds={sharedMembership.get(itemKey(cli))?.map((c) => c.id) ?? []}
@@ -1643,6 +1875,9 @@
 			const ok = await addItemsToSharedCollection(coll, [cli], collectionActionDeps);
 			if (ok) await loadSharedMembership();
 		}}
-		onClose={() => (chooseListItem = null)}
+		onClose={() => {
+			chooseListItem = null;
+			chooseListSource = null;
+		}}
 	/>
 {/if}

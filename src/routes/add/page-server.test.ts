@@ -65,7 +65,13 @@ beforeEach(() => {
 describe('/add server load', () => {
 	it('returns an empty, error-free result when there is no query — and never calls TMDB', async () => {
 		const result = await runLoad('');
-		expect(result).toEqual({ results: [], query: '', error: null, person: null });
+		expect(result).toEqual({
+			results: [],
+			query: '',
+			error: null,
+			person: null,
+			hasMore: false
+		});
 		expect(searchMulti).not.toHaveBeenCalled();
 	});
 

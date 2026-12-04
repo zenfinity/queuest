@@ -13,6 +13,8 @@
 //   sq:import-missed            — leftover diagnostics from the last CSV import
 //   sq:dismiss-cancel           — per-provider alert dismissals (device-local)
 //   sq:budget-callout-dismissed — first-visit callout state
+//   sq:last-export              — when this device last downloaded a backup
+//                                 file (#258): describes a file on this device
 //   sq:shared-list-colors       — per-device color swatches for shared lists;
 //                                 unlike sq:queue:colors (personal lists),
 //                                 not wired into buildPrefs/applyPrefs, so it
@@ -83,7 +85,8 @@ export const LOCAL_KEYS = [
 	'sq:import-missed',
 	'sq:dismiss-cancel',
 	'sq:budget-callout-dismissed',
-	'sq:shared-list-colors'
+	'sq:shared-list-colors',
+	'sq:last-export'
 ] as const;
 
 export const APP_STATE_VERSION = 3;
@@ -351,6 +354,9 @@ function parseBackupItem(raw: unknown): BackupItem | null {
 			: {}),
 		...(parseWatch(item.watch) ? { watch: parseWatch(item.watch) } : {}),
 		...(parseWatch(item.in_library) ? { in_library: parseWatch(item.in_library) } : {}),
+		...(parseSeasonWatch(item.season_watch)
+			? { season_watch: parseSeasonWatch(item.season_watch) }
+			: {}),
 		...(typeof item.added_by_account_id === 'string' && ACCOUNT_ID_RE.test(item.added_by_account_id)
 			? { added_by_account_id: item.added_by_account_id }
 			: item.added_by_account_id === null
@@ -387,6 +393,41 @@ function parseWatch(raw: unknown): Record<string, string> | undefined {
 		const iso = validateIsoDate(value);
 		if (!iso) continue;
 		out[key] = iso;
+		count++;
+	}
+	return count > 0 ? out : undefined;
+}
+
+/**
+ * Validates a per-account season-progress map (#329): account id -> the
+ * seasons that account has watched, stamped with when. Same untrusted-input
+ * posture as parseWatch — null-prototype output, the reject-list, the 50-entry
+ * cap — plus bounds on the season list: whole numbers only, 0–1000 (specials
+ * are season 0), at most 100, sorted and de-duplicated so two copies of the
+ * same progress compare equal. An entry with no valid `at` is dropped: it
+ * couldn't be merged.
+ */
+function parseSeasonWatch(raw: unknown): NonNullable<WatchlistItem['season_watch']> | undefined {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+	const out: NonNullable<WatchlistItem['season_watch']> = Object.create(null);
+	let count = 0;
+	for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+		if (count >= MAX_WATCH_ENTRIES) break;
+		if (DANGEROUS_KEYS.has(key) || !ACCOUNT_ID_RE.test(key)) continue;
+		if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+		const entry = value as Record<string, unknown>;
+		const at = validateIsoDate(entry.at);
+		if (!at || !Array.isArray(entry.seasons)) continue;
+		const seasons = Array.from(
+			new Set(
+				entry.seasons.filter(
+					(n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 1000
+				)
+			)
+		)
+			.sort((a, b) => a - b)
+			.slice(0, 100);
+		out[key] = { seasons, at };
 		count++;
 	}
 	return count > 0 ? out : undefined;

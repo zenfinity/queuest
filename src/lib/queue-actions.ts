@@ -1,8 +1,9 @@
-import { activeQueueTags, type WatchlistItem } from './types';
+import { activeQueueTags, hasActiveTag, type WatchlistItem } from './types';
 import { remainingRuntime } from './progress';
 import type { SortKey, ServiceFilterKey } from './queue-controls.svelte';
 import type { CollectionItem } from './collection-sync';
 import { isConstraintError } from './http';
+import { mirrorWatchedEverywhere } from './watched-mirror';
 import {
 	getAll,
 	addItem,
@@ -51,6 +52,36 @@ export interface ItemChips {
 	shared: Chip[];
 }
 
+/** A shared list a title is in, as the chips need it. */
+export interface SharedListRef {
+	id: string;
+	name: string;
+	color: string;
+}
+
+/**
+ * The list chips for one title (#274 PR2, #333): personal lists from its own
+ * `queue_tags`, shared lists from what's been loaded of them. `exceptPersonal`
+ * and `exceptSharedId` leave out the list the card is being shown in — a chip
+ * saying "this list" inside that list is just noise. Pass `null` for a title
+ * that isn't in the queue: it has no personal lists.
+ */
+export function buildItemChips(
+	item: WatchlistItem | null,
+	shared: SharedListRef[],
+	queueColors: Record<string, string>,
+	except: { personal?: string; sharedId?: string } = {}
+): ItemChips {
+	return {
+		personal: (item ? activeQueueTags(item) : [])
+			.filter((name) => name !== except.personal)
+			.map((name) => ({ name, color: queueColors[name] ?? '#f97316' })),
+		shared: shared
+			.filter((c) => c.id !== except.sharedId)
+			.map((c) => ({ name: c.name, color: c.color }))
+	};
+}
+
 export async function reloadQueue(
 	deps: Pick<QueueActionDeps, 'setItems' | 'setError'>
 ): Promise<void> {
@@ -70,9 +101,13 @@ export async function toggleWatched(
 ): Promise<void> {
 	deps.setBusy(item.id, true);
 	try {
-		await setWatched(item.id, !item.watched_at);
+		const watched = !item.watched_at;
+		await setWatched(item.id, watched);
 		onSuccess?.();
 		await reloadQueue(deps);
+		// Your mark on any shared list with this title follows (#337). Not awaited:
+		// it's network work the person shouldn't wait on, and it's silent on failure.
+		void mirrorWatchedEverywhere([{ tmdb_id: item.tmdb_id, media_type: item.media_type, watched }]);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not update this title.');
 	} finally {
@@ -109,6 +144,10 @@ export async function toggleSeasonProgress(
 	try {
 		await updateShowProgress(item.id, next);
 		await reloadQueue(deps);
+		// Your progress on any shared list with this title follows (#329).
+		void mirrorWatchedEverywhere([
+			{ tmdb_id: item.tmdb_id, media_type: item.media_type, seasons: next }
+		]);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not update season progress.');
 	}
@@ -205,6 +244,38 @@ export function filterByService(
 		(item) =>
 			item.providers.length > 0 && !item.providers.some((p) => subscribedIds.has(p.provider_id))
 	);
+}
+
+/**
+ * The titles a personal list is currently showing: everything tagged with the
+ * list, minus watched ones when they're hidden, narrowed by the service
+ * filter. One definition for the list body and its header (#331) so the count
+ * and runtime never describe titles the list isn't displaying.
+ */
+export function visibleInList(
+	items: WatchlistItem[],
+	tag: string,
+	view: {
+		showWatched: boolean;
+		serviceFilter: ServiceFilterKey;
+		subscribedIds: ReadonlySet<number>;
+	}
+): WatchlistItem[] {
+	const tagged = items.filter((i) => hasActiveTag(i, tag));
+	return filterByService(
+		view.showWatched ? tagged : tagged.filter((i) => !i.watched_at),
+		view.serviceFilter,
+		view.subscribedIds
+	);
+}
+
+/** Header numbers for a set of visible titles: how many, and the runtime still
+ * to watch across them. */
+export function summarizeList(visible: WatchlistItem[]): { count: number; runtime: number } {
+	return {
+		count: visible.length,
+		runtime: visible.reduce((sum, i) => sum + remainingRuntime(i), 0)
+	};
 }
 
 /**
@@ -500,6 +571,9 @@ export async function bulkSetWatched(
 			await setWatched(item.id, watched);
 		}
 		await reloadQueue(deps);
+		void mirrorWatchedEverywhere(
+			items.map((item) => ({ tmdb_id: item.tmdb_id, media_type: item.media_type, watched }))
+		);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not update watched status.');
 	} finally {
@@ -529,19 +603,23 @@ export async function bulkRemove(items: WatchlistItem[], deps: QueueActionDeps):
  * WatchlistItem's own interface minus `id` (see types.ts's own doc comment
  * on why the collab-only fields live there instead of a separate type) — so
  * this just strips the collab-only/queue-specific fields that don't carry
- * across identities and adds the rest, resetting watched_seasons since a
- * shared list's viewing progress is the group's, not necessarily the
- * caller's own.
+ * across identities and adds the rest. Season progress is per member on a
+ * shared list (#329), so the new queue row starts from this account's own
+ * `season_watch` entry when `myAccountId` is given — not from nothing, and
+ * never from anyone else's — and a watched mark of mine on the list comes
+ * along too.
  */
 export async function addCollectionItemToQueue(
 	item: CollectionItem,
-	deps: QueueActionDeps
+	deps: QueueActionDeps,
+	myAccountId?: string | null
 ): Promise<void> {
 	try {
 		const {
-			watch: _watch,
+			watch,
 			in_library: _inLibrary,
 			in_library_at: _inLibraryAt,
+			season_watch,
 			added_by_account_id: _addedBy,
 			queue_tags: _tags,
 			added_at: _addedAt,
@@ -549,9 +627,13 @@ export async function addCollectionItemToQueue(
 			updated_at: _updatedAt,
 			...rest
 		} = item;
-		const payload = { ...rest, watched_seasons: [] };
+		const payload = {
+			...rest,
+			watched_seasons: myAccountId ? [...(season_watch?.[myAccountId]?.seasons ?? [])] : []
+		};
+		let id: number | null = null;
 		try {
-			await addItem(payload);
+			id = (await addItem(payload))?.id ?? null;
 		} catch (e) {
 			if (!isConstraintError(e)) throw e;
 			// Same precedent as add-actions.ts's addAndPlace: identity is
@@ -562,9 +644,14 @@ export async function addCollectionItemToQueue(
 			// revive rather than a silent no-op (see reviveItem in db.ts).
 			const existing = await getItemByTmdbId(rest.tmdb_id, rest.media_type);
 			if (existing?.deleted_at) {
-				await reviveItem(existing.id, payload);
+				id = (await reviveItem(existing.id, payload))?.id ?? existing.id;
 			}
 		}
+		// Carry my own watched mark across (#337). A queue row that looks unwatched
+		// while my entry on a shared list says watched would be "reconciled" the
+		// wrong way — the queue is the source of truth — and clear that mark.
+		const myWatchedAt = myAccountId ? watch?.[myAccountId] : undefined;
+		if (id !== null && myWatchedAt) await setWatched(id, true, myWatchedAt);
 		await reloadQueue(deps);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not add this title to your queue.');

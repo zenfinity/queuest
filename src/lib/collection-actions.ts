@@ -27,6 +27,7 @@ import { isConstraintError } from './http';
 import { getOrAssignColor, getQueueColors, setQueueColor, sharedListColor } from './queue-colors';
 import { ensureKeypair } from './keypair';
 import { throwIfNotOk } from './http';
+import { apiFetch } from './api-fetch';
 import {
 	syncCollectionItems,
 	syncCollectionBallots,
@@ -36,7 +37,7 @@ import {
 	type BallotEntry
 } from './collection-sync';
 import { itemKey, hasActiveTag, soloTagMap, type WatchlistItem } from './types';
-import { getSyncStatus, restoreSyncState } from './sync';
+import { getSyncStatus, restoreSyncState, setAccountId } from './sync';
 
 export interface CollectionActionDeps {
 	setBusy: (busy: boolean) => void;
@@ -85,11 +86,47 @@ export async function openCollectionKey(wrappedKey: string): Promise<string> {
 	return unwrapKeyForMember(wrappedKey, priv);
 }
 
+/**
+ * This account's own user id — what per-member marks on shared items are keyed
+ * by. Looked up from the lists it already holds: the owner's id on any list it
+ * owns, otherwise its own row in a member roster. Resolved once and kept on the
+ * sync status (#337), so a later action doesn't pay a roster fetch per list.
+ * Null when signed out, or when it can't be told from the lists given.
+ */
+export async function getMyAccountId(
+	collections: SharedCollection[],
+	emailHint?: string
+): Promise<string | null> {
+	const known = getSyncStatus().accountId;
+	if (known) return known;
+
+	let id = collections.find((c) => c.role === 'owner')?.ownerUserId;
+	if (!id) {
+		let email = emailHint ?? getSyncStatus().email;
+		if (!email) {
+			await restoreSyncState();
+			email = getSyncStatus().email;
+		}
+		if (!email) return null;
+		const quiet: CollectionActionDeps = { setBusy: () => {}, setError: () => {} };
+		for (const collection of collections) {
+			id = (await listMembers(collection.id, quiet)).find((m) => m.email === email)?.userId;
+			if (id) break;
+		}
+	}
+	if (!id) return null;
+	// Only remember it when it's provably this device's signed-in account, not
+	// an email a caller supplied for someone else's lookup.
+	const signedIn = getSyncStatus().email;
+	if (signedIn && (emailHint === undefined || emailHint === signedIn)) setAccountId(id);
+	return id;
+}
+
 export async function listCollections(deps: CollectionActionDeps): Promise<SharedCollection[]> {
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await fetch('/api/collections');
+		const res = await apiFetch('/api/collections');
 		await throwIfNotOk(res);
 		const all = ((await res.json()) as { collections: SharedCollection[] }).collections;
 		// Lists the owner deleted: keep their titles as a plain personal list,
@@ -124,7 +161,7 @@ export async function createCollection(
 		const dek = await generateShareKey();
 		const wrappedKey = await wrapKeyForMember(dek, publicKey);
 
-		const res = await fetch('/api/collections', {
+		const res = await apiFetch('/api/collections', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ name, wrappedKey })
@@ -155,7 +192,7 @@ export async function createInvite(
 	try {
 		const dek = await openCollectionKey(collection.wrappedKey);
 
-		const res = await fetch(`/api/collections/${collection.id}/invites`, { method: 'POST' });
+		const res = await apiFetch(`/api/collections/${collection.id}/invites`, { method: 'POST' });
 		await throwIfNotOk(res);
 		const { token } = (await res.json()) as { token: string };
 
@@ -183,7 +220,7 @@ export async function listInvites(
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await fetch(`/api/collections/${collectionId}/invites`);
+		const res = await apiFetch(`/api/collections/${collectionId}/invites`);
 		await throwIfNotOk(res);
 		return ((await res.json()) as { invites: OutstandingInvite[] }).invites;
 	} catch (e) {
@@ -202,7 +239,7 @@ export async function revokeInvite(
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await fetch(
+		const res = await apiFetch(
 			`/api/collections/${collectionId}/invites?id=${encodeURIComponent(inviteId)}`,
 			{ method: 'DELETE' }
 		);
@@ -233,7 +270,7 @@ export async function joinCollection(
 		const publicKey = await ensureKeypair(personalDek);
 		const wrappedKey = await wrapKeyForMember(dek, publicKey);
 
-		const res = await fetch(`/api/collections/invites/${encodeURIComponent(token)}`, {
+		const res = await apiFetch(`/api/collections/invites/${encodeURIComponent(token)}`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ wrappedKey })
@@ -255,7 +292,7 @@ export async function listMembers(
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await fetch(`/api/collections/${collectionId}/members`);
+		const res = await apiFetch(`/api/collections/${collectionId}/members`);
 		await throwIfNotOk(res);
 		return ((await res.json()) as { members: CollectionMember[] }).members;
 	} catch (e) {
@@ -310,7 +347,7 @@ export async function removeMemberAndRotate(
 		// Re-encrypt the payload under the new key. An empty collection has no
 		// blob yet; a minimal ciphertext still needs writing so the stored
 		// generation matches the members' new keys.
-		const current = await fetch(`/api/collections/${collection.id}/blob`);
+		const current = await apiFetch(`/api/collections/${collection.id}/blob`);
 		await throwIfNotOk(current);
 		const currentBytes = await current.arrayBuffer();
 
@@ -328,7 +365,7 @@ export async function removeMemberAndRotate(
 			wrappedKeys[m.userId] = await wrapKeyForMember(newDek, m.publicKey as string);
 		}
 
-		const res = await fetch(`/api/collections/${collection.id}/members`, {
+		const res = await apiFetch(`/api/collections/${collection.id}/members`, {
 			method: 'DELETE',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ userId: removeUserId, blob: reencrypted, wrappedKeys })
@@ -379,7 +416,7 @@ export async function promoteCollection(
 		const dekB64 = await generateShareKey();
 		const wrappedKey = await wrapKeyForMember(dekB64, publicKey);
 
-		const res = await fetch('/api/collections', {
+		const res = await apiFetch('/api/collections', {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ name, wrappedKey })
@@ -407,16 +444,26 @@ export async function promoteCollection(
 /**
  * Reshapes a personal queue item for a collection blob. Two fields change
  * meaning in the move: `watched_at` is a single user's fact, so it becomes
- * this account's entry in the per-member `watch` map, and authorship is
- * recorded explicitly since a shared item can no longer be assumed to be the
+ * this account's entry in the per-member `watch` map (season progress moves the
+ * same way, into `season_watch`), and authorship is recorded explicitly since a shared item can no longer be assumed to be the
  * reader's own. The local `id` and `queue_tags` are dropped — a collection
  * item's identity is `tmdb_id`+`media_type`, and its grouping is the
  * collection itself, not whatever personal lists it also happens to sit in.
  */
 function toCollectionItem(item: WatchlistItem, accountId: string): CollectionItem {
-	const { id: _id, queue_tags: _tags, watched_at, in_library_at, ...rest } = item;
+	const { id: _id, queue_tags: _tags, watched_at, in_library_at, watched_seasons, ...rest } = item;
 	return {
 		...rest,
+		// The group-wide season array is retired (#329): progress is per member,
+		// in `season_watch`. Nothing reads this one any more.
+		watched_seasons: [],
+		...(watched_seasons.length > 0
+			? {
+					season_watch: {
+						[accountId]: { seasons: [...watched_seasons].sort((a, b) => a - b), at: nowIso() }
+					}
+				}
+			: {}),
 		watched_at,
 		watch: watched_at ? { [accountId]: watched_at } : {},
 		// Same move as watched_at: a personal "on my server" mark becomes this
@@ -506,6 +553,90 @@ export async function toggleCollectionWatched(
 	return setMyCollectionMark('watch', collection, current, item, myAccountId, watched, deps);
 }
 
+/**
+ * Sets or clears this account's own watch mark on several shared items in one
+ * write (#335). Only this account's entry on the chosen titles is touched, the
+ * same as toggling one (see setMyCollectionMark).
+ */
+export async function setCollectionWatchedMany(
+	collection: SharedCollection,
+	current: CollectionItem[],
+	targets: CollectionItem[],
+	myAccountId: string,
+	watched: boolean,
+	deps: CollectionActionDeps
+): Promise<CollectionItem[] | null> {
+	deps.setBusy(true);
+	deps.setError('');
+	try {
+		const dekB64 = await openCollectionKey(collection.wrappedKey);
+		const dek = await importDek(dekB64, false);
+		const chosen = new Set(targets.map((t) => itemKey(t)));
+		const now = nowIso();
+		return await syncCollectionItems(
+			collection.id,
+			dek,
+			current,
+			(merged) =>
+				merged.map((i) => {
+					if (!chosen.has(itemKey(i))) return i;
+					const watch = { ...(i.watch ?? {}) };
+					if (watched) watch[myAccountId] = now;
+					else delete watch[myAccountId];
+					return { ...i, watch };
+				}),
+			collection.memberDekVersion
+		);
+	} catch (e) {
+		deps.setError(e instanceof Error ? e.message : 'Could not save that. Try again.');
+		return null;
+	} finally {
+		deps.setBusy(false);
+	}
+}
+
+/**
+ * Sets this account's own season progress on one shared item (#329): the
+ * complete list of seasons it has watched, stamped now. Only this account's
+ * entry is written — the same per-account shape and the same reasoning as
+ * setMyCollectionMark — and an empty list is kept rather than deleted, since
+ * a newer stamp on "none" is what lets clearing win a merge against a stale
+ * copy.
+ */
+export async function setCollectionSeasons(
+	collection: SharedCollection,
+	current: CollectionItem[],
+	item: CollectionItem,
+	myAccountId: string,
+	seasons: number[],
+	deps: CollectionActionDeps
+): Promise<CollectionItem[] | null> {
+	deps.setBusy(true);
+	deps.setError('');
+	try {
+		const dekB64 = await openCollectionKey(collection.wrappedKey);
+		const dek = await importDek(dekB64, false);
+		const entry = { seasons: [...new Set(seasons)].sort((a, b) => a - b), at: nowIso() };
+		return await syncCollectionItems(
+			collection.id,
+			dek,
+			current,
+			(merged) =>
+				merged.map((i) =>
+					i.tmdb_id !== item.tmdb_id || i.media_type !== item.media_type
+						? i
+						: { ...i, season_watch: { ...(i.season_watch ?? {}), [myAccountId]: entry } }
+				),
+			collection.memberDekVersion
+		);
+	} catch (e) {
+		deps.setError(e instanceof Error ? e.message : 'Could not save that. Try again.');
+		return null;
+	} finally {
+		deps.setBusy(false);
+	}
+}
+
 /** Sets this account's own "On my media server" mark on one shared item. */
 export async function setCollectionInLibrary(
 	collection: SharedCollection,
@@ -534,11 +665,7 @@ export async function markSharedInLibrary(
 	let marked = 0;
 	for (const collection of await listCollections(quiet)) {
 		try {
-			// Same account-id lookup SharedListSection uses.
-			const myId =
-				collection.role === 'owner'
-					? collection.ownerUserId
-					: (await listMembers(collection.id, quiet)).find((m) => m.email === myEmail)?.userId;
+			const myId = await getMyAccountId([collection], myEmail);
 			if (!myId) continue;
 			const needsMark = (i: CollectionItem) =>
 				!i.deleted_at && !i.in_library?.[myId] && isInLibrary(i);
@@ -665,7 +792,7 @@ export async function renameSharedCollection(
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await fetch(`/api/collections/${collection.id}`, {
+		const res = await apiFetch(`/api/collections/${collection.id}`, {
 			method: 'PATCH',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ name })
@@ -694,7 +821,7 @@ export async function setSharedCollectionColor(
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await fetch(`/api/collections/${collection.id}`, {
+		const res = await apiFetch(`/api/collections/${collection.id}`, {
 			method: 'PATCH',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({ color })
@@ -784,17 +911,28 @@ export async function removeItemFromSharedCollection(
 	item: CollectionItem,
 	deps: CollectionActionDeps
 ): Promise<CollectionItem[] | null> {
+	return removeItemsFromSharedCollection(collection, current, [item], deps);
+}
+
+/** Removes several items from a shared collection in one write (#335) — the same
+ * owner-only-in-the-UI rule as removing one. */
+export async function removeItemsFromSharedCollection(
+	collection: SharedCollection,
+	current: CollectionItem[],
+	targets: CollectionItem[],
+	deps: CollectionActionDeps
+): Promise<CollectionItem[] | null> {
 	deps.setBusy(true);
 	deps.setError('');
 	try {
 		const dekB64 = await openCollectionKey(collection.wrappedKey);
 		const dek = await importDek(dekB64, false);
+		const gone = new Set(targets.map((t) => itemKey(t)));
 		return await syncCollectionItems(
 			collection.id,
 			dek,
 			current,
-			(merged) =>
-				merged.filter((i) => i.tmdb_id !== item.tmdb_id || i.media_type !== item.media_type),
+			(merged) => merged.filter((i) => !gone.has(itemKey(i))),
 			collection.memberDekVersion
 		);
 	} catch (e) {
@@ -852,6 +990,7 @@ export async function keepTitlesAsPersonalList(
 		const {
 			watch,
 			in_library,
+			season_watch,
 			in_library_at: _inLibraryAt,
 			added_by_account_id: _addedBy,
 			queue_tags: _tags,
@@ -861,12 +1000,12 @@ export async function keepTitlesAsPersonalList(
 			deleted_at: _deletedAt,
 			...rest
 		} = item;
-		// Season progress on a shared list is the group's, not necessarily
-		// this person's, so new personal copies start fresh (same as the
-		// "Copy to my queue" drop action, addCollectionItemToQueue).
+		// Season progress on a shared list is per member (#329): a new personal
+		// copy starts from this account's own entry, never anyone else's (same as
+		// the "Copy to my queue" drop action, addCollectionItemToQueue).
 		const payload = {
 			...rest,
-			watched_seasons: [],
+			watched_seasons: myId ? [...(season_watch?.[myId]?.seasons ?? [])] : [],
 			queue_tags: soloTagMap(listName, nowIso())
 		};
 		let id: number;
@@ -896,7 +1035,7 @@ export async function keepTitlesAsPersonalList(
 }
 
 async function leaveMembership(collectionId: string): Promise<void> {
-	const res = await fetch(`/api/collections/${encodeURIComponent(collectionId)}/membership`, {
+	const res = await apiFetch(`/api/collections/${encodeURIComponent(collectionId)}/membership`, {
 		method: 'DELETE'
 	});
 	await throwIfNotOk(res);
@@ -945,7 +1084,7 @@ export async function deleteSharedCollection(
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await fetch(`/api/collections/${encodeURIComponent(collection.id)}`, {
+		const res = await apiFetch(`/api/collections/${encodeURIComponent(collection.id)}`, {
 			method: 'DELETE'
 		});
 		await throwIfNotOk(res);

@@ -41,8 +41,8 @@ describe('the synced/local key partition', () => {
 		expect(overlap).toEqual([]);
 	});
 
-	it('covers exactly the 16 real sq: keys', () => {
-		expect(SYNCED_KEYS.length + LOCAL_KEYS.length).toBe(16);
+	it('covers exactly the 17 real sq: keys', () => {
+		expect(SYNCED_KEYS.length + LOCAL_KEYS.length).toBe(17);
 	});
 
 	it('every sq: string literal in the source tree belongs to exactly one set', () => {
@@ -524,6 +524,78 @@ describe('watch / added_by_account_id (#188 — collection blob fields)', () => 
 	it('rejects a malformed added_by_account_id rather than passing it through', () => {
 		const result = deserializeAppState(backupWith({ added_by_account_id: 'has spaces!' }));
 		expect(result.items[0].added_by_account_id).toBeUndefined();
+	});
+});
+
+describe('season_watch (#329 — per-member season progress)', () => {
+	function parse(season_watch: unknown) {
+		const result = deserializeAppState({
+			version: APP_STATE_VERSION,
+			items: [
+				{
+					tmdb_id: 1,
+					media_type: 'tv',
+					title: 'T',
+					poster_path: null,
+					overview: null,
+					providers: [],
+					runtime_minutes: 45,
+					seasons: [],
+					watched_seasons: [],
+					added_at: '2026-01-01T00:00:00Z',
+					watched_at: null,
+					season_watch
+				}
+			],
+			prefs: {}
+		});
+		return result.items[0].season_watch;
+	}
+	const AT = '2026-08-01T00:00:00.000Z';
+
+	it('round-trips a valid map, sorting and de-duplicating the seasons', () => {
+		expect({ ...parse({ 'account-1': { seasons: [3, 1, 3, 2], at: AT } }) }).toEqual({
+			'account-1': { seasons: [1, 2, 3], at: AT }
+		});
+	});
+
+	it('keeps an empty list: it is how clearing progress is recorded', () => {
+		expect({ ...parse({ 'account-1': { seasons: [], at: AT } }) }).toEqual({
+			'account-1': { seasons: [], at: AT }
+		});
+	});
+
+	it('drops entries with no valid stamp or no season list', () => {
+		const out = parse({
+			'account-1': { seasons: [1], at: 'not-a-date' },
+			'account-2': { seasons: 'x', at: AT },
+			'account-3': { seasons: [2], at: AT }
+		});
+		expect(Object.keys({ ...out })).toEqual(['account-3']);
+	});
+
+	it('filters season numbers to whole numbers in range', () => {
+		const out = parse({ 'account-1': { seasons: [0, 1.5, -1, 2, 1001, 'x', null, 3], at: AT } });
+		expect(out!['account-1'].seasons).toEqual([0, 2, 3]);
+	});
+
+	it('rejects dangerous or malformed account keys and a non-object map', () => {
+		expect(parse({ __proto__: { seasons: [1], at: AT } })).toBeUndefined();
+		expect(parse({ constructor: { seasons: [1], at: AT } })).toBeUndefined();
+		expect(parse({ 'bad key!': { seasons: [1], at: AT } })).toBeUndefined();
+		expect(parse([{ seasons: [1], at: AT }])).toBeUndefined();
+		expect(parse('nope')).toBeUndefined();
+	});
+
+	it('caps how many accounts and seasons one payload can carry', () => {
+		const many = Object.fromEntries(
+			Array.from({ length: 80 }, (_, i) => [`a${i}`, { seasons: [1], at: AT }])
+		);
+		expect(Object.keys({ ...parse(many) })).toHaveLength(50);
+		const longList = Array.from({ length: 300 }, (_, i) => i);
+		expect(
+			parse({ 'account-1': { seasons: longList, at: AT } })!['account-1'].seasons
+		).toHaveLength(100);
 	});
 });
 

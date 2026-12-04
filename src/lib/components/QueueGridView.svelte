@@ -10,6 +10,8 @@
 	import { queueControls } from '$lib/queue-controls.svelte';
 	import type { ItemChips } from '$lib/queue-actions';
 	import { dragSession, endDragSession } from '$lib/drag-session.svelte';
+	import { account } from '$lib/account.svelte';
+	import { memberColor } from '$lib/queue-colors';
 	import DragHandle from './DragHandle.svelte';
 
 	let {
@@ -20,13 +22,23 @@
 		selectMode = false,
 		selected = new Set<number>(),
 		dragBusy = false,
+		compact = false,
 		onToggle,
 		onRemove,
+		removeLabel = 'Remove',
 		onOpenDetail,
 		onToggleSelect,
 		onReorder,
 		onDragStart,
-		seasonPicker
+		seasonPicker,
+		handleColor,
+		handleTitle,
+		highlight,
+		badge,
+		metaExtra,
+		actionsBefore,
+		removeAction,
+		libraryTitle = 'On your media server'
 	}: {
 		items: WatchlistItem[];
 		budgetHours: number;
@@ -42,8 +54,14 @@
 		 * otherwise always available (handles are persistent, not gated to
 		 * any particular sort mode — picking one up switches to Rank). */
 		dragBusy?: boolean;
+		/** Tighter gap between columns on phones (gap-2, not gap-3) — for list cards
+		 * that already give up width to a border and padding (#338). */
+		compact?: boolean;
 		onToggle: (item: WatchlistItem) => Promise<void>;
 		onRemove: (item: WatchlistItem) => Promise<void>;
+		/** What the ✕ button is called for assistive tech and the tooltip — a list
+		 * page passes "Remove from {list}" since there ✕ only unlists (#330). */
+		removeLabel?: string;
 		onOpenDetail: (item: WatchlistItem) => void;
 		onToggleSelect?: (item: WatchlistItem) => void;
 		/** Fires once a drag gesture settles, with the full new order. */
@@ -55,10 +73,36 @@
 		 * snapshotSortOrderLocally), and to populate the drop-zone action bar
 		 * (drag-session.svelte.ts) with actions bound to this item. */
 		onDragStart?: (id: number) => void;
-		seasonPicker: Snippet<[WatchlistItem]>;
+		/** The season chips row; surfaces without season progress omit it. */
+		seasonPicker?: Snippet<[WatchlistItem]>;
+		/** Extras a surface can add without forking the card (#334). All optional;
+		 * the queue and personal lists pass none of them. The shared-list page
+		 * uses them for what only a shared list has: the member-color edge and
+		 * "Added by" tooltip, the New badge, watcher avatars, the ☆ ranking
+		 * button, and an owner-only two-tap ✕. */
+		/** Whose card this is, as the color of its drag handle (#338). Defaults to
+		 * your own member color; a shared list passes the member who added the title. */
+		handleColor?: (item: WatchlistItem) => string | null;
+		/** Tooltip for the drag handle, e.g. "Added by …". */
+		handleTitle?: (item: WatchlistItem) => string | undefined;
+		/** Rings the card (e.g. activity since you last looked). */
+		highlight?: (item: WatchlistItem) => boolean;
+		/** A small badge: over the poster's corner in the grid, beside the title in the list. */
+		badge?: Snippet<[WatchlistItem, 'grid' | 'row']>;
+		/** Appended to the type/providers row (e.g. who has watched it). */
+		metaExtra?: Snippet<[WatchlistItem]>;
+		/** Buttons placed before Watched in the action row. */
+		actionsBefore?: Snippet<[WatchlistItem]>;
+		/** Replaces the ✕ button entirely (it can render nothing). */
+		removeAction?: Snippet<[WatchlistItem]>;
+		/** Tooltip for the 📀 icon; defaults to "On your media server". */
+		libraryTitle?: string;
 	} = $props();
 
 	let libraryPopupId: number | null = $state(null);
+	// Your own member color, for handles with no other owner (the queue, personal
+	// lists). Null with sync off, so the handle stays plain gray.
+	let ownColor = $derived(account.id ? memberColor(account.id) : null);
 
 	// Local mirror for the drag zone (#231) — svelte-dnd-action needs a plain
 	// array it can reorder live during a drag via onconsider, before anything
@@ -158,6 +202,7 @@
 				>✓ Watched</span
 			>
 		{/if}
+		{#if badge}{@render badge(item, 'grid')}{/if}
 	</button>
 	<div class="flex flex-1 flex-col gap-2 p-2.5 sm:p-3">
 		<p class="line-clamp-2 text-sm font-medium leading-tight">{item.title}</p>
@@ -178,16 +223,14 @@
 				{formatRuntime(remainingRuntime(item), item.media_type)}
 			</span>
 		</div>
-		{@render seasonPicker(item)}
+		{#if seasonPicker}{@render seasonPicker(item)}{/if}
 		<!-- Type chip + providers -->
 		<div class="flex flex-wrap items-center gap-1">
 			<span class="rounded bg-gray-100 px-1 py-0.5 text-[11px] dark:bg-gray-800">
 				{item.media_type === 'movie' ? '🎬' : '📺'}
 			</span>
 			{#if item.notes}<span class="text-sm leading-none" title="Has a note">📝</span>{/if}
-			{#if item.in_library_at}<span class="text-sm leading-none" title="On your media server"
-					>📀</span
-				>{/if}
+			{#if item.in_library_at}<span class="text-sm leading-none" title={libraryTitle}>📀</span>{/if}
 			{#each item.providers.slice(0, 4) as p (p.provider_id)}
 				<img
 					src="{TMDB_IMG}/w92{p.logo_path}"
@@ -241,6 +284,7 @@
 					</div>
 				{/if}
 			{/if}
+			{#if metaExtra}{@render metaExtra(item)}{/if}
 		</div>
 		<!-- List chips (#274 PR2) — personal (filled) and shared-derived
 		     (outlined) rendered as visually distinct clusters, since a
@@ -282,6 +326,7 @@
 		{/if}
 		{#if !selectMode}
 			<div class="mt-auto flex gap-1.5 pt-1">
+				{#if actionsBefore}{@render actionsBefore(item)}{/if}
 				<button
 					class="flex-1 rounded-md bg-gray-100 py-1 text-xs font-medium transition-colors hover:bg-gray-200 disabled:opacity-40 dark:bg-gray-800 dark:hover:bg-gray-700"
 					disabled={busy.has(item.id)}
@@ -292,20 +337,30 @@
 				>
 					{item.watched_at ? 'Unwatch' : '✓ Watched'}
 				</button>
-				<button
-					class="rounded-md bg-gray-100 px-2 py-1 text-xs text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400"
-					disabled={busy.has(item.id)}
-					onclick={(e) => {
-						e.stopPropagation();
-						onRemove(item);
-					}}
-					aria-label="Remove">✕</button
-				>
+				{#if removeAction}
+					{@render removeAction(item)}
+				{:else}
+					<button
+						class="rounded-md bg-gray-100 px-2 py-1 text-xs text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400"
+						disabled={busy.has(item.id)}
+						onclick={(e) => {
+							e.stopPropagation();
+							onRemove(item);
+						}}
+						aria-label={removeLabel}
+						title={removeLabel}>✕</button
+					>
+				{/if}
 			</div>
 		{/if}
 	</div>
 	{#if !selectMode}
-		<DragHandle variant="card" label={item.title} />
+		<DragHandle
+			variant="card"
+			label={item.title}
+			color={handleColor ? handleColor(item) : ownColor}
+			title={handleTitle?.(item)}
+		/>
 	{/if}
 {/snippet}
 
@@ -320,7 +375,9 @@
      at once: it's the layout container needed anyway, and now it has an
      actual rect to hit-test against. -->
 <div
-	class="grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+	class="grid grid-cols-2 sm:gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 {compact
+		? 'gap-2'
+		: 'gap-3'}"
 	use:dragHandleZone={{
 		items: dndItems,
 		// Deliberately NOT the same flipDurationMs passed to animate:flip
@@ -356,7 +413,9 @@
 			class="flex flex-col rounded-xl bg-white ring-1 ring-gray-200 dark:bg-gray-900 dark:ring-0 cursor-pointer {selectMode &&
 			selected.has(item.id)
 				? '!ring-2 !ring-orange-500'
-				: ''}"
+				: highlight?.(item)
+					? '!ring-2 !ring-orange-400/70'
+					: ''}"
 			onclick={(e) => {
 				e.stopPropagation();
 				if (selectMode) onToggleSelect?.(item);

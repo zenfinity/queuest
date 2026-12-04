@@ -5,6 +5,32 @@
 	--breakpoint-xs: 375px;
 }
 
+/* Member colors (#338): the color a list member's titles carry on the drag
+   handle, and their dot in the "Added by" legend. Their own palette, brighter
+   than the list colors', since a glyph is small: 600 shades on light, 400 on
+   dark, in the same hue order as the list palette (so a member's hue doesn't
+   change). Variables rather than hex so the swap follows the theme with no JS. */
+:root {
+	--member-0: #dc2626;
+	--member-1: #ea580c;
+	--member-2: #ca8a04;
+	--member-3: #16a34a;
+	--member-4: #0891b2;
+	--member-5: #2563eb;
+	--member-6: #7c3aed;
+	--member-7: #db2777;
+}
+.dark {
+	--member-0: #f87171;
+	--member-1: #fb923c;
+	--member-2: #facc15;
+	--member-3: #4ade80;
+	--member-4: #22d3ee;
+	--member-5: #60a5fa;
+	--member-6: #a78bfa;
+	--member-7: #f472b6;
+}
+
 /* Repeated presentational patterns (#194), collapsed with Tailwind v4's
    @utility directive rather than @apply on a plain class — @utility
    registers a real utility, so it composes correctly with variants

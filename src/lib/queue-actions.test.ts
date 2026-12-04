@@ -2,6 +2,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { WatchlistItem } from './types';
 import { makeItem } from './test-fixtures';
 
+const mirrorWatchedEverywhere = vi.fn();
+vi.mock('./watched-mirror', () => ({
+	mirrorWatchedEverywhere: (...args: unknown[]) => mirrorWatchedEverywhere(...args)
+}));
+
 const getAll = vi.fn();
 const addItem = vi.fn();
 const setWatched = vi.fn();
@@ -41,6 +46,9 @@ const {
 	sortByRank,
 	sortByField,
 	filterByService,
+	visibleInList,
+	buildItemChips,
+	summarizeList,
 	addItemToCollection,
 	removeItemFromCollection,
 	clearItemCollections,
@@ -80,6 +88,7 @@ function makeDeps() {
 }
 
 beforeEach(() => {
+	mirrorWatchedEverywhere.mockReset();
 	getAll.mockReset();
 	addItem.mockReset();
 	setWatched.mockReset();
@@ -132,6 +141,32 @@ describe('toggleWatched', () => {
 		expect(onSuccess).toHaveBeenCalledOnce();
 		expect(state.items[0].watched_at).not.toBeNull();
 		expect(state.busy.has(5)).toBe(false); // cleared even though busy was set mid-flight
+	});
+
+	it('mirrors the new state onto the shared lists that have the title (#337)', async () => {
+		const { deps } = makeDeps();
+		const item = makeItem({ id: 5, tmdb_id: 42, media_type: 'tv', watched_at: null });
+		setWatched.mockResolvedValue(undefined);
+		getAll.mockResolvedValue([]);
+
+		await toggleWatched(item, deps);
+		expect(mirrorWatchedEverywhere).toHaveBeenLastCalledWith([
+			{ tmdb_id: 42, media_type: 'tv', watched: true }
+		]);
+
+		await toggleWatched({ ...item, watched_at: '2026-01-01T00:00:00.000Z' }, deps);
+		expect(mirrorWatchedEverywhere).toHaveBeenLastCalledWith([
+			{ tmdb_id: 42, media_type: 'tv', watched: false }
+		]);
+	});
+
+	it('does not mirror a change that failed to save locally', async () => {
+		const { deps } = makeDeps();
+		setWatched.mockRejectedValue(new Error('storage full'));
+
+		await toggleWatched(makeItem({ id: 5 }), deps);
+
+		expect(mirrorWatchedEverywhere).not.toHaveBeenCalled();
 	});
 
 	it('sets an error and still clears busy state when setWatched throws', async () => {
@@ -227,6 +262,28 @@ describe('toggleSeasonProgress', () => {
 		expect(updateShowProgress).toHaveBeenCalledWith(2, [1]);
 		expect(getAll).toHaveBeenCalledOnce();
 		expect(state.items).toEqual(reloaded);
+	});
+
+	it('mirrors the new season list onto the shared lists that have the title (#329)', async () => {
+		const { deps } = makeDeps();
+		const item = makeItem({ id: 2, tmdb_id: 55, media_type: 'tv', watched_seasons: [1] });
+		updateShowProgress.mockResolvedValue(undefined);
+		getAll.mockResolvedValue([]);
+
+		await toggleSeasonProgress(item, 2, deps);
+
+		expect(mirrorWatchedEverywhere).toHaveBeenCalledWith([
+			{ tmdb_id: 55, media_type: 'tv', seasons: [1, 2] }
+		]);
+	});
+
+	it('does not mirror a season change that failed to save locally', async () => {
+		const { deps } = makeDeps();
+		updateShowProgress.mockRejectedValue(new Error('write failed'));
+
+		await toggleSeasonProgress(makeItem({ id: 2, media_type: 'tv' }), 1, deps);
+
+		expect(mirrorWatchedEverywhere).not.toHaveBeenCalled();
 	});
 
 	it('surfaces a failure as an error message', async () => {
@@ -397,6 +454,91 @@ describe('filterByService', () => {
 		expect(
 			filterByService([withA, withB, noProviders], 'not-subscribed', new Set([1])).map((i) => i.id)
 		).toEqual([2]);
+	});
+});
+
+describe('buildItemChips (#333)', () => {
+	const AT = '2026-01-01T00:00:00.000Z';
+	const item = makeItem({
+		queue_tags: { Drama: { at: AT }, Comedy: { at: AT }, Gone: { at: AT, deleted: true } }
+	});
+	const colors = { Drama: '#111111' };
+	const shared = [
+		{ id: 's1', name: 'Movie night', color: '#222222' },
+		{ id: 's2', name: 'Date night', color: '#333333' }
+	];
+
+	it('lists active personal lists (with a fallback color) and shared lists, as separate clusters', () => {
+		const chips = buildItemChips(item, shared, colors);
+		expect(chips.personal).toEqual([
+			{ name: 'Drama', color: '#111111' },
+			{ name: 'Comedy', color: '#f97316' }
+		]);
+		expect(chips.shared).toEqual([
+			{ name: 'Movie night', color: '#222222' },
+			{ name: 'Date night', color: '#333333' }
+		]);
+	});
+
+	it('leaves out the list the card is being shown in', () => {
+		const chips = buildItemChips(item, shared, colors, { personal: 'Drama', sharedId: 's1' });
+		expect(chips.personal.map((c) => c.name)).toEqual(['Comedy']);
+		expect(chips.shared.map((c) => c.name)).toEqual(['Date night']);
+	});
+
+	it('a title that is not in the queue has no personal chips', () => {
+		const chips = buildItemChips(null, shared, colors);
+		expect(chips.personal).toEqual([]);
+		expect(chips.shared).toHaveLength(2);
+	});
+});
+
+describe('visibleInList / summarizeList (#331)', () => {
+	const AT = '2026-01-01T00:00:00.000Z';
+	const provider = { provider_id: 1, provider_name: 'A', logo_path: '' };
+	const view = {
+		showWatched: true,
+		serviceFilter: 'all' as const,
+		subscribedIds: new Set<number>()
+	};
+	const items = [
+		makeItem({ id: 1, queue_tags: { Drama: { at: AT } }, runtime_minutes: 100 }),
+		makeItem({
+			id: 2,
+			queue_tags: { Drama: { at: AT } },
+			runtime_minutes: 50,
+			watched_at: '2026-02-01T00:00:00.000Z'
+		}),
+		makeItem({ id: 3, queue_tags: { Other: { at: AT } }, runtime_minutes: 70 }),
+		makeItem({
+			id: 4,
+			queue_tags: { Drama: { at: AT } },
+			runtime_minutes: 30,
+			providers: [provider]
+		})
+	];
+
+	it('returns only the titles tagged with the list', () => {
+		expect(visibleInList(items, 'Drama', view).map((i) => i.id)).toEqual([1, 2, 4]);
+	});
+
+	it('leaves watched titles out when they are hidden, so the header stops counting them', () => {
+		const hidden = visibleInList(items, 'Drama', { ...view, showWatched: false });
+		expect(hidden.map((i) => i.id)).toEqual([1, 4]);
+		expect(summarizeList(hidden)).toEqual({ count: 2, runtime: 130 });
+	});
+
+	it('applies the service filter', () => {
+		const subscribed = visibleInList(items, 'Drama', {
+			...view,
+			serviceFilter: 'subscribed',
+			subscribedIds: new Set([1])
+		});
+		expect(subscribed.map((i) => i.id)).toEqual([4]);
+	});
+
+	it('summarizes an empty list as zero', () => {
+		expect(summarizeList([])).toEqual({ count: 0, runtime: 0 });
 	});
 });
 
@@ -720,6 +862,24 @@ describe('bulkSetWatched', () => {
 		expect(getAll).toHaveBeenCalledTimes(1);
 	});
 
+	it('mirrors every selected title onto the shared lists in one pass (#337)', async () => {
+		const { deps } = makeDeps();
+		const items = [
+			makeItem({ id: 1, tmdb_id: 10, media_type: 'movie' }),
+			makeItem({ id: 2, tmdb_id: 20, media_type: 'tv' })
+		];
+		setWatched.mockResolvedValue(undefined);
+		getAll.mockResolvedValue([]);
+
+		await bulkSetWatched(items, false, deps);
+
+		expect(mirrorWatchedEverywhere).toHaveBeenCalledOnce();
+		expect(mirrorWatchedEverywhere).toHaveBeenCalledWith([
+			{ tmdb_id: 10, media_type: 'movie', watched: false },
+			{ tmdb_id: 20, media_type: 'tv', watched: false }
+		]);
+	});
+
 	it('surfaces an error and still clears busy state', async () => {
 		const { state, deps } = makeDeps();
 		const items = [makeItem({ id: 5 })];
@@ -807,6 +967,85 @@ describe('addCollectionItemToQueue', () => {
 		expect(state.error).toBe('');
 		expect(reviveItem).not.toHaveBeenCalled();
 		expect(getAll).toHaveBeenCalledOnce();
+	});
+
+	it('seeds the new queue row from my own season_watch entry, never anyone else’s (#329)', async () => {
+		const { deps } = makeDeps();
+		const collectionItem = makeCollectionItem({
+			tmdb_id: 43,
+			media_type: 'tv',
+			watched_seasons: [9], // the retired group array: must not be used
+			season_watch: {
+				me: { seasons: [1, 2], at: '2026-01-02T00:00:00.000Z' },
+				other: { seasons: [3, 4], at: '2026-01-02T00:00:00.000Z' }
+			}
+		});
+		addItem.mockResolvedValue({ id: 9 });
+		getAll.mockResolvedValue([]);
+
+		await addCollectionItemToQueue(collectionItem, deps, 'me');
+
+		const passed = addItem.mock.calls[0][0];
+		expect(passed.watched_seasons).toEqual([1, 2]);
+		expect(passed).not.toHaveProperty('season_watch');
+	});
+
+	it('carries my own watched mark into the new queue row, so the reconcile does not clear it (#337)', async () => {
+		const { deps } = makeDeps();
+		const collectionItem = makeCollectionItem({
+			tmdb_id: 44,
+			watch: {
+				me: '2026-01-02T00:00:00.000Z',
+				other: '2026-01-03T00:00:00.000Z'
+			}
+		});
+		addItem.mockResolvedValue({ id: 9 });
+		getAll.mockResolvedValue([]);
+
+		await addCollectionItemToQueue(collectionItem, deps, 'me');
+
+		expect(setWatched).toHaveBeenCalledWith(9, true, '2026-01-02T00:00:00.000Z');
+	});
+
+	it('carries it through the revive path too, and carries nothing without my mark', async () => {
+		const { deps } = makeDeps();
+		const watchedByMe = makeCollectionItem({
+			tmdb_id: 45,
+			watch: { me: '2026-01-02T00:00:00.000Z' }
+		});
+		addItem.mockRejectedValue(new DOMException('dup', 'ConstraintError'));
+		getItemByTmdbId.mockResolvedValue({
+			id: 7,
+			tmdb_id: 45,
+			media_type: 'movie',
+			deleted_at: '2024-01-01T00:00:00.000Z'
+		});
+		reviveItem.mockResolvedValue({ id: 7 });
+		getAll.mockResolvedValue([]);
+
+		await addCollectionItemToQueue(watchedByMe, deps, 'me');
+		expect(setWatched).toHaveBeenCalledWith(7, true, '2026-01-02T00:00:00.000Z');
+
+		setWatched.mockClear();
+		await addCollectionItemToQueue(makeCollectionItem({ watch: { other: 'x' } }), deps, 'me');
+		await addCollectionItemToQueue(watchedByMe, deps); // no account id
+		expect(setWatched).not.toHaveBeenCalled();
+	});
+
+	it('starts from nothing when there is no account id or no entry of mine', async () => {
+		const { deps } = makeDeps();
+		const collectionItem = makeCollectionItem({
+			media_type: 'tv',
+			season_watch: { other: { seasons: [3], at: '2026-01-02T00:00:00.000Z' } }
+		});
+		addItem.mockResolvedValue({ id: 9 });
+		getAll.mockResolvedValue([]);
+
+		await addCollectionItemToQueue(collectionItem, deps);
+		await addCollectionItemToQueue(collectionItem, deps, 'me');
+
+		expect(addItem.mock.calls[0][0].watched_seasons).toEqual([]);
+		expect(addItem.mock.calls[1][0].watched_seasons).toEqual([]);
 	});
 
 	it('revives a tombstoned (previously removed) row instead of leaving it deleted', async () => {

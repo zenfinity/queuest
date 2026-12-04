@@ -11,7 +11,8 @@
 // second tombstone-and-replace machinery to keep in sync with sync.ts's, and
 // merge correctness that's easy to state because there is no local cache to
 // go stale. Worth revisiting if offline collection editing is ever wanted.
-import { itemKey, type WatchlistItem } from './types';
+import { itemKey, type WatchlistItem, type SeasonWatchEntry } from './types';
+import { apiFetch } from './api-fetch';
 import { parseBackupItemPublic, type BackupItem } from './app-state';
 import { decryptBytesWithDek, encryptBytesWithDek } from './crypto';
 import { gzip, gunzip } from './gzip';
@@ -49,6 +50,29 @@ export function mergeCollectionWatch(
 	return merged;
 }
 
+/**
+ * Per-account season progress (#329), merged the way mergeCollectionBallots
+ * merges ballots: per account, whichever side's entry is newer wins whole. A
+ * member's seasons are one set of facts about them, and only they (on their
+ * own devices) ever write their entry, so "newer replaces older" is right —
+ * and unlike a union, clearing a season sticks. Equal stamps keep the local
+ * side. Other accounts' entries pass through untouched.
+ */
+export function mergeCollectionSeasonWatch(
+	local: Record<string, SeasonWatchEntry> | undefined,
+	remote: Record<string, SeasonWatchEntry> | undefined
+): Record<string, SeasonWatchEntry> | undefined {
+	if (!local) return remote;
+	if (!remote) return local;
+	const merged: Record<string, SeasonWatchEntry> = Object.create(null);
+	for (const key of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+		const l = local[key];
+		const r = remote[key];
+		merged[key] = !l ? r : !r ? l : r.at > l.at ? r : l;
+	}
+	return merged;
+}
+
 type MergeCandidate = BackupItem;
 
 /**
@@ -80,6 +104,7 @@ export function mergeCollectionItem(
 
 	const watch = mergeCollectionWatch(local.watch, remote.watch);
 	const in_library = mergeCollectionWatch(local.in_library, remote.in_library);
+	const season_watch = mergeCollectionSeasonWatch(local.season_watch, remote.season_watch);
 	const added_by_account_id = local.added_by_account_id ?? remote.added_by_account_id ?? null;
 
 	return {
@@ -88,6 +113,7 @@ export function mergeCollectionItem(
 		watched_seasons,
 		...(watch ? { watch } : {}),
 		...(in_library ? { in_library } : {}),
+		...(season_watch ? { season_watch } : {}),
 		added_by_account_id
 	};
 }
@@ -197,6 +223,29 @@ interface PulledCollectionBlob {
 }
 
 /**
+ * The blob format this build writes (#336). Sent on every blob PUT; the server
+ * refuses a write below the list's minimum, and the first write at a higher
+ * number raises that minimum. Bump it only for a change an older build would
+ * *strip* when it re-parses and pushes the list (a new field on shared items,
+ * say) — not for every release, since every bump makes members on older builds
+ * reload before they can edit again. The refused build loses nothing: it can
+ * still view the list, and its write is rejected before anything is stored.
+ */
+export const COLLECTION_FORMAT = 2;
+
+/**
+ * The server refused a write because the list has moved to a newer blob format
+ * than this build writes (426). No retry will help; reloading to pick up the
+ * newer build will.
+ */
+export class CollectionUpdateRequiredError extends Error {
+	constructor() {
+		super('This list was updated by a newer version of Queuest. Reload to keep editing it.');
+		this.name = 'CollectionUpdateRequiredError';
+	}
+}
+
+/**
  * A stale-key 409 ("Key rotated") is distinct from a version conflict: no
  * amount of retrying the same push will fix it, because the ciphertext is
  * encrypted under a DEK generation the server has moved past. The caller
@@ -228,7 +277,7 @@ async function pullCollectionBlob(
 	dek: CryptoKey,
 	expectedDekVersion?: number
 ): Promise<PulledCollectionBlob> {
-	const res = await fetch(collectionBlobUrl(collectionId), { credentials: 'same-origin' });
+	const res = await apiFetch(collectionBlobUrl(collectionId), { credentials: 'same-origin' });
 	if (!res.ok) throw new Error(`Collection sync GET failed: ${res.status}`);
 
 	const version = Number(res.headers.get('X-Sync-Version') ?? '0');
@@ -281,12 +330,19 @@ async function pushCollectionBlob(
 	const compressed = await gzip(new TextEncoder().encode(payload));
 	const ciphertext = await encryptBytesWithDek(compressed, dek);
 
-	const res = await fetch(`${collectionBlobUrl(collectionId)}?version=${expectedVersion}`, {
+	const res = await apiFetch(`${collectionBlobUrl(collectionId)}?version=${expectedVersion}`, {
 		method: 'PUT',
 		credentials: 'same-origin',
-		headers: { 'Content-Type': 'application/octet-stream' },
+		headers: {
+			'Content-Type': 'application/octet-stream',
+			'X-Collection-Format': String(COLLECTION_FORMAT)
+		},
 		body: ciphertext
 	});
+	if (res.status === 426) {
+		reportFailure('collection_format_refused');
+		throw new CollectionUpdateRequiredError();
+	}
 	if (res.status === 409) {
 		const body = (await res.json().catch(() => ({}))) as { error?: string };
 		if (/rotated/i.test(body.error ?? '')) {

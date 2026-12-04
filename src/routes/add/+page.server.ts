@@ -1,13 +1,8 @@
 import type { PageServerLoad } from './$types';
 import type { SearchResult } from '$lib/types';
-import {
-	searchMulti,
-	searchPerson,
-	getPersonCombinedCredits,
-	hydrateMedia,
-	SEARCH_RESULTS_CAP
-} from '$lib/tmdb';
+import { searchMulti, searchPerson, getPersonCombinedCredits, SEARCH_RESULTS_CAP } from '$lib/tmdb';
 import { env } from '$env/dynamic/private';
+import { hydrateSearchResult } from '$lib/server/search-hydrate';
 
 // How many of a matched person's credits to hydrate — each one costs the same
 // two TMDB calls a title search result does, so this is capped well below
@@ -24,25 +19,12 @@ export interface PersonResults {
 	results: SearchResult[];
 }
 
-async function hydrate(item: Record<string, unknown>, apiKey: string): Promise<SearchResult> {
-	const id = item.id as number;
-	const mediaType = item.media_type as 'movie' | 'tv';
-	const media = await hydrateMedia(id, mediaType, apiKey);
-	const dateStr = (item.release_date ?? item.first_air_date ?? '') as string;
-	return {
-		id,
-		media_type: mediaType,
-		title: (item.title ?? item.name) as string,
-		poster_path: (item.poster_path as string) ?? null,
-		overview: (item.overview as string) ?? '',
-		year: dateStr.slice(0, 4) || null,
-		...media
-	};
-}
+const hydrate = hydrateSearchResult;
 
 export const load: PageServerLoad = async ({ url }) => {
 	const query = url.searchParams.get('q')?.trim() ?? '';
-	if (!query) return { results: [] as SearchResult[], query: '', error: null, person: null };
+	if (!query)
+		return { results: [] as SearchResult[], query: '', error: null, person: null, hasMore: false };
 
 	const apiKey = env.TMDB_API_KEY;
 	if (!apiKey) {
@@ -50,7 +32,8 @@ export const load: PageServerLoad = async ({ url }) => {
 			results: [] as SearchResult[],
 			query,
 			error: 'Search not configured',
-			person: null as PersonResults | null
+			person: null as PersonResults | null,
+			hasMore: false
 		};
 	}
 
@@ -73,14 +56,16 @@ export const load: PageServerLoad = async ({ url }) => {
 			}
 		}
 
-		return { results, query, error: null, person };
+		// More than one screenful matched: "More results" (#319) can fetch the rest.
+		return { results, query, error: null, person, hasMore: raw.length > SEARCH_RESULTS_CAP };
 	} catch {
 		// Never let a TMDB hiccup take down the whole page — surface it inline with a retry instead.
 		return {
 			results: [] as SearchResult[],
 			query,
 			error: 'Could not reach TMDB. Please try again.',
-			person: null as PersonResults | null
+			person: null as PersonResults | null,
+			hasMore: false
 		};
 	}
 };

@@ -1,23 +1,21 @@
 <script lang="ts">
-	// A shared list's presence in the Queue view (#189 follow-up) — collapsed
+	// A shared list's presence on the Lists page (#189 follow-up) — collapsed
 	// by default and only fetched/decrypted on first expand, so having several
-	// shared lists doesn't cost a blob pull on every Queue load.
+	// shared lists doesn't cost a blob pull on every page load.
 	//
-	// Grid/list card markup below deliberately mirrors QueueGridView/ListView's
-	// classes rather than importing those components: this list should look
-	// the same as the personal queue's current view, but those components key
-	// everything (busy-sets, selection, flip animation) off WatchlistItem's
-	// numeric local `id`, and a CollectionItem's identity is `tmdb_id`+
-	// `media_type` — retrofitting a second identity scheme into them is a
-	// bigger, riskier change than duplicating the card shell here. Season-level
-	// toggling and select-mode aren't offered — neither is wired up for shared
-	// items yet.
-	import type { Snippet } from 'svelte';
-	import { dragHandleZone, dragHandle, TRIGGERS } from 'svelte-dnd-action';
+	// Cards and rows are the queue's own QueueGridView/QueueListView (#334): a
+	// shared item is adapted to a WatchlistItem-shaped view item (`toViewItem`)
+	// whose `watched_at` is YOUR mark and whose numeric `id` is a stable
+	// stand-in for its tmdb_id+media_type identity, and what only a shared list
+	// has — the member-color edge and "Added by" tooltip, the New badge, watcher
+	// avatars, the ☆ ranking button, and the owner-only two-tap ✕ — is passed in
+	// through the views' slots. Before this the card markup was a forked copy
+	// that drifted from the queue's.
+	import { onMount, type Snippet } from 'svelte';
+	import { dragHandleZone, dragHandle } from 'svelte-dnd-action';
 	import { flip } from 'svelte/animate';
-	import { itemKey } from '$lib/types';
-	import { TMDB_IMG, formatRuntime } from '$lib/tmdb';
-	import { remainingRuntime, releaseChip, DEFAULT_RUNTIME, hms } from '$lib/progress';
+	import { itemKey, type WatchlistItem } from '$lib/types';
+	import { remainingRuntime, hms } from '$lib/progress';
 	import { queueControls, setSortBy } from '$lib/queue-controls.svelte';
 	import { services } from '$lib/services.svelte';
 	import { motion } from '$lib/motion.svelte';
@@ -25,6 +23,9 @@
 		listMembers,
 		loadCollectionItems,
 		toggleCollectionWatched,
+		setCollectionWatchedMany,
+		removeItemsFromSharedCollection,
+		setCollectionSeasons,
 		setCollectionInLibrary,
 		removeItemFromSharedCollection,
 		setCollectionItemNote,
@@ -36,25 +37,34 @@
 	import { bordaTally } from '$lib/ranking';
 	import { memberColor } from '$lib/queue-colors';
 	import { getSyncStatus } from '$lib/sync';
-	import { getLastViewed, markViewed, hasNewActivity } from '$lib/collection-activity';
-	import { addCollectionItemToQueue, type QueueActionDeps } from '$lib/queue-actions';
 	import {
-		startDragSession,
-		endDragSession,
-		dragSession,
-		type DragAction
-	} from '$lib/drag-session.svelte';
+		mirrorWatchedEverywhere,
+		setQueueProgress,
+		WATCHED_MIRRORED_EVENT
+	} from '$lib/watched-mirror';
+	import { getLastViewed, markViewed, hasNewActivity } from '$lib/collection-activity';
+	import {
+		addCollectionItemToQueue,
+		type ItemChips,
+		type QueueActionDeps
+	} from '$lib/queue-actions';
+	import { startDragSession, type DragAction } from '$lib/drag-session.svelte';
 	import DetailPanel from '$lib/components/DetailPanel.svelte';
 	import RankingHint from '$lib/components/RankingHint.svelte';
-	import DragHandle from '$lib/components/DragHandle.svelte';
+	import type { SharedListContext } from '$lib/shared-list-context';
+	import QueueGridView from '$lib/components/QueueGridView.svelte';
+	import SeasonChips from '$lib/components/SeasonChips.svelte';
+	import ListSelectBar from '$lib/components/ListSelectBar.svelte';
+	import { SvelteSet } from 'svelte/reactivity';
+	import QueueListView from '$lib/components/QueueListView.svelte';
 
 	let {
 		collection,
 		color,
 		budgetHours,
-		inline = false,
-		onStats,
 		footerActions,
+		chipsFor,
+		listContext,
 		isRenaming = false,
 		nameSlot,
 		newCount
@@ -62,20 +72,20 @@
 		collection: SharedCollection;
 		color: string;
 		budgetHours: number;
-		// Renders without the collapsible header/border — used when a Queue
-		// filter picks this one list to fill the main view (#205), as opposed
-		// to its usual collapsed-by-default spot below the personal queue.
-		inline?: boolean;
-		// Called for `inline` whenever the visible count/remaining time
-		// changes, so the caller's own summary line can report this list's
-		// stats instead of duplicating one.
-		onStats?: (stats: { count: number; remainingMins: number }) => void;
 		// Extra content rendered in its own bordered strip at the bottom of the
-		// card, only while `expanded` (never in `inline` mode) — lets a caller
+		// card, only while `expanded` — lets a caller
 		// (#273 follow-up) fold its own per-instance chrome (rename/invite/
 		// info/color-picker) into the card without this component exposing any
 		// of its internal state.
 		footerActions?: Snippet;
+		// The list chips for a title (#333): the other lists it's in, personal and
+		// shared. Supplied by the Lists page, which is what knows your queue and
+		// your other shared lists; without it, cards show no chips.
+		chipsFor?: (item: CollectionItem) => ItemChips;
+		// Lets the detail panel show and change which lists a title is in, and adds
+		// "Add to list" to the drag bar (#332), as in the queue. Supplied by the
+		// Lists page; without it the panel has no List section.
+		listContext?: SharedListContext;
 		// Small "N new" activity badge shown next to the name in the header
 		// (#273 follow-up) — purely presentational, caller-computed, so it
 		// stays visible even while collapsed rather than hiding behind
@@ -143,11 +153,12 @@
 		return (members.find((m) => m.userId === userId)?.email ?? '?').charAt(0).toUpperCase();
 	}
 
-	// Per-item border color: who added it, not which list it's in (#236) —
-	// the list's own `color` is used elsewhere (bounding border, progress
-	// bars), not here. Falls back to the same neutral gray the list color
-	// itself falls back to when there's no id to hash.
-	function itemBorderColor(item: CollectionItem): string {
+	// Who added it, as a color, not which list it's in (#236) — the list's own
+	// `color` is used elsewhere (its border), not here. The detail panel's "Added
+	// by" dot uses this; the cards show the same color on the drag handle (#338).
+	// Falls back to the same neutral gray the list color itself falls back to when
+	// there's no id to hash.
+	function addedByColor(item: CollectionItem): string {
 		return item.added_by_account_id ? memberColor(item.added_by_account_id) : '#9ca3af';
 	}
 
@@ -155,11 +166,30 @@
 		return Boolean(myUserId && item.watch?.[myUserId]);
 	}
 
+	// Season progress on a shared list is per member (#329): what the chips and
+	// the remaining runtime show is YOUR entry. The group-wide array the old
+	// version read is retired.
+	function mySeasons(item: CollectionItem): number[] {
+		return myUserId ? (item.season_watch?.[myUserId]?.seasons ?? []) : [];
+	}
+
+	// Which members have watched each season, as initials, for the detail
+	// panel's Seasons section.
+	function seasonWatchersFor(item: CollectionItem): Record<number, string[]> {
+		const out: Record<number, string[]> = {};
+		for (const [userId, entry] of Object.entries(item.season_watch ?? {})) {
+			for (const season of entry.seasons) (out[season] ??= []).push(memberInitial(userId));
+		}
+		return out;
+	}
+
 	// remainingRuntime is typed for the full WatchlistItem but only reads
 	// media_type/seasons/runtime_minutes/watched_seasons — all present on a
 	// CollectionItem too (see the type comment on collection-sync.ts).
 	function rt(item: CollectionItem): number {
-		return remainingRuntime(item as unknown as Parameters<typeof remainingRuntime>[0]);
+		return remainingRuntime({ ...item, watched_seasons: mySeasons(item) } as unknown as Parameters<
+			typeof remainingRuntime
+		>[0]);
 	}
 
 	async function load() {
@@ -179,6 +209,24 @@
 		await markViewed(collection.id);
 	}
 
+	// Another list's toggle (or a reconcile) can have changed your mark on a title
+	// that's in this list too (#337) — re-read quietly so it doesn't show stale.
+	// Skipped while this list is mid-toggle: that path updates `items` itself.
+	onMount(() => {
+		const refresh = async () => {
+			if (!loaded || loading || togglingKey) return;
+			const state = await loadCollectionItems(collection, {
+				setBusy: () => {},
+				setError: () => {}
+			});
+			if (togglingKey) return;
+			items = state.items;
+			ballots = state.ballots;
+		};
+		window.addEventListener(WATCHED_MIRRORED_EVENT, refresh);
+		return () => window.removeEventListener(WATCHED_MIRRORED_EVENT, refresh);
+	});
+
 	async function toggleOpen() {
 		expanded = !expanded;
 		if (expanded) await load();
@@ -189,6 +237,16 @@
 		const key = itemKey(item);
 		const currentlyWatched = watchedByMe(item);
 		togglingKey = key;
+		const target = {
+			tmdb_id: item.tmdb_id,
+			media_type: item.media_type,
+			watched: !currentlyWatched
+		};
+		// Your mark on this title follows you everywhere (#337). The queue row goes
+		// first, locally and instantly: it's the source of truth, so if the page
+		// closes before the network write below lands, the next reconcile pushes
+		// the queue's state to this list rather than undoing what you just did.
+		await setQueueProgress(target);
 		const result = await toggleCollectionWatched(
 			collection,
 			items,
@@ -197,8 +255,103 @@
 			!currentlyWatched,
 			noop
 		);
-		if (result) items = result;
+		if (result) {
+			items = result;
+			// ...and onto any other shared list that has the title. This list was
+			// just written, so it's skipped.
+			void mirrorWatchedEverywhere([target], { exceptCollectionId: collection.id });
+		}
 		togglingKey = '';
+	}
+
+	// Toggles one season of YOUR progress (#329). Like watched (#337), the queue
+	// row goes first when the title is there — it's the source of truth — then
+	// your entry on this list, then any other shared list with the title.
+	async function toggleSeason(item: CollectionItem, seasonNumber: number) {
+		if (!myUserId) return;
+		const current = mySeasons(item);
+		const next = (
+			current.includes(seasonNumber)
+				? current.filter((n) => n !== seasonNumber)
+				: [...current, seasonNumber]
+		).sort((a, b) => a - b);
+		const target = { tmdb_id: item.tmdb_id, media_type: item.media_type, seasons: next };
+		togglingKey = itemKey(item);
+		await setQueueProgress(target);
+		const result = await setCollectionSeasons(collection, items, item, myUserId, next, noop);
+		if (result) {
+			items = result;
+			// The detail panel reads from detailItem, a snapshot; refresh it.
+			if (detailItem && itemKey(detailItem) === itemKey(item)) {
+				detailItem = result.find((i) => itemKey(i) === itemKey(item)) ?? detailItem;
+			}
+			void mirrorWatchedEverywhere([target], { exceptCollectionId: collection.id });
+		}
+		togglingKey = '';
+	}
+
+	// ── Select mode and bulk actions (#335) ──────────────────────────────────
+	let selectMode = $state(false);
+	let selectedViewIds = new SvelteSet<number>();
+	let bulkBusy = $state(false);
+	let selectedItems = $derived(items.filter((i) => selectedViewIds.has(syntheticId(i))));
+
+	function exitSelect() {
+		selectMode = false;
+		selectedViewIds.clear();
+	}
+	function toggleSelectedFromView(qi: WatchlistItem) {
+		if (selectedViewIds.has(qi.id)) selectedViewIds.delete(qi.id);
+		else selectedViewIds.add(qi.id);
+	}
+	async function runBulk(act: (targets: CollectionItem[]) => Promise<void>) {
+		bulkBusy = true;
+		try {
+			await act(selectedItems);
+		} finally {
+			bulkBusy = false;
+		}
+		exitSelect();
+	}
+
+	// Your mark on the selected titles, in one write to this list. As with a
+	// single toggle (#337), the queue rows go first, locally, then this list,
+	// then any other shared list with the titles.
+	async function bulkWatched(watched: boolean) {
+		await runBulk(async (targets) => {
+			if (!myUserId || targets.length === 0) return;
+			const marks = targets.map((t) => ({
+				tmdb_id: t.tmdb_id,
+				media_type: t.media_type,
+				watched
+			}));
+			for (const mark of marks) await setQueueProgress(mark);
+			const result = await setCollectionWatchedMany(
+				collection,
+				items,
+				targets,
+				myUserId,
+				watched,
+				noop
+			);
+			if (result) {
+				items = result;
+				void mirrorWatchedEverywhere(marks, { exceptCollectionId: collection.id });
+			}
+		});
+	}
+
+	async function bulkCopyToQueue() {
+		await runBulk(async (targets) => {
+			for (const item of targets) await addCollectionItemToQueue(item, queueActionDeps, myUserId);
+		});
+	}
+
+	async function bulkRemoveFromList() {
+		await runBulk(async (targets) => {
+			const result = await removeItemsFromSharedCollection(collection, items, targets, noop);
+			if (result) items = result;
+		});
 	}
 
 	async function removeItemAction(item: CollectionItem) {
@@ -216,12 +369,6 @@
 
 	function inLibraryForMe(item: CollectionItem): string | null {
 		return (myUserId && item.in_library?.[myUserId]) || null;
-	}
-
-	/** Badge rule: on anyone's server in this list counts, on the
-	 * assumption that people sharing a list can use each other's library. */
-	function inLibraryForAnyone(item: CollectionItem): boolean {
-		return Object.keys(item.in_library ?? {}).length > 0;
 	}
 
 	/** Other members with this on their server, by email (or "a former list member" if
@@ -347,26 +494,53 @@
 
 	let remainingMins = $derived.by(() => visibleItems.reduce((s, i) => s + rt(i), 0));
 
+	// ── The queue's own views, fed shared items (#334) ───────────────────────
+	// QueueGridView/QueueListView key everything off a numeric `id`; a
+	// CollectionItem's identity is tmdb_id+media_type. `toViewItem` adapts one to
+	// the shape those views read — `watched_at` is YOUR mark, `in_library_at`
+	// is any member's (the 📀 reads "on a list member's media server") — and
+	// `byViewId` maps a view callback's item back to the real CollectionItem.
+	function toViewItem(item: CollectionItem): WatchlistItem {
+		return {
+			...item,
+			id: syntheticId(item),
+			watched_at: myUserId ? (item.watch?.[myUserId] ?? null) : null,
+			watched_seasons: mySeasons(item),
+			in_library_at: Object.values(item.in_library ?? {})[0] ?? null
+		};
+	}
+	let viewItems = $derived(visibleItems.map(toViewItem));
+	let chipsByViewId = $derived(
+		new Map<number, ItemChips>(
+			chipsFor ? visibleItems.map((item) => [syntheticId(item), chipsFor(item)]) : []
+		)
+	);
+	let byViewId = $derived(new Map(items.map((i) => [syntheticId(i), i])));
+	// Which items have an action in flight, as the views' numeric ids.
+	let busyIds = $derived(
+		new Set(
+			[togglingKey, removingKey]
+				.filter(Boolean)
+				.flatMap((k) => items.filter((i) => itemKey(i) === k).map(syntheticId))
+		)
+	);
+
 	// ── Drag on the main grid/list view (#294-drag Phase 3) ─────────────────
 	// There's no canonical shared order to reorder into here — the "Rank"
 	// criterion is a read-only Borda tally across every member's ballot, not
 	// a writable field a drag could stamp — so "drag to reorder" can only
 	// coherently mean "edit my own ballot," reusing setMyBallot exactly like
-	// the ☆-to-rank panel above already does. svelte-dnd-action needs objects
-	// with an `id`; CollectionItem's is `itemKey`, not a bare field, so each
-	// visible item is wrapped rather than reordering visibleItems directly.
-	let draggableVisibleItems = $derived(
-		visibleItems.map((item) => ({ ...item, id: itemKey(item) }))
-	);
+	// the ☆-to-rank panel above already does.
+	//
 	// Frozen, not stamped — unlike the personal queue's snapshot-then-switch
 	// fix, there's no field here to pre-seed that would make the post-switch
 	// tally-sorted view equal the current one, since the tally is a pure
-	// function of everyone's ballots, not this one drag. Freezing dndVisibleItems
-	// to whatever was on screen the instant the drag started, and only
-	// releasing it once the drag's own effect (a ballot commit) has actually
-	// landed, keeps the switch to Rank sort from reflowing the view mid-gesture.
-	let dragFrozenOrder: (CollectionItem & { id: string })[] | null = $state(null);
-	let dndVisibleItems = $derived(dragFrozenOrder ?? draggableVisibleItems);
+	// function of everyone's ballots, not this one drag. Freezing what's on
+	// screen the instant the drag starts, and only releasing it once the drag's
+	// own effect (a ballot commit, or a drop-tile action) has landed, keeps the
+	// switch to Rank sort from reflowing the view mid-gesture.
+	let dragFrozen: WatchlistItem[] | null = $state(null);
+	let shownItems = $derived(dragFrozen ?? viewItems);
 
 	// Deps for addCollectionItemToQueue (#294-drag Phase 3's "copy to my
 	// queue" drop action) — this component has no view of the personal
@@ -380,72 +554,75 @@
 	};
 
 	// Fires once, right as a drag gesture picks up in the main grid/list
-	// view, with the id (itemKey) of the item that was picked up —
-	// populates the drop-zone action bar with this item's ballot/queue
-	// actions.
-	function handleShareDragStart(key: string) {
-		const item = items.find((i) => itemKey(i) === key);
+	// view, with the id of the item that was picked up — populates the
+	// drop-zone action bar with this item's ballot/queue actions.
+	function handleViewDragStart(viewId: number) {
+		const item = byViewId.get(viewId);
 		if (!item) return;
+		dragFrozen = viewItems;
+		const release = async (run: () => unknown) => {
+			try {
+				await run();
+			} finally {
+				dragFrozen = null;
+			}
+		};
 		const actions: DragAction[] = [
 			{
 				label: 'Copy to my queue',
 				icon: '📥',
-				run: () => addCollectionItemToQueue(item, queueActionDeps)
+				run: () => release(() => addCollectionItemToQueue(item, queueActionDeps, myUserId))
 			},
 			{
 				label: 'Move to top of my ballot',
 				icon: '⬆️',
-				run: () => pushBallot([itemKey(item), ...myBallot.filter((k) => k !== itemKey(item))])
+				run: () =>
+					release(() => pushBallot([itemKey(item), ...myBallot.filter((k) => k !== itemKey(item))]))
 			}
 		];
+		if (listContext) {
+			actions.push({
+				label: 'Add to list',
+				icon: '📁',
+				run: () => release(() => listContext.chooseLists(item))
+			});
+		}
 		if (myBallot.includes(itemKey(item))) {
 			actions.push({
 				label: 'Remove from my ballot',
 				icon: '✕',
-				run: () => toggleRank(item)
+				run: () => release(() => toggleRank(item))
 			});
 		}
 		startDragSession(actions);
+		if (queueControls.sortBy !== 'rank') setSortBy('rank');
 	}
 
-	function handleContentConsider(
-		e: CustomEvent<{
-			items: (CollectionItem & { id: string })[];
-			info: { trigger: TRIGGERS; id: string };
-		}>
-	) {
-		dragFrozenOrder = e.detail.items;
-		if (e.detail.info.trigger === TRIGGERS.DRAG_STARTED) {
-			handleShareDragStart(e.detail.info.id);
-			if (queueControls.sortBy !== 'rank') setSortBy('rank');
+	// No tile — the drop itself, wherever it landed in the frozen order,
+	// becomes the new ballot (setMyBallot's own MAX_BALLOT_SIZE truncation
+	// handles a longer list than 5 correctly).
+	async function handleViewReorder(newOrder: WatchlistItem[]) {
+		try {
+			await pushBallot(
+				newOrder.flatMap((qi) => {
+					const item = byViewId.get(qi.id);
+					return item ? [itemKey(item)] : [];
+				})
+			);
+		} finally {
+			dragFrozen = null;
 		}
 	}
 
-	async function handleContentFinalize(
-		e: CustomEvent<{ items: (CollectionItem & { id: string })[]; info: { trigger: TRIGGERS } }>
-	) {
-		const targetedAction = dragSession.actions.find((a) => a.label === dragSession.targetedLabel);
-		endDragSession();
-		if (targetedAction) {
-			await targetedAction.run();
-		} else {
-			// No tile — the drop itself, wherever it landed in the frozen
-			// order, becomes the new ballot (setMyBallot's own MAX_BALLOT_SIZE
-			// truncation handles a longer list than 5 correctly).
-			await pushBallot(e.detail.items.map((i) => i.id));
-		}
-		dragFrozenOrder = null;
+	async function toggleWatchedFromView(qi: WatchlistItem) {
+		const item = byViewId.get(qi.id);
+		if (item) await toggleWatched(item);
 	}
 
-	$effect(() => {
-		if (inline) load();
-	});
-
-	$effect(() => {
-		if (inline) {
-			onStats?.({ count: visibleItems.length, remainingMins });
-		}
-	});
+	function openDetailFromView(qi: WatchlistItem) {
+		const item = byViewId.get(qi.id);
+		if (item) detailItem = item;
+	}
 </script>
 
 {#snippet watcherAvatars(item: CollectionItem, ringClass: string, wrapClass: string = '')}
@@ -463,377 +640,88 @@
 	{/if}
 {/snippet}
 
-{#snippet gridCard(item: CollectionItem)}
-	{@const key = itemKey(item)}
-	{@const myWatch = watchedByMe(item)}
-	{@const isNew = hasNewActivity(item, lastViewed)}
-	{@const pct = Math.min(100, (rt(item) / (budgetHours * 60)) * 100)}
-	<div
-		class="flex flex-col rounded-xl bg-white ring-1 ring-gray-200 dark:bg-gray-900 dark:ring-0 {isNew
-			? '!ring-2 !ring-orange-400/70'
-			: ''}"
-		style="border-left: 3px solid {itemBorderColor(item)}"
-		title="Added by {memberLabel(item.added_by_account_id ?? null)}"
-	>
+<!-- What only a shared list adds to the queue's cards and rows (#334). These are
+     passed to QueueGridView/QueueListView as slots; they get the adapted view
+     item and look the real CollectionItem up by id. Their buttons stop
+     propagation themselves, since a click anywhere else on the card opens the
+     detail panel. -->
+{#snippet sharedBadge(qi: WatchlistItem, variant: 'grid' | 'row')}
+	{@const item = byViewId.get(qi.id)}
+	{#if item && hasNewActivity(item, lastViewed)}
+		{#if variant === 'grid'}
+			<span
+				class="absolute top-2 right-2 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
+				>New</span
+			>
+		{:else}
+			<span
+				class="shrink-0 rounded-full bg-orange-500 px-1.5 py-0.5 text-[9px] font-semibold leading-none text-white"
+				>New</span
+			>
+		{/if}
+	{/if}
+{/snippet}
+
+{#snippet sharedMeta(qi: WatchlistItem)}
+	{@const item = byViewId.get(qi.id)}
+	{#if item}
+		{@render watcherAvatars(item, 'ring-2 ring-white dark:ring-gray-900')}
+	{/if}
+{/snippet}
+
+{#snippet sharedSeasons(qi: WatchlistItem)}
+	<SeasonChips
+		item={qi}
+		onToggle={(n) => {
+			const item = byViewId.get(qi.id);
+			if (item) toggleSeason(item, n);
+		}}
+	/>
+{/snippet}
+
+{#snippet sharedActionsBefore(qi: WatchlistItem)}
+	{@const item = byViewId.get(qi.id)}
+	{#if item}
 		<button
-			class="relative aspect-[2/3] w-full cursor-pointer overflow-hidden rounded-t-xl bg-gray-200 dark:bg-gray-800"
+			class="shrink-0 rounded-md px-2 py-1 text-xs font-medium transition-colors disabled:opacity-40 {rankOf(
+				item
+			)
+				? 'bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-400'
+				: 'bg-gray-100 text-gray-500 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-gray-700'}"
+			disabled={rankingBusy || (!rankOf(item) && myBallot.length >= MAX_BALLOT_SIZE)}
 			onclick={(e) => {
 				e.stopPropagation();
-				detailItem = item;
+				toggleRank(item);
 			}}
-			data-detail-trigger
-			aria-label="View details for {item.title}"
+			aria-label={rankOf(item) ? `Remove ${item.title} from your ranking` : `Rank ${item.title}`}
+			title={rankOf(item) ? `Ranked #${rankOf(item)} — tap to remove` : 'Add to your ranked picks'}
 		>
-			{#if item.poster_path}
-				<img
-					src="{TMDB_IMG}/w300{item.poster_path}"
-					alt={item.title}
-					loading="lazy"
-					decoding="async"
-					class="h-full w-full object-cover"
-				/>
-			{:else}
-				<div
-					class="flex h-full w-full items-center justify-center text-4xl text-gray-400 dark:text-gray-600"
-				>
-					🎬
-				</div>
-			{/if}
-			{#if queueControls.watchedOn && myWatch}
-				<span
-					class="absolute top-2 left-2 rounded bg-teal-900/85 px-1.5 py-0.5 text-[10px] font-semibold text-teal-400"
-					>✓ Watched</span
-				>
-			{/if}
-			{#if isNew}
-				<span
-					class="absolute top-2 right-2 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
-					>New</span
-				>
-			{/if}
+			{rankOf(item) ? `★${rankOf(item)}` : '☆'}
 		</button>
-		<div class="flex flex-1 flex-col gap-2 p-2.5 sm:p-3">
-			<p class="line-clamp-2 text-sm font-medium leading-tight">{item.title}</p>
-			<div class="flex items-center gap-2">
-				<div class="relative flex-1">
-					<div class="h-px w-full bg-gray-200 dark:bg-gray-800"></div>
-					<div
-						class="absolute top-0 left-0 h-px transition-all duration-300"
-						style="width:{pct}%; background:{color}; opacity:0.75;"
-					></div>
-				</div>
-				<span class="shrink-0 text-[10px] tabular-nums text-gray-500">
-					{item.runtime_minutes
-						? formatRuntime(rt(item), item.media_type)
-						: `~${formatRuntime(DEFAULT_RUNTIME[item.media_type], item.media_type)}`}
-				</span>
-			</div>
-			<div class="flex flex-wrap items-center gap-1">
-				<span class="rounded bg-gray-100 px-1 py-0.5 text-[11px] dark:bg-gray-800">
-					{item.media_type === 'movie' ? '🎬' : '📺'}
-				</span>
-				{#if item.notes}<span class="text-sm leading-none" title="Has a note">📝</span>{/if}
-				{#if inLibraryForAnyone(item)}<span
-						class="text-sm leading-none"
-						title="On a list member's media server">📀</span
-					>{/if}
-				{#each item.providers.slice(0, 4) as p (p.provider_id)}
-					<img
-						src="{TMDB_IMG}/w92{p.logo_path}"
-						alt={p.provider_name}
-						title={p.provider_name}
-						class="h-5 w-5 rounded"
-					/>
-				{/each}
-				{#if item.providers.length > 4}<span class="text-xs text-gray-500"
-						>+{item.providers.length - 4}</span
-					>{/if}
-				{#if !item.providers.length}
-					{#if item.rentable}
-						<span class="text-sm leading-none" title="Rent/Buy only">💲</span>
-					{:else}
-						<span class="text-sm leading-none" title="Not on streaming services">🚫</span>
-					{/if}
-				{/if}
-				{@render watcherAvatars(item, 'ring-2 ring-white dark:ring-gray-900')}
-			</div>
-			{#if item.media_type === 'movie' && releaseChip(item.release)}
-				<p class="text-xs leading-snug text-amber-600 dark:text-amber-400">
-					{releaseChip(item.release)}
-				</p>
-			{/if}
-			<div class="mt-auto flex gap-1.5 pt-1">
-				<button
-					class="shrink-0 rounded-md px-2 py-1 text-xs font-medium transition-colors disabled:opacity-40 {rankOf(
-						item
-					)
-						? 'bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-400'
-						: 'bg-gray-100 text-gray-500 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-gray-700'}"
-					disabled={rankingBusy || (!rankOf(item) && myBallot.length >= MAX_BALLOT_SIZE)}
-					onclick={() => toggleRank(item)}
-					aria-label={rankOf(item)
-						? `Remove ${item.title} from your ranking`
-						: `Rank ${item.title}`}
-					title={rankOf(item)
-						? `Ranked #${rankOf(item)} — tap to remove`
-						: 'Add to your ranked picks'}
-				>
-					{rankOf(item) ? `★${rankOf(item)}` : '☆'}
-				</button>
-				<button
-					class="flex-1 rounded-md bg-gray-100 py-1 text-xs font-medium transition-colors hover:bg-gray-200 disabled:opacity-40 dark:bg-gray-800 dark:hover:bg-gray-700"
-					disabled={togglingKey === key}
-					onclick={() => toggleWatched(item)}
-				>
-					{myWatch ? 'Unwatch' : '✓ Watched'}
-				</button>
-				{#if collection.role === 'owner'}
-					<button
-						class="shrink-0 rounded-md px-2 py-1 text-xs font-medium transition-colors disabled:opacity-40 {removeArmedKey ===
-						key
-							? 'bg-red-600 text-white hover:bg-red-700'
-							: 'bg-gray-100 text-red-500 hover:bg-red-100 dark:bg-gray-800 dark:hover:bg-red-900/30'}"
-						disabled={removingKey === key}
-						onclick={() => removeItemAction(item)}
-						aria-label="Remove {item.title} from this list"
-					>
-						{removeArmedKey === key ? 'Confirm' : '✕'}
-					</button>
-				{/if}
-			</div>
-		</div>
-		<DragHandle variant="card" label={item.title} />
-	</div>
+	{/if}
 {/snippet}
 
-{#snippet listRow(item: CollectionItem)}
-	{@const key = itemKey(item)}
-	{@const myWatch = watchedByMe(item)}
-	{@const isNew = hasNewActivity(item, lastViewed)}
-	{@const pct = Math.min(100, (rt(item) / (budgetHours * 60)) * 100)}
-	<div
-		class="flex flex-col bg-white px-3 py-2.5 dark:bg-gray-900/40"
-		style="border-left: 3px solid {itemBorderColor(item)}"
-		title="Added by {memberLabel(item.added_by_account_id ?? null)}"
-	>
-		<div class="flex items-center gap-3">
-			<DragHandle variant="row" label={item.title} />
-			<div class="relative h-12 w-8 shrink-0 overflow-hidden rounded bg-gray-200 dark:bg-gray-800">
-				{#if item.poster_path}
-					<img
-						src="{TMDB_IMG}/w92{item.poster_path}"
-						alt={item.title}
-						loading="lazy"
-						decoding="async"
-						class="h-full w-full object-cover"
-					/>
-				{:else}
-					<div
-						class="flex h-full w-full items-center justify-center text-sm text-gray-400 dark:text-gray-600"
-					>
-						🎬
-					</div>
-				{/if}
-			</div>
-			<button
-				class="min-w-0 flex-1 truncate text-left text-sm font-medium leading-tight transition-colors hover:text-orange-500"
-				onclick={() => (detailItem = item)}
-				data-detail-trigger>{item.title}</button
-			>
-			{#if isNew}
-				<span
-					class="shrink-0 rounded-full bg-orange-500 px-1.5 py-0.5 text-[9px] font-semibold leading-none text-white"
-					>New</span
-				>
-			{/if}
-			{#if queueControls.watchedOn && myWatch}
-				<span
-					class="shrink-0 rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-semibold text-teal-700 dark:bg-teal-900/60 dark:text-teal-400"
-					>✓</span
-				>
-			{/if}
-			<button
-				class="shrink-0 rounded px-1.5 py-1 text-[10px] font-medium transition-colors disabled:opacity-40 {rankOf(
-					item
-				)
-					? 'bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-400'
-					: 'bg-gray-100 text-gray-500 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-gray-700'}"
-				disabled={rankingBusy || (!rankOf(item) && myBallot.length >= MAX_BALLOT_SIZE)}
-				onclick={() => toggleRank(item)}
-				aria-label={rankOf(item) ? `Remove ${item.title} from your ranking` : `Rank ${item.title}`}
-				title={rankOf(item)
-					? `Ranked #${rankOf(item)} — tap to remove`
-					: 'Add to your ranked picks'}
-			>
-				{rankOf(item) ? `★${rankOf(item)}` : '☆'}
-			</button>
-			<button
-				class="shrink-0 rounded bg-gray-100 px-2 py-1 text-[10px] font-medium text-gray-700 transition-colors hover:bg-gray-200 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
-				disabled={togglingKey === key}
-				onclick={() => toggleWatched(item)}
-			>
-				{myWatch ? 'Unwatch' : '✓'}
-			</button>
-			{#if collection.role === 'owner'}
-				<button
-					class="shrink-0 rounded px-1.5 py-1 text-[10px] font-medium transition-colors disabled:opacity-40 {removeArmedKey ===
-					key
-						? 'bg-red-600 text-white hover:bg-red-700'
-						: 'bg-gray-100 text-red-500 hover:bg-red-100 dark:bg-gray-800 dark:hover:bg-red-900/30'}"
-					disabled={removingKey === key}
-					onclick={() => removeItemAction(item)}
-					aria-label="Remove {item.title} from this list"
-				>
-					{removeArmedKey === key ? 'Confirm' : '✕'}
-				</button>
-			{/if}
-		</div>
-
-		<div class="ml-11 mt-1.5 flex items-center gap-2">
-			<span
-				class="shrink-0 rounded bg-gray-100 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-gray-500 dark:bg-gray-800 dark:text-gray-400"
-			>
-				{item.media_type === 'movie' ? '🎬' : '📺'}
-			</span>
-			{#if item.notes}<span class="shrink-0 text-xs leading-none" title="Has a note">📝</span>{/if}
-			{#if inLibraryForAnyone(item)}<span
-					class="shrink-0 text-xs leading-none"
-					title="On a list member's media server">📀</span
-				>{/if}
-			{#if item.providers.length > 0}
-				<div class="flex shrink-0 gap-0.5">
-					{#each item.providers.slice(0, 3) as p (p.provider_id)}
-						<img
-							src="{TMDB_IMG}/w92{p.logo_path}"
-							alt={p.provider_name}
-							title={p.provider_name}
-							class="h-3.5 w-3.5 rounded"
-						/>
-					{/each}
-					{#if item.providers.length > 3}
-						<span class="text-[9px] text-gray-400 dark:text-gray-600"
-							>+{item.providers.length - 3}</span
-						>
-					{/if}
-				</div>
-			{:else if item.rentable}
-				<span class="shrink-0 text-xs leading-none" title="Rent/Buy only">💲</span>
-			{:else}
-				<span class="shrink-0 text-xs leading-none" title="Not on streaming services">🚫</span>
-			{/if}
-			{@render watcherAvatars(item, 'ring-2 ring-white dark:ring-gray-900')}
-			<div class="relative min-w-0 flex-1">
-				<div class="h-px w-full bg-gray-200 dark:bg-gray-800"></div>
-				<div
-					class="absolute top-0 left-0 h-px transition-all duration-300"
-					style="width:{pct}%; background:{color}; opacity:0.7;"
-				></div>
-			</div>
-			<span class="w-12 shrink-0 text-right text-[10px] tabular-nums text-gray-500">
-				{#if item.runtime_minutes}
-					{formatRuntime(rt(item), item.media_type)}
-				{:else}
-					<span class="italic"
-						>~{formatRuntime(DEFAULT_RUNTIME[item.media_type], item.media_type)}</span
-					>
-				{/if}
-			</span>
-		</div>
-
-		{#if item.media_type === 'movie' && releaseChip(item.release)}
-			<p class="ml-11 mt-0.5 text-[10px] leading-snug text-amber-500 dark:text-amber-400">
-				{releaseChip(item.release)}
-			</p>
-		{/if}
-	</div>
-{/snippet}
-
-{#snippet compactCard(item: CollectionItem)}
-	{@const key = itemKey(item)}
-	{@const myWatch = watchedByMe(item)}
-	{@const isNew = hasNewActivity(item, lastViewed)}
-	<div
-		class="flex gap-3 rounded-lg bg-gray-50 p-2.5 dark:bg-gray-800/60 {isNew
-			? 'ring-1 ring-orange-400/60'
-			: ''}"
-		title="Added by {memberLabel(item.added_by_account_id ?? null)}"
-	>
-		{#if item.poster_path}
-			<img
-				src="{TMDB_IMG}/w92{item.poster_path}"
-				alt=""
-				loading="lazy"
-				decoding="async"
-				class="h-16 w-11 shrink-0 rounded object-cover bg-gray-200 dark:bg-gray-700"
-			/>
-		{:else}
-			<div class="h-16 w-11 shrink-0 rounded bg-gray-200 dark:bg-gray-700"></div>
-		{/if}
-		<div class="min-w-0 flex-1">
-			<button
-				class="flex items-center gap-1.5 truncate text-left text-sm font-medium text-gray-900 transition-colors hover:text-orange-500 dark:text-gray-100"
-				onclick={() => (detailItem = item)}
-				data-detail-trigger
-			>
-				{item.title}
-				{#if item.notes}<span class="shrink-0 text-xs leading-none" title="Has a note">📝</span
-					>{/if}
-				{#if inLibraryForAnyone(item)}<span
-						class="shrink-0 text-xs leading-none"
-						title="On a list member's media server">📀</span
-					>{/if}
-				{#if isNew}
-					<span
-						class="shrink-0 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
-					>
-						New
-					</span>
-				{/if}
-			</button>
-			<p class="text-xs text-gray-500 dark:text-gray-400">
-				{item.runtime_minutes ? formatRuntime(item.runtime_minutes, item.media_type) : '—'}
-			</p>
-			{@render watcherAvatars(item, 'ring-2 ring-gray-50 dark:ring-gray-800', 'mt-1')}
-			<div class="mt-1.5 flex gap-1.5">
-				<button
-					disabled={rankingBusy || (!rankOf(item) && myBallot.length >= MAX_BALLOT_SIZE)}
-					onclick={() => toggleRank(item)}
-					aria-label={rankOf(item)
-						? `Remove ${item.title} from your ranking`
-						: `Rank ${item.title}`}
-					title={rankOf(item)
-						? `Ranked #${rankOf(item)} — tap to remove`
-						: 'Add to your ranked picks'}
-					class="rounded px-2 py-1 text-xs font-medium disabled:opacity-50 {rankOf(item)
-						? 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400'
-						: 'bg-gray-200 text-gray-700 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600'}"
-				>
-					{rankOf(item) ? `★ #${rankOf(item)}` : '☆ Rank'}
-				</button>
-				<button
-					disabled={togglingKey === key}
-					onclick={() => toggleWatched(item)}
-					class="rounded px-2 py-1 text-xs font-medium disabled:opacity-50 {myWatch
-						? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400'
-						: 'bg-gray-200 text-gray-700 hover:bg-gray-300 dark:bg-gray-700 dark:text-gray-300 dark:hover:bg-gray-600'}"
-				>
-					{myWatch ? '✓ Watched' : 'Mark watched'}
-				</button>
-				{#if collection.role === 'owner'}
-					<button
-						disabled={removingKey === key}
-						onclick={() => removeItemAction(item)}
-						aria-label="Remove {item.title} from this list"
-						class="rounded px-2 py-1 text-xs font-medium disabled:opacity-50 {removeArmedKey === key
-							? 'bg-red-600 text-white hover:bg-red-700'
-							: 'bg-gray-200 text-red-500 hover:bg-gray-300 dark:bg-gray-700 dark:hover:bg-red-900/30'}"
-					>
-						{removeArmedKey === key ? 'Confirm' : '✕'}
-					</button>
-				{/if}
-			</div>
-		</div>
-	</div>
+{#snippet sharedRemove(qi: WatchlistItem)}
+	{@const item = byViewId.get(qi.id)}
+	<!-- Owner-only, and two taps: removing a title takes it off the list for
+	     everyone. -->
+	{#if item && collection.role === 'owner'}
+		{@const key = itemKey(item)}
+		<button
+			class="shrink-0 rounded-md px-2 py-1 text-xs font-medium transition-colors disabled:opacity-40 {removeArmedKey ===
+			key
+				? 'bg-red-600 text-white hover:bg-red-700'
+				: 'bg-gray-100 text-red-500 hover:bg-red-100 dark:bg-gray-800 dark:hover:bg-red-900/30'}"
+			disabled={removingKey === key}
+			onclick={(e) => {
+				e.stopPropagation();
+				removeItemAction(item);
+			}}
+			aria-label="Remove {item.title} from this list"
+		>
+			{removeArmedKey === key ? 'Confirm' : '✕'}
+		</button>
+	{/if}
 {/snippet}
 
 {#snippet rankingsPanel()}
@@ -952,21 +840,54 @@
 {#snippet content()}
 	{#if loaded && items.length > 0}
 		<div class="mb-3">
-			<button
-				onclick={() => (showRankings = !showRankings)}
-				class="flex items-center gap-1.5 text-xs font-medium text-gray-500 transition-colors hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300"
-				aria-expanded={showRankings}
-			>
-				<span class="transition-transform {showRankings ? 'rotate-90' : ''}">▸</span>
-				🏆 Rankings
-				{#if tally.length > 0}
-					<span class="text-gray-400 dark:text-gray-600">· {tally.length} ranked</span>
+			<div class="flex items-center justify-between gap-2">
+				<button
+					onclick={() => (showRankings = !showRankings)}
+					class="flex items-center gap-1.5 text-xs font-medium text-gray-500 transition-colors hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300"
+					aria-expanded={showRankings}
+				>
+					<span class="transition-transform {showRankings ? 'rotate-90' : ''}">▸</span>
+					🏆 Rankings
+					{#if tally.length > 0}
+						<span class="text-gray-400 dark:text-gray-600">· {tally.length} ranked</span>
+					{/if}
+				</button>
+				{#if visibleItems.length > 0}
+					<button
+						onclick={() => (selectMode ? exitSelect() : (selectMode = true))}
+						class="shrink-0 text-xs font-medium {selectMode
+							? 'text-orange-500'
+							: 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'}"
+					>
+						{selectMode ? 'Cancel' : 'Select'}
+					</button>
 				{/if}
-			</button>
+			</div>
 			{#if showRankings}
 				{@render rankingsPanel()}
 			{/if}
 		</div>
+		{#if selectMode}
+			<ListSelectBar
+				count={selectedViewIds.size}
+				busy={bulkBusy}
+				actions={[
+					{ label: 'Mark watched', run: () => bulkWatched(true) },
+					{ label: 'Mark unwatched', run: () => bulkWatched(false) },
+					{ label: 'Copy to my queue', run: bulkCopyToQueue },
+					...(collection.role === 'owner'
+						? [
+								{
+									label: 'Remove from list',
+									danger: true,
+									confirm: true,
+									run: bulkRemoveFromList
+								}
+							]
+						: [])
+				]}
+			/>
+		{/if}
 	{/if}
 	{#if loading}
 		<p class="text-sm text-gray-500 dark:text-gray-400">Loading…</p>
@@ -976,112 +897,121 @@
 		<p class="text-sm text-gray-400 dark:text-gray-600">
 			{items.length === 0 ? 'Nothing here yet.' : 'Nothing matches these filters.'}
 		</p>
-	{:else if queueControls.viewMode === 'grid'}
-		<div
-			class="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 md:grid-cols-4 lg:grid-cols-5"
-			use:dragHandleZone={{
-				items: dndVisibleItems,
-				flipDurationMs: 0,
-				dragDisabled: rankingBusy,
-				dropTargetStyle: {},
-				dropFromOthersDisabled: true,
-				delayTouchStart: true,
-				useCursorForDetection: true
-			}}
-			onconsider={handleContentConsider}
-			onfinalize={handleContentFinalize}
-		>
-			{#each dndVisibleItems as item (item.id)}
-				<div animate:flip={{ duration: flipDurationMs }}>
-					{@render gridCard(item)}
-				</div>
-			{/each}
-		</div>
 	{:else if queueControls.viewMode === 'list'}
-		<div
-			class="divide-y divide-gray-200 overflow-hidden rounded-xl dark:divide-gray-800/60"
-			use:dragHandleZone={{
-				items: dndVisibleItems,
-				flipDurationMs: 0,
-				dragDisabled: rankingBusy,
-				dropTargetStyle: {},
-				dropFromOthersDisabled: true,
-				delayTouchStart: true,
-				useCursorForDetection: true
+		<QueueListView
+			items={shownItems}
+			{budgetHours}
+			busy={busyIds}
+			{selectMode}
+			selected={selectedViewIds}
+			onToggleSelect={toggleSelectedFromView}
+			chipsByItemId={chipsByViewId}
+			dragBusy={rankingBusy}
+			onToggle={toggleWatchedFromView}
+			onRemove={async () => {}}
+			onOpenDetail={openDetailFromView}
+			onReorder={handleViewReorder}
+			onDragStart={handleViewDragStart}
+			handleColor={(qi) => {
+				const adder = byViewId.get(qi.id)?.added_by_account_id;
+				return adder ? memberColor(adder) : null;
 			}}
-			onconsider={handleContentConsider}
-			onfinalize={handleContentFinalize}
-		>
-			{#each dndVisibleItems as item (item.id)}
-				<div animate:flip={{ duration: flipDurationMs }}>
-					{@render listRow(item)}
-				</div>
-			{/each}
-		</div>
+			handleTitle={(qi) =>
+				`Added by ${memberLabel(byViewId.get(qi.id)?.added_by_account_id ?? null)}`}
+			badge={sharedBadge}
+			metaExtra={sharedMeta}
+			seasonPicker={sharedSeasons}
+			actionsBefore={sharedActionsBefore}
+			removeAction={sharedRemove}
+			libraryTitle="On a list member's media server"
+		/>
 	{:else}
-		<div class="space-y-2">
-			{#each visibleItems as item (itemKey(item))}
-				{@render compactCard(item)}
-			{/each}
-		</div>
+		<!-- Grid is the fallback for every other view: the Lists page coerces the
+		     Timeline view to grid on mount, so a third branch here would be dead. -->
+		<QueueGridView
+			items={shownItems}
+			{budgetHours}
+			busy={busyIds}
+			{selectMode}
+			selected={selectedViewIds}
+			onToggleSelect={toggleSelectedFromView}
+			chipsByItemId={chipsByViewId}
+			dragBusy={rankingBusy}
+			compact
+			onToggle={toggleWatchedFromView}
+			onRemove={async () => {}}
+			onOpenDetail={openDetailFromView}
+			onReorder={handleViewReorder}
+			onDragStart={handleViewDragStart}
+			handleColor={(qi) => {
+				const adder = byViewId.get(qi.id)?.added_by_account_id;
+				return adder ? memberColor(adder) : null;
+			}}
+			handleTitle={(qi) =>
+				`Added by ${memberLabel(byViewId.get(qi.id)?.added_by_account_id ?? null)}`}
+			highlight={(qi) => {
+				const item = byViewId.get(qi.id);
+				return item ? hasNewActivity(item, lastViewed) : false;
+			}}
+			badge={sharedBadge}
+			metaExtra={sharedMeta}
+			seasonPicker={sharedSeasons}
+			actionsBefore={sharedActionsBefore}
+			removeAction={sharedRemove}
+			libraryTitle="On a list member's media server"
+		/>
 	{/if}
 {/snippet}
 
-{#if inline}
-	{@render content()}
-{:else}
-	<div class="rounded-xl border-2" style="border-color: {color}">
-		{#if isRenaming && nameSlot}
-			<div class="flex max-w-md items-center gap-2 px-3 py-2.5">
-				{@render nameSlot()}
-			</div>
-		{:else}
-			<button
-				onclick={toggleOpen}
-				class="flex w-full items-center gap-2 px-3 py-2.5 text-left"
-				aria-expanded={expanded}
-				aria-label="Toggle {collection.name}"
+<div class="rounded-tl-xl border-t-2 border-l-2" style="border-color: {color}">
+	{#if isRenaming && nameSlot}
+		<div class="flex max-w-md items-center gap-2 px-3 py-2.5">
+			{@render nameSlot()}
+		</div>
+	{:else}
+		<button
+			onclick={toggleOpen}
+			class="flex w-full items-center gap-2 px-3 py-2.5 text-left"
+			aria-expanded={expanded}
+			aria-label="Toggle {collection.name}"
+		>
+			<span
+				class="text-gray-400 transition-transform dark:text-gray-500 {expanded ? 'rotate-90' : ''}"
+				>▸</span
 			>
+			<span class="min-w-0 flex-1 truncate text-sm font-medium text-gray-800 dark:text-gray-200">
+				{collection.name}
+			</span>
+			{#if newCount}
 				<span
-					class="text-gray-400 transition-transform dark:text-gray-500 {expanded
-						? 'rotate-90'
-						: ''}">▸</span
+					class="shrink-0 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
 				>
-				<span class="min-w-0 flex-1 truncate text-sm font-medium text-gray-800 dark:text-gray-200">
-					{collection.name}
+					{newCount} new
 				</span>
-				{#if newCount}
-					<span
-						class="shrink-0 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
-					>
-						{newCount} new
-					</span>
-				{/if}
-				{#if loaded}
-					<span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
-						{visibleItems.length} title{visibleItems.length === 1 ? '' : 's'}{visibleItems.length >
-						0
-							? ` · ~${hms(remainingMins)}`
-							: ''}
-					</span>
-				{/if}
-			</button>
-		{/if}
-
-		{#if expanded}
-			<div class="border-t border-gray-100 p-3 dark:border-gray-800/60">
-				{@render content()}
-			</div>
-			{#if footerActions}
-				<div
-					class="border-t border-gray-100 px-3 py-2 dark:border-gray-800/60 flex flex-wrap items-center gap-1"
-				>
-					{@render footerActions()}
-				</div>
 			{/if}
+			{#if loaded}
+				<span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
+					{visibleItems.length} title{visibleItems.length === 1 ? '' : 's'}{visibleItems.length > 0
+						? ` · ~${hms(remainingMins)}`
+						: ''}
+				</span>
+			{/if}
+		</button>
+	{/if}
+
+	{#if expanded}
+		<div class="border-t border-gray-100 py-3 pl-3 dark:border-gray-800/60">
+			{@render content()}
+		</div>
+		{#if footerActions}
+			<div
+				class="border-t border-gray-100 px-3 py-2 dark:border-gray-800/60 flex flex-wrap items-center gap-1"
+			>
+				{@render footerActions()}
+			</div>
 		{/if}
-	</div>
-{/if}
+	{/if}
+</div>
 
 {#if detailItem}
 	{@const di = detailItem}
@@ -1089,15 +1019,24 @@
 		item={{
 			...di,
 			id: syntheticId(di),
+			watched_seasons: mySeasons(di),
 			addedByEmail: di.added_by_account_id
 				? (members.find((m) => m.userId === di.added_by_account_id)?.email ?? 'A member')
 				: null,
-			addedByColor: itemBorderColor(di),
+			addedByColor: addedByColor(di),
 			in_library_at: inLibraryForMe(di),
-			inLibraryElsewhere: inLibraryElsewhere(di)
+			inLibraryElsewhere: inLibraryElsewhere(di),
+			activeQueueTags: listContext?.membershipOf(di).personal
 		}}
+		queueColors={listContext?.queueColors}
+		sharedCollections={listContext?.sharedCollections}
+		activeSharedCollectionIds={listContext?.membershipOf(di).sharedIds}
+		sharedListColors={listContext?.sharedListColors}
+		onChooseLists={listContext ? () => listContext.chooseLists(di) : undefined}
 		{budgetHours}
 		showSeasons={true}
+		onToggleSeason={myUserId ? (n) => toggleSeason(di, n) : undefined}
+		seasonWatchers={seasonWatchersFor(di)}
 		onClose={() => (detailItem = null)}
 		onSetNote={collection.role === 'owner' ? (notes) => setNoteAction(di, notes) : undefined}
 		onSetInLibrary={myUserId ? (inLibrary) => setInLibraryAction(di, inLibrary) : undefined}

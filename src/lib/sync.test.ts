@@ -5,7 +5,18 @@ import { APP_STATE_VERSION, type BackupItem } from './app-state';
 import * as db from './db';
 import { generateShareKey, encryptBytesWithDek, importDek } from './crypto';
 import { gzip } from './gzip';
-import { mergeItems, enableSyncWithDek, isSyncEnabled, disableSync, syncNow } from './sync';
+import {
+	mergeItems,
+	enableSyncWithDek,
+	isSyncEnabled,
+	disableSync,
+	syncNow,
+	getSyncStatus,
+	markSessionExpired,
+	ensureAccountId,
+	restoreSyncState,
+	SESSION_EXPIRED_MESSAGE
+} from './sync';
 
 const reportFailure = vi.fn();
 vi.mock('./report-failure', () => ({
@@ -372,6 +383,53 @@ describe('syncNow', () => {
 		expect(fetchSpy).not.toHaveBeenCalled();
 	});
 
+	it('a 401 flags the session as expired, with a message that says what to do (#320)', async () => {
+		const dek = await generateShareKey();
+		await enableSyncWithDek(dek, 'user@example.com');
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(
+				async () => new Response(JSON.stringify({ error: 'Sign in required' }), { status: 401 })
+			)
+		);
+
+		await expect(syncNow()).rejects.toThrow(SESSION_EXPIRED_MESSAGE);
+
+		expect(getSyncStatus()).toMatchObject({
+			sessionExpired: true,
+			status: 'error',
+			error: SESSION_EXPIRED_MESSAGE
+		});
+	});
+
+	it('a later successful cycle clears the expired flag', async () => {
+		const dek = await generateShareKey();
+		await enableSyncWithDek(dek, 'user@example.com');
+		await markSessionExpired();
+		expect(getSyncStatus().sessionExpired).toBe(true);
+
+		vi.stubGlobal(
+			'fetch',
+			mockFetchSequence([
+				async () => new Response(new ArrayBuffer(0), { headers: { 'X-Sync-Version': '0' } }),
+				async () =>
+					new Response(JSON.stringify({ version: 1 }), {
+						status: 200,
+						headers: { Date: new Date().toUTCString() }
+					})
+			])
+		);
+		await syncNow();
+
+		expect(getSyncStatus().sessionExpired).toBe(false);
+		expect(getSyncStatus().status).toBe('idle');
+	});
+
+	it("markSessionExpired does nothing when sync isn't on (a signed-out 401 isn't an expiry)", async () => {
+		await markSessionExpired();
+		expect(getSyncStatus().sessionExpired).toBe(false);
+	});
+
 	it('pushes local state as the first-ever sync (empty remote, version 0)', async () => {
 		const dek = await generateShareKey();
 		await enableSyncWithDek(dek, 'user@example.com');
@@ -663,5 +721,95 @@ describe('syncNow', () => {
 		expect(all).toHaveLength(1);
 		expect(all[0].queue_tags?.Horror).toBeTruthy();
 		expect(all[0].queue_tags?.Comedy).toBeTruthy();
+	});
+});
+
+describe('the account id (#337, #338)', () => {
+	beforeEach(async () => {
+		await disableSync();
+		vi.restoreAllMocks();
+	});
+
+	const me = (id: unknown, email: unknown, status = 200) =>
+		vi.fn(async () => new Response(JSON.stringify({ id, email }), { status }));
+
+	it('asks the server once, keeps the answer, and stores it for the next page load', async () => {
+		await enableSyncWithDek(await generateShareKey(), 'user@example.com');
+		const fetchMock = me('acct-1', 'user@example.com');
+		vi.stubGlobal('fetch', fetchMock);
+
+		await ensureAccountId();
+		await ensureAccountId();
+
+		expect(getSyncStatus().accountId).toBe('acct-1');
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		const stored = JSON.parse((await db.getMeta('sync_account_id')) ?? '{}');
+		expect(stored).toEqual({ email: 'user@example.com', id: 'acct-1' });
+	});
+
+	it('does not ask at all with sync off', async () => {
+		const fetchMock = me('acct-1', 'user@example.com');
+		vi.stubGlobal('fetch', fetchMock);
+		await ensureAccountId();
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(getSyncStatus().accountId).toBeNull();
+	});
+
+	it('ignores an answer for a different email than the signed-in one', async () => {
+		await enableSyncWithDek(await generateShareKey(), 'user@example.com');
+		vi.stubGlobal('fetch', me('acct-9', 'someone-else@example.com'));
+		await ensureAccountId();
+		expect(getSyncStatus().accountId).toBeNull();
+	});
+
+	it('a 401 flags the session as expired instead of leaving it a silent failure', async () => {
+		await enableSyncWithDek(await generateShareKey(), 'user@example.com');
+		vi.stubGlobal('fetch', me(undefined, undefined, 401));
+		await ensureAccountId();
+		expect(getSyncStatus().sessionExpired).toBe(true);
+		expect(getSyncStatus().accountId).toBeNull();
+	});
+
+	it('survives a failed request quietly, to try again next load', async () => {
+		await enableSyncWithDek(await generateShareKey(), 'user@example.com');
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => {
+				throw new Error('offline');
+			})
+		);
+		await expect(ensureAccountId()).resolves.toBeUndefined();
+		expect(getSyncStatus().accountId).toBeNull();
+	});
+
+	it('restores a stored id on startup, but only for the account it was stored for', async () => {
+		await enableSyncWithDek(await generateShareKey(), 'user@example.com');
+		await db.setMeta(
+			'sync_account_id',
+			JSON.stringify({ email: 'user@example.com', id: 'acct-1' })
+		);
+		await restoreSyncState();
+		expect(getSyncStatus().accountId).toBe('acct-1');
+
+		// A different account's stored id is not trusted.
+		await disableSync();
+		await enableSyncWithDek(await generateShareKey(), 'other@example.com');
+		await db.setMeta(
+			'sync_account_id',
+			JSON.stringify({ email: 'user@example.com', id: 'acct-1' })
+		);
+		await restoreSyncState();
+		expect(getSyncStatus().accountId).toBeNull();
+	});
+
+	it('signing out forgets it, on the device and in memory', async () => {
+		await enableSyncWithDek(await generateShareKey(), 'user@example.com');
+		vi.stubGlobal('fetch', me('acct-1', 'user@example.com'));
+		await ensureAccountId();
+
+		await disableSync();
+
+		expect(getSyncStatus().accountId).toBeNull();
+		expect(await db.getMeta('sync_account_id')).toBeUndefined();
 	});
 });

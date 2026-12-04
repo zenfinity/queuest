@@ -1,11 +1,13 @@
 <script lang="ts">
 	import { LIBRARY_MARKED_EVENT } from '$lib/jellyfin';
+	import { WATCHED_MIRRORED_EVENT, reconcileWatched } from '$lib/watched-mirror';
 	import { onMount } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import { resolve } from '$app/paths';
 	import { activeQueueTags, itemKey, type WatchlistItem } from '$lib/types';
 	import {
 		reloadQueue,
+		buildItemChips,
 		toggleWatched,
 		removeQueueItem,
 		toggleSeasonProgress,
@@ -32,7 +34,6 @@
 	import {
 		remainingRuntime,
 		totalRemainingRuntime,
-		releaseChip,
 		cancelCandidates,
 		aggregateByProvider,
 		hms,
@@ -47,6 +48,7 @@
 		type SharedCollection,
 		type CollectionActionDeps
 	} from '$lib/collection-actions';
+	import type { CollectionItem } from '$lib/collection-sync';
 	import { isSyncEnabled } from '$lib/sync';
 	import { services, ensureSubscribedLoaded } from '$lib/services.svelte';
 	import { queueControls, SORT_DEFAULT_DIR, setSortBy } from '$lib/queue-controls.svelte';
@@ -54,6 +56,7 @@
 	import { readNumber, readRecord, readBoolean } from '$lib/storage';
 	import type { HintState } from '$lib/app-state';
 	import DetailPanel from '$lib/components/DetailPanel.svelte';
+	import SeasonChips from '$lib/components/SeasonChips.svelte';
 	import ChooseListDialog from '$lib/components/ChooseListDialog.svelte';
 	import QueueGanttView from '$lib/components/QueueGanttView.svelte';
 	import QueueListView from '$lib/components/QueueListView.svelte';
@@ -198,7 +201,6 @@
 		if (queueControls.viewMode === 'lanes' && selectMode) exitSelectMode();
 	});
 
-	let releasePopupId: number | null = $state(null);
 	let detailItem: WatchlistItem | null = $state(null);
 	// Separate from detailItem — the Choose List dialog (ChooseListDialog.svelte,
 	// #294-drag) can be open on its own (from the drag action bar's "Add to
@@ -386,16 +388,7 @@
 			new Map<number, ItemChips>(
 				visibleItems.map((item) => [
 					item.id,
-					{
-						personal: activeQueueTags(item).map((name) => ({
-							name,
-							color: queueColors[name] ?? '#f97316'
-						})),
-						shared: (sharedMembership.get(itemKey(item)) ?? []).map((c) => ({
-							name: c.name,
-							color: c.color
-						}))
-					}
+					buildItemChips(item, sharedMembership.get(itemKey(item)) ?? [], queueColors)
 				])
 			)
 	);
@@ -494,10 +487,19 @@
 	// banner on the whole Queue page, matching lists/+page.svelte's
 	// loadActivityCount precedent.
 	async function loadSharedMembership() {
-		const silentDeps: CollectionActionDeps = { setBusy: () => {}, setError: () => {} };
 		const grouped: Record<string, { id: string; name: string; color: string }[]> = {};
+		const loaded: { collection: SharedCollection; items: CollectionItem[] }[] = [];
+		let complete = true;
 		for (const coll of sharedCollections) {
-			const { items: collItems } = await loadCollectionItems(coll, silentDeps);
+			let failed = false;
+			const { items: collItems } = await loadCollectionItems(coll, {
+				setBusy: () => {},
+				setError: (e) => {
+					if (e) failed = true;
+				}
+			});
+			if (failed) complete = false;
+			else loaded.push({ collection: coll, items: collItems });
 			const color = sharedListColors[coll.id] ?? sharedListColor(coll);
 			for (const ci of collItems) {
 				const key = itemKey(ci);
@@ -505,6 +507,10 @@
 			}
 		}
 		sharedMembership = new Map(Object.entries(grouped));
+		// Every list is in hand: bring my own watched marks on them in line with
+		// the queue (#337). It announces on WATCHED_MIRRORED_EVENT if it changed
+		// the queue, which reloads below.
+		void reconcileWatched(loaded, { complete });
 	}
 
 	onMount(() => {
@@ -533,6 +539,8 @@
 		// A background Jellyfin check (see +layout.svelte) can mark titles
 		// after this page has loaded; reload so their badges show.
 		window.addEventListener(LIBRARY_MARKED_EVENT, reload);
+		// A watched mark made on a shared list can change this queue (#337).
+		window.addEventListener(WATCHED_MIRRORED_EVENT, reload);
 
 		Promise.all([reload(), ensureSubscribedLoaded()]).then(() => {
 			loaded = true;
@@ -546,6 +554,7 @@
 		return () => {
 			window.removeEventListener('beforeunload', onBeforeUnload);
 			window.removeEventListener(LIBRARY_MARKED_EVENT, reload);
+			window.removeEventListener(WATCHED_MIRRORED_EVENT, reload);
 			// Avoids a one-frame stale-dock window when navigating to /lists,
 			// which sets these independently on its own mount (#273) — queueControls
 			// is a module-level singleton that outlives this page's own lifecycle.
@@ -602,60 +611,8 @@
 
 <svelte:head><title>Queuest — My Queue</title></svelte:head>
 
-<svelte:document
-	onclick={(e) => {
-		const t = e.target as Element;
-		if (!t.closest('[data-release-popup]')) {
-			releasePopupId = null;
-		}
-	}}
-/>
-
 {#snippet seasonPicker(item: WatchlistItem)}
-	{@const chip = releaseChip(item.release)}
-	{#if item.media_type === 'tv' && (item.seasons?.length || chip)}
-		<div class="flex flex-wrap gap-0.5 pt-0.5">
-			{#each (item.seasons ?? []).filter((s) => s.episode_count > 0 && (!chip || item.release?.next_season == null || s.season_number < item.release.next_season)) as season (season.season_number)}
-				{@const watched = (item.watched_seasons ?? []).includes(season.season_number)}
-				<button
-					class="inline-flex items-center rounded px-1.5 py-0.5 text-[9px] font-semibold leading-none transition-colors
-						{watched
-						? 'bg-teal-100 text-teal-700 dark:bg-teal-900/60 dark:text-teal-400'
-						: 'bg-gray-100 text-gray-500 hover:text-gray-700 dark:bg-gray-800 dark:text-gray-500 dark:hover:text-gray-300'}"
-					onclick={(e) => {
-						e.stopPropagation();
-						toggleSeason(item, season.season_number);
-					}}
-					title="{season.name} · {season.episode_count} eps"
-				>
-					{watched ? '✓' : 'S'}{season.season_number}
-				</button>
-			{/each}
-			{#if chip}
-				{@const isOpen = releasePopupId === item.id}
-				<button
-					class="relative inline-flex items-center rounded px-1.5 py-0.5 text-[9px] font-semibold leading-none ring-1 transition-colors
-						{isOpen
-						? 'bg-orange-100 text-orange-700 ring-orange-400 dark:bg-orange-950/40 dark:text-orange-300 dark:ring-orange-500'
-						: 'text-orange-600 ring-orange-300 hover:bg-orange-50 dark:text-orange-500 dark:ring-orange-700 dark:hover:bg-orange-950/30'}"
-					onclick={(e) => {
-						e.stopPropagation();
-						releasePopupId = isOpen ? null : item.id;
-					}}
-					data-release-popup
-				>
-					{item.release?.next_season != null ? `S${item.release.next_season}` : 'Next'}
-					{#if isOpen}
-						<div
-							class="absolute top-full left-0 z-20 mt-1 w-max max-w-[14rem] rounded-lg bg-white px-2.5 py-1.5 text-[10px] leading-snug text-gray-700 shadow-lg ring-1 ring-gray-200 dark:bg-gray-900 dark:text-gray-300 dark:ring-gray-700"
-						>
-							{chip}
-						</div>
-					{/if}
-				</button>
-			{/if}
-		</div>
-	{/if}
+	<SeasonChips {item} onToggle={(n) => toggleSeason(item, n)} />
 {/snippet}
 
 <h1 class="sr-only">My Queue</h1>

@@ -13,6 +13,7 @@ import {
 	clearUserPrivateKey,
 	getMeta,
 	setMeta,
+	deleteMeta,
 	setClockOffsetMs,
 	onMutation
 } from './db';
@@ -52,9 +53,26 @@ export interface SyncStatus {
 	lastSyncedAt: string | null;
 	error: string;
 	email: string | null;
+	/** The server stopped accepting this device's sign-in (a 401 on sync or a
+	 * shared list). Everything that needs the account is paused until the person
+	 * signs in again; local data is untouched (#320). */
+	sessionExpired: boolean;
+	/** This account's own user id, once something has had to look it up (#337).
+	 * The client is only ever told its email at sign-in; the id shows up as
+	 * `ownerUserId` on lists it owns and in each list's member roster, and is
+	 * what shared items key per-member marks (`watch`, `in_library`) by. Held
+	 * here so it's resolved once, not once per list per action. */
+	accountId: string | null;
 }
 
-let status: SyncStatus = { status: 'idle', lastSyncedAt: null, error: '', email: null };
+let status: SyncStatus = {
+	status: 'idle',
+	lastSyncedAt: null,
+	error: '',
+	email: null,
+	sessionExpired: false,
+	accountId: null
+};
 const statusListeners: ((s: SyncStatus) => void)[] = [];
 
 function updateStatus(patch: Partial<SyncStatus>): void {
@@ -103,7 +121,66 @@ export async function enableSyncWithDek(dekB64url: string, email: string): Promi
 		// Swallowed deliberately — see above.
 	}
 
-	updateStatus({ email, status: 'idle', error: '' });
+	// A different account signing in on this device must not inherit the last
+	// one's id.
+	updateStatus({
+		email,
+		status: 'idle',
+		error: '',
+		sessionExpired: false,
+		...(status.email !== email ? { accountId: null } : {})
+	});
+}
+
+const ACCOUNT_ID_KEY = 'sync_account_id';
+
+/** Remembers this account's user id once it's been worked out (#337), and keeps
+ * it on the device (with the email it belongs to) so the next page load has it
+ * without asking. */
+export function setAccountId(accountId: string): void {
+	updateStatus({ accountId });
+	const email = status.email;
+	if (email) void setMeta(ACCOUNT_ID_KEY, JSON.stringify({ email, id: accountId })).catch(() => {});
+}
+
+/**
+ * Makes sure this device knows its own account id (#338: the queue's drag
+ * handles are colored by it, and there may be no shared list to work it out
+ * from). Uses the stored one if it's for the signed-in email; otherwise asks
+ * the server once. Silent on failure: handles just stay neutral until a later
+ * load succeeds.
+ */
+export async function ensureAccountId(): Promise<void> {
+	if (status.accountId || !(await isSyncEnabled())) return;
+	if (!status.email) await restoreSyncState();
+	if (status.accountId || !status.email) return;
+	try {
+		const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
+		if (res.status === 401) {
+			await markSessionExpired();
+			return;
+		}
+		if (!res.ok) return;
+		const body = (await res.json()) as { id?: unknown; email?: unknown };
+		if (typeof body.id === 'string' && body.email === status.email) setAccountId(body.id);
+	} catch {
+		// offline, or the server is down: try again next load
+	}
+}
+
+export const SESSION_EXPIRED_MESSAGE = 'Your sign-in expired. Sign in again to resume syncing.';
+
+/**
+ * Called when the server answers 401 to a request this device's account
+ * should be able to make (#320). The shared-list calls used to swallow it —
+ * the Lists page just rendered as if there were none — so one place now flips
+ * the app-wide status that the banner and Settings read. No-op on a device
+ * with sync off: a signed-out visitor getting a 401 isn't an expired session.
+ */
+export async function markSessionExpired(): Promise<void> {
+	if (status.sessionExpired) return;
+	if (!(await isSyncEnabled())) return;
+	updateStatus({ sessionExpired: true, status: 'error', error: SESSION_EXPIRED_MESSAGE });
 }
 
 export async function isSyncEnabled(): Promise<boolean> {
@@ -115,7 +192,15 @@ export async function disableSync(): Promise<void> {
 	// The private key is account material, not queue data — leaving it behind
 	// on a signed-out device would outlive the session that justified it.
 	await clearUserPrivateKey();
-	updateStatus({ email: null, status: 'idle', error: '', lastSyncedAt: null });
+	await deleteMeta(ACCOUNT_ID_KEY).catch(() => {});
+	updateStatus({
+		email: null,
+		status: 'idle',
+		error: '',
+		lastSyncedAt: null,
+		sessionExpired: false,
+		accountId: null
+	});
 }
 
 /** Restores the status (email, last-synced time) from IndexedDB on app
@@ -124,11 +209,26 @@ export async function disableSync(): Promise<void> {
 export async function restoreSyncState(): Promise<void> {
 	const dek = await getSyncDek();
 	if (!dek) return;
-	const [email, lastSyncedAt] = await Promise.all([
+	const [email, lastSyncedAt, storedAccount] = await Promise.all([
 		getMeta(SYNC_EMAIL_KEY),
-		getMeta(LAST_PUSHED_AT_KEY)
+		getMeta(LAST_PUSHED_AT_KEY),
+		getMeta(ACCOUNT_ID_KEY)
 	]);
-	updateStatus({ email: email ?? null, lastSyncedAt: lastSyncedAt ?? null });
+	let accountId: string | null = null;
+	try {
+		const parsed = storedAccount
+			? (JSON.parse(storedAccount) as { email?: string; id?: string })
+			: {};
+		// Only trust it for the account it was stored for.
+		if (email && parsed.email === email && typeof parsed.id === 'string') accountId = parsed.id;
+	} catch {
+		// unreadable: ask the server again
+	}
+	updateStatus({
+		email: email ?? null,
+		lastSyncedAt: lastSyncedAt ?? null,
+		...(accountId ? { accountId } : {})
+	});
 }
 
 // ── Merge (the reviewable core) ──────────────────────────────────────────
@@ -279,6 +379,10 @@ interface PulledBlob {
 
 async function getBlob(): Promise<PulledBlob> {
 	const res = await fetch(BLOB_URL, { credentials: 'same-origin' });
+	if (res.status === 401) {
+		await markSessionExpired();
+		throw new Error(SESSION_EXPIRED_MESSAGE);
+	}
 	if (!res.ok) throw new Error(`Sync GET failed: ${res.status}`);
 	const version = Number(res.headers.get('X-Sync-Version') ?? '0');
 	const updatedAt = res.headers.get('X-Sync-Updated-At');
@@ -302,6 +406,10 @@ async function putBlob(
 		if (Number.isFinite(offset)) setClockOffsetMs(offset);
 	}
 	if (res.status === 409) return { ok: false, conflict: true };
+	if (res.status === 401) {
+		await markSessionExpired();
+		throw new Error(SESSION_EXPIRED_MESSAGE);
+	}
 	if (!res.ok) throw new Error(`Sync PUT failed: ${res.status}`);
 	const json = (await res.json()) as { version: number };
 	return { ok: true, version: json.version };
@@ -336,7 +444,7 @@ async function runSync(): Promise<void> {
 	updateStatus({ status: 'syncing' });
 	try {
 		await runSyncCycle(dek);
-		updateStatus({ status: 'idle', error: '' });
+		updateStatus({ status: 'idle', error: '', sessionExpired: false });
 	} catch (e) {
 		updateStatus({ status: 'error', error: e instanceof Error ? e.message : 'Sync failed' });
 		throw e;
@@ -453,7 +561,10 @@ export function initSyncTriggers(): void {
 	if (triggersInitialized) return;
 	triggersInitialized = true;
 
-	void restoreSyncState().then(() => syncNow()); // app load
+	void restoreSyncState().then(() => {
+		void ensureAccountId();
+		return syncNow();
+	}); // app load
 
 	document.addEventListener('visibilitychange', () => {
 		if (document.visibilityState === 'visible') void syncNow();

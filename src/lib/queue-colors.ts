@@ -14,11 +14,18 @@ const PALETTE = [
 	'#ec4899'
 ];
 
-function autoColor(name: string): string {
+function hashIndex(name: string, buckets: number): number {
 	let h = 5381;
 	for (let i = 0; i < name.length; i++) h = ((h << 5) + h + name.charCodeAt(i)) >>> 0;
-	return PALETTE[h % PALETTE.length];
+	return h % buckets;
 }
+
+function autoColor(name: string): string {
+	return PALETTE[hashIndex(name, PALETTE.length)];
+}
+
+/** How many member colors app.css defines (--member-0 … --member-7). */
+export const MEMBER_COLOR_COUNT = 8;
 
 export function getQueueName(): string {
 	try {
@@ -104,12 +111,16 @@ export function deleteCollectionColor(name: string): void {
 
 /**
  * Deterministic per-member color for shared-list attribution (#236) — who
- * added a title, not which list it's in. Same palette/hash as list colors,
- * but not persisted: unlike a list's color, a member's color isn't user-
- * customizable, so there's nothing to save and no cross-device drift risk.
+ * added a title, not which list it's in. Same hash and hue order as list
+ * colors, so a member's hue is stable, but a brighter palette of its own
+ * (#338): the value is a CSS variable (`var(--member-N)`, defined in app.css)
+ * that is a 600 shade on light and a 400 shade on dark, so it follows the theme
+ * with no JS and works anywhere a color goes. Not persisted: unlike a list's
+ * color, a member's color isn't user-customizable, so there's nothing to save
+ * and no cross-device drift risk.
  */
 export function memberColor(userId: string): string {
-	return autoColor(userId);
+	return `var(--member-${hashIndex(userId, MEMBER_COLOR_COUNT)})`;
 }
 
 /**

@@ -98,10 +98,24 @@ export interface WatchlistItem {
 	// per account for the same reason as `watch` (one member's server says
 	// nothing about another's), and merged the same way.
 	in_library?: Record<string, string>;
+	// Per-member season progress on a shared item (#329): account id -> the
+	// seasons that member has watched. Each person's progress is their own fact
+	// (the shared list doesn't have one group progress), visible to the other
+	// members. An entry carries its own `at`, like a ballot does, since an array
+	// has no ordering signal for merging two of one person's devices' copies —
+	// and so that clearing it (an empty `seasons` with a newer `at`) wins a merge
+	// instead of being resurrected by a stale copy.
+	season_watch?: Record<string, SeasonWatchEntry>;
 	// Which account originally added this title. Attribution, not edit
 	// tracking — kept stable across merges rather than following whichever
 	// side wins the field-group LWW.
 	added_by_account_id?: string | null;
+}
+
+/** One member's season progress on a shared item — see `season_watch`. */
+export interface SeasonWatchEntry {
+	seasons: number[];
+	at: string;
 }
 
 /**

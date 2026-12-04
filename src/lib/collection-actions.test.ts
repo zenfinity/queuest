@@ -15,6 +15,9 @@ import {
 	promoteCollection,
 	loadCollectionItems,
 	toggleCollectionWatched,
+	setCollectionSeasons,
+	setCollectionWatchedMany,
+	removeItemsFromSharedCollection,
 	markSharedInLibrary,
 	setCollectionItemNote,
 	renameSharedCollection,
@@ -347,6 +350,26 @@ describe('promoteCollection', () => {
 		expect(two.in_library).toBeUndefined();
 	});
 
+	it("turns personal season progress into the promoter's season_watch entry, not the group array (#329)", async () => {
+		const seeded = await seedLocal([{ tmdb_id: 1, queue_tag: 'Date night' }]);
+		const db = await dbMod();
+		await db.updateShowProgress(seeded[0].id, [2, 1]);
+		const items = await db.getAll();
+		const { mock, seeded: blobOf } = stubPromoteFetch();
+		vi.stubGlobal('fetch', mock);
+
+		const created = await promoteCollection('Date night', items, noop);
+
+		const { items: blob } = await decryptSeeded(blobOf()!, created!.wrappedKey);
+		const one = blob[0] as unknown as {
+			watched_seasons: number[];
+			season_watch?: Record<string, { seasons: number[] }>;
+		};
+		expect(one.watched_seasons).toEqual([]);
+		expect(Object.keys(one.season_watch ?? {})).toEqual([ALICE]);
+		expect(one.season_watch![ALICE].seasons).toEqual([1, 2]);
+	});
+
 	// #274: promotion is additive now, not a move — the personal copy stays
 	// exactly where it was, since under one-row-per-title there's nothing
 	// membership-shaped left to remove.
@@ -495,6 +518,137 @@ describe('loadCollectionItems / toggleCollectionWatched', () => {
 
 		expect(result![0].watch?.[ALICE]).toBeUndefined();
 		expect(result![0].watch?.[BOB]).toBeTruthy();
+	});
+
+	describe('bulk actions on shared items (#335)', () => {
+		it('marks several titles watched for me in one write, leaving others’ marks and other titles alone', async () => {
+			const withBob = seedItem(21);
+			withBob.watch = { [BOB]: '2026-08-02T00:00:00.000Z' };
+			const { mock, stored } = stubViewFetch([seedItem(20), withBob, seedItem(22)]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			const putsBefore = mock.mock.calls.filter(
+				([, i]) => (i as RequestInit)?.method === 'PUT'
+			).length;
+			const result = await setCollectionWatchedMany(
+				collection(),
+				items,
+				[items[0], items[1]],
+				ALICE,
+				true,
+				noop
+			);
+
+			const byId = Object.fromEntries(
+				(stored() as { tmdb_id: number; watch: Record<string, string> }[]).map((i) => [
+					i.tmdb_id,
+					i.watch
+				])
+			);
+			expect(byId[20][ALICE]).toBeTruthy();
+			expect(byId[21][ALICE]).toBeTruthy();
+			expect(byId[21][BOB]).toBe('2026-08-02T00:00:00.000Z');
+			expect(byId[22]?.[ALICE]).toBeUndefined();
+			expect(result).toHaveLength(3);
+			// One push for all of them.
+			const putsAfter = mock.mock.calls.filter(
+				([, i]) => (i as RequestInit)?.method === 'PUT'
+			).length;
+			expect(putsAfter - putsBefore).toBe(1);
+		});
+
+		it('clears only my own mark when marking unwatched', async () => {
+			const seeded = seedItem(23);
+			seeded.watch = { [ALICE]: '2026-08-01T00:00:00.000Z', [BOB]: '2026-08-02T00:00:00.000Z' };
+			const { mock } = stubViewFetch([seeded]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			const result = await setCollectionWatchedMany(collection(), items, items, ALICE, false, noop);
+
+			expect(result![0].watch?.[ALICE]).toBeUndefined();
+			expect(result![0].watch?.[BOB]).toBeTruthy();
+		});
+
+		it('removes several titles from the list in one write', async () => {
+			const { mock, stored } = stubViewFetch([seedItem(30), seedItem(31), seedItem(32)]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			const result = await removeItemsFromSharedCollection(
+				collection(),
+				items,
+				[items[0], items[2]],
+				noop
+			);
+
+			expect(result!.map((i) => i.tmdb_id)).toEqual([31]);
+			expect((stored() as { tmdb_id: number }[]).map((i) => i.tmdb_id)).toEqual([31]);
+		});
+
+		it('reports a failed write instead of throwing', async () => {
+			const { deps, err } = capture();
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async () => new Response('{}', { status: 500 }))
+			);
+			const result = await removeItemsFromSharedCollection(
+				collection(),
+				[],
+				[seedItem(1) as never],
+				deps
+			);
+			expect(result).toBeNull();
+			expect(err()).not.toBe('');
+		});
+	});
+
+	describe('setCollectionSeasons (#329)', () => {
+		it('writes only my own season entry, sorted and stamped, leaving others alone', async () => {
+			const seeded = seedItem(7);
+			(seeded as Record<string, unknown>).season_watch = {
+				[BOB]: { seasons: [1], at: '2026-08-02T00:00:00.000Z' }
+			};
+			const { mock, stored } = stubViewFetch([seeded]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			const result = await setCollectionSeasons(
+				collection(),
+				items,
+				items[0],
+				ALICE,
+				[3, 1, 3],
+				noop
+			);
+
+			const written = (
+				stored()[0] as { season_watch: Record<string, { seasons: number[]; at: string }> }
+			).season_watch;
+			expect(written[ALICE].seasons).toEqual([1, 3]);
+			expect(written[ALICE].at).toBeTruthy();
+			expect(written[BOB]).toEqual({ seasons: [1], at: '2026-08-02T00:00:00.000Z' });
+			expect(result![0].season_watch?.[ALICE]?.seasons).toEqual([1, 3]);
+		});
+
+		it('keeps an empty entry (with a stamp) when I clear my seasons, so clearing wins a merge', async () => {
+			const seeded = seedItem(8);
+			(seeded as Record<string, unknown>).season_watch = {
+				[ALICE]: { seasons: [1, 2], at: '2026-08-01T00:00:00.000Z' }
+			};
+			const { mock, stored } = stubViewFetch([seeded]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			await setCollectionSeasons(collection(), items, items[0], ALICE, [], noop);
+
+			const mine = (
+				stored()[0] as { season_watch: Record<string, { seasons: number[]; at: string }> }
+			).season_watch[ALICE];
+			expect(mine.seasons).toEqual([]);
+			expect(mine.at > '2026-08-01T00:00:00.000Z').toBe(true);
+		});
 	});
 
 	describe('markSharedInLibrary (Jellyfin check, shared-list pass)', () => {
@@ -1102,6 +1256,23 @@ describe('deleting and leaving shared lists', () => {
 		expect(JSON.parse(localStorage.getItem('sq:queue:colors')!)['Movie night']).toBe('#123456');
 	});
 
+	it('carries my own season progress into a kept title, and never anyone else’s (#329)', async () => {
+		const db = await import('./db');
+		const items = [
+			sharedItem(1, {
+				season_watch: {
+					[BOB]: { seasons: [2, 1], at: '2026-08-02T00:00:00.000Z' },
+					[ALICE]: { seasons: [5], at: '2026-08-02T00:00:00.000Z' }
+				}
+			})
+		];
+
+		await keepTitlesAsPersonalList(items as never, 'Movie night', '#123456', BOB);
+
+		const [kept] = await db.getAll();
+		expect(kept.watched_seasons).toEqual([2, 1]);
+	});
+
 	it('listCollections turns an owner-deleted list into a plain list, leaves it, and hides it', async () => {
 		const db = await import('./db');
 		const { mock, calls } = stubServer({
@@ -1119,6 +1290,29 @@ describe('deleting and leaving shared lists', () => {
 		expect(kept.queue_tags?.['Movie night']).toBeTruthy();
 		expect(kept.watched_at).toBeTruthy();
 		expect(takeDemotedListNotices()).toEqual([{ name: 'Movie night', reason: 'deleted' }]);
+	});
+
+	it('a 401 listing shared lists reports the error and flags the session as expired (#320)', async () => {
+		const { getSyncStatus, disableSync } = await import('./sync');
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(
+				async () =>
+					new Response(JSON.stringify({ error: 'Sign in required' }), {
+						status: 401,
+						headers: { 'Content-Type': 'application/json' }
+					})
+			)
+		);
+		const { deps, err } = capture();
+
+		const result = await listCollections(deps);
+
+		expect(result).toEqual([]);
+		expect(err()).toBe('Sign in required');
+		await vi.waitFor(() => expect(getSyncStatus().sessionExpired).toBe(true));
+		expect(getSyncStatus().status).toBe('error');
+		await disableSync();
 	});
 
 	it('lists a live list as usual without touching it', async () => {

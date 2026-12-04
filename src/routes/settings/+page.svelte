@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { copyText } from '$lib/clipboard';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -39,6 +40,7 @@
 		type LibraryCheckResult
 	} from '$lib/jellyfin';
 	import Button from '$lib/components/Button.svelte';
+	import { getLastExport, markExported, describeLastBackup } from '$lib/backup-status';
 	import pkg from '../../../package.json';
 
 	const VERSION = pkg.version;
@@ -49,6 +51,9 @@
 	let exporting = $state(false);
 	let exportDone = $state(false);
 	let exportError = $state('');
+	// When this device last downloaded a backup (#258), shown next to the button.
+	let lastExport = $state<string | null>(getLastExport());
+	let lastBackup = $derived(describeLastBackup(lastExport));
 
 	async function doExport() {
 		if (!exportPassphrase) return;
@@ -65,6 +70,8 @@
 			URL.revokeObjectURL(url);
 			exportPassphrase = '';
 			exportDone = true;
+			markExported();
+			lastExport = getLastExport();
 		} catch (e) {
 			exportError = e instanceof Error ? e.message : 'Could not export your queue.';
 		} finally {
@@ -272,6 +279,8 @@
 	let syncNewPassphrase = $state('');
 	let recoveryCodeToShow = $state('');
 	let recoveryCodeSaved = $state(false);
+	// 'idle' → 'copied' | 'failed' after a tap on Copy (#318); resets itself.
+	let recoveryCodeCopy = $state<'idle' | 'copied' | 'failed'>('idle');
 	let recoveredDek = ''; // held in memory only between recoverAccount() and finishRecovery() — never a $state, never rendered
 	let deleteAccountArmed = $state(false);
 	let deletingAccount = $state(false);
@@ -373,8 +382,24 @@
 		}
 	}
 
+	async function copyRecoveryCode() {
+		recoveryCodeCopy = (await copyText(recoveryCodeToShow)) ? 'copied' : 'failed';
+		setTimeout(() => (recoveryCodeCopy = 'idle'), 3000);
+	}
+
+	// Re-proves the passphrase against the server and gets a fresh session when
+	// the old one expired (#320). signIn re-stores the same DEK, which is a
+	// no-op for the data on this device.
+	async function doReauth() {
+		const email = syncEmail || syncStatus.email;
+		if (!email) return;
+		const ok = await signIn(email, syncPassphrase, syncActionDeps);
+		if (ok) syncPassphrase = '';
+	}
+
 	function confirmRecoveryCodeSaved() {
 		recoveryCodeToShow = '';
+		recoveryCodeCopy = 'idle';
 		syncEnabled = true;
 		syncView = 'status';
 	}
@@ -723,16 +748,24 @@
 					<p class="text-xs text-gray-500 dark:text-gray-400">Account</p>
 					<p class="mb-2 text-sm font-medium">{syncEmail}</p>
 					<p class="text-xs text-gray-500 dark:text-gray-400">Recovery code</p>
-					<p class="font-mono text-base font-semibold tracking-wide sm:text-lg">
+					<p class="font-mono text-base font-semibold tracking-wide select-all sm:text-lg">
 						{recoveryCodeToShow}
 					</p>
 				</div>
-				<button
-					onclick={() => navigator.clipboard?.writeText(recoveryCodeToShow)}
-					class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300"
-				>
-					Copy to clipboard
-				</button>
+				<div class="flex items-center gap-3">
+					<button
+						type="button"
+						onclick={copyRecoveryCode}
+						class="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-800 transition-colors hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 dark:hover:bg-gray-700"
+					>
+						{recoveryCodeCopy === 'copied' ? 'Copied ✓' : 'Copy code'}
+					</button>
+					<span class="text-xs text-red-600 dark:text-red-400" role="status" aria-live="polite">
+						{recoveryCodeCopy === 'failed'
+							? "Couldn't copy automatically — tap the code above to select it, then copy."
+							: ''}
+					</span>
+				</div>
 				<label class="flex items-start gap-2 body-text">
 					<input type="checkbox" bind:checked={recoveryCodeSaved} class="mt-0.5" />
 					I've saved this recovery code somewhere safe.
@@ -776,6 +809,35 @@
 				</p>
 				{#if syncStatus.status === 'error' && syncStatus.error}
 					<p class="text-xs text-red-500">{syncStatus.error}</p>
+				{/if}
+				{#if syncStatus.sessionExpired}
+					<!-- #320: the server dropped this device's sign-in. The DEK is still
+					     on the device, so signing in again is just proving the passphrase
+					     — no sign-out first, and nothing local is touched. -->
+					<form
+						class="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 dark:border-amber-900/50 dark:bg-amber-950/30"
+						onsubmit={(e) => {
+							e.preventDefault();
+							doReauth();
+						}}
+					>
+						<p class="text-xs text-amber-900 dark:text-amber-200">
+							Your sign-in expired. Enter your passphrase to pick up where you left off.
+						</p>
+						<input
+							type="password"
+							aria-label="Passphrase to sign in again"
+							autocomplete="current-password"
+							bind:value={syncPassphrase}
+							class="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm dark:border-gray-600 dark:bg-gray-900"
+						/>
+						{#if syncError}
+							<p class="text-xs text-red-500">{syncError}</p>
+						{/if}
+						<Button type="submit" disabled={!syncPassphrase || syncBusy} class="px-4 py-2 text-sm">
+							Sign in again
+						</Button>
+					</form>
 				{/if}
 				<div class="flex flex-wrap gap-2">
 					<button
@@ -845,6 +907,34 @@
 		{#if exportDone}
 			<p class="text-xs text-teal-600 dark:text-teal-400">✓ File downloaded.</p>
 		{/if}
+		<p
+			class="text-xs {lastBackup.stale
+				? 'text-amber-700 dark:text-amber-400'
+				: 'text-gray-500 dark:text-gray-400'}"
+			data-testid="last-backup"
+		>
+			Last backup from this device: <span class="font-medium">{lastBackup.text}</span>
+		</p>
+		<details class="text-xs text-gray-600 dark:text-gray-400">
+			<summary
+				class="cursor-pointer select-none font-medium text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300"
+			>
+				What if I lose access?
+			</summary>
+			<div class="mt-1.5 space-y-1.5 leading-relaxed">
+				<p>
+					<span class="font-medium">Without sync,</span> your queue exists only in this browser. Clearing
+					site data, or losing the device, loses it. A backup file is the only other copy.
+				</p>
+				<p>
+					<span class="font-medium">With sync,</span> it's also stored encrypted in your account. If you
+					forget your passphrase, your recovery code gets you back in. If you lose both, nobody, including
+					us, can recover it. That's the price of encryption only you can open. A backup file is the one
+					copy that doesn't depend on either.
+				</p>
+				<p>Backups don't include shared lists; those live only in the cloud, through sync.</p>
+			</div>
+		</details>
 		{#if exportError}
 			<p class="text-xs text-red-600 dark:text-red-400">{exportError}</p>
 		{/if}

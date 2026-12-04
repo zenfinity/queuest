@@ -4,6 +4,7 @@ import {
 	augmentProviders,
 	getRuntime,
 	searchMulti,
+	searchMultiPage,
 	getPersonExternalId,
 	SEARCH_RESULTS_CAP,
 	DISNEY_PLUS_PROVIDER
@@ -611,5 +612,66 @@ describe('getPersonExternalId (#180)', () => {
 	it('returns null on a failed request rather than throwing', async () => {
 		vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('nope', { status: 500 })));
 		expect(await getPersonExternalId(1, 'key')).toBeNull();
+	});
+});
+
+describe('searchMultiPage — "More results" window (#319)', () => {
+	const OK = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+	const movies = (start: number, n: number) =>
+		Array.from({ length: n }, (_, i) => ({
+			media_type: 'movie',
+			id: start + i,
+			title: `M${start + i}`,
+			popularity: 10
+		}));
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	it('returns the next window from page 1 without fetching more when page 1 has enough', async () => {
+		const fetchMock = vi.fn().mockResolvedValue(OK({ results: movies(0, 20), total_pages: 3 }));
+		vi.stubGlobal('fetch', fetchMock);
+
+		const { results, hasMore } = await searchMultiPage('batman', 'key', SEARCH_RESULTS_CAP, 8);
+
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+		expect(results.map((r) => r.id)).toEqual([8, 9, 10, 11, 12, 13, 14, 15]);
+		expect(hasMore).toBe(true);
+	});
+
+	it('pulls further pages in TMDB order when the window runs past page 1', async () => {
+		const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+			if (url.includes('page=2')) return OK({ results: movies(20, 20), total_pages: 3 });
+			return OK({ results: movies(0, 20), total_pages: 3 });
+		});
+		vi.stubGlobal('fetch', fetchMock);
+
+		const { results } = await searchMultiPage('batman', 'key', 16, 8);
+
+		expect(results.map((r) => r.id)).toEqual([16, 17, 18, 19, 20, 21, 22, 23]);
+	});
+
+	it('reports no more once the last page is consumed', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn().mockResolvedValue(OK({ results: movies(0, 12), total_pages: 1 }))
+		);
+
+		const { results, hasMore } = await searchMultiPage('niche', 'key', 8, 8);
+
+		expect(results).toHaveLength(4);
+		expect(hasMore).toBe(false);
+	});
+
+	it('never pages past the cap on a very broad query', async () => {
+		const fetchMock = vi
+			.fn()
+			.mockImplementation(async () => OK({ results: movies(0, 2), total_pages: 500 }));
+		vi.stubGlobal('fetch', fetchMock);
+
+		await searchMultiPage('a', 'key', 90, 8);
+
+		expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(5);
 	});
 });
