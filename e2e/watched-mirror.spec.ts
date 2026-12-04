@@ -35,6 +35,11 @@ test('watched in the queue shows on the shared list, and unwatched there shows i
 	// Mark it watched in the queue.
 	await page.goto('/app');
 	await page.getByRole('button', { name: '✓ Watched', exact: true }).first().click();
+	// Wait for the mark to be stored before leaving the page. The card drops out
+	// of the queue (watched titles are hidden) only after the write has finished;
+	// navigating straight after the click can unload the page mid-write, so the
+	// title is never marked and nothing downstream can ever show it.
+	await expect(page.getByText('Mirror Title')).toHaveCount(0);
 
 	// The shared list now has my mark: its card offers Unwatch. The push is
 	// background work, so look until it lands.
@@ -42,7 +47,10 @@ test('watched in the queue shows on the shared list, and unwatched there shows i
 		await page.goto('/lists');
 		const shared = await sharedSection(page);
 		await shared.getByRole('button', { name: `Toggle ${list}`, exact: true }).click();
-		await page.getByRole('switch', { name: 'Show watched items' }).click();
+		// Turn watched items on, but never off: this runs again on each retry, and a
+		// plain click would hide them again on every second attempt.
+		const showWatched = page.getByRole('switch', { name: 'Show watched items' });
+		if ((await showWatched.getAttribute('aria-checked')) !== 'true') await showWatched.click();
 		await expect(shared.getByRole('button', { name: 'Unwatch' }).first()).toBeVisible({
 			timeout: 8000
 		});

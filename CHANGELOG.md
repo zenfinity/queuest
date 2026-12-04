@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.60.1] — 2026-12-04
+
+### test: the watched-mirror e2e no longer fails intermittently
+
+`e2e/watched-mirror.spec.ts` (from #337) failed now and then, and I put that down to slow-machine timeouts and loosened them. That was wrong, and it kept failing. Run in isolation it failed about one time in three, always after the full 50 seconds, which no amount of slowness explains.
+
+What was actually happening: the spec clicked "✓ Watched" in the queue and went straight to `/lists`. The click returns as soon as it's dispatched, but marking a title watched is an asynchronous write to IndexedDB, and leaving the page before it commits discards it. The title was then never marked at all, so there was nothing to mirror and every retry waited for a mark that did not exist. (A dump of the queue's stored `watched_at` after a failed run was `null`; when the test waited after the click it was always set within 50 ms.)
+
+Two fixes in the spec, no app change:
+
+- **It waits for the mark to be stored** before navigating: the card drops out of the queue only after the write has finished.
+- **Its retry no longer toggles "Show watched items" on every attempt.** The switch is persisted, so each retry flipped it and every second attempt hid the watched title again. It now only turns it on.
+
+12 consecutive runs pass, including the first one after a cold server start, which was a reliable failure before. The PR #339 description's "most likely slow-machine timeouts" note was not right; this is the cause.
+
 ## [1.60.0] — 2026-12-04
 
 ### feat: "+ Add" for shared lists, a list-aware Add button, and back to the list afterwards (#340)
