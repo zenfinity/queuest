@@ -6,6 +6,7 @@
 	// contained (owns its own open/closed state and document-click dismissal)
 	// so callers can drop one in per row/card without any shared parent state.
 	import type { SharedCollection } from '$lib/collection-actions';
+	import { readableTextOn } from '$lib/colors';
 
 	let {
 		label = '+ Add to Queue',
@@ -32,9 +33,12 @@
 		queueColors: Record<string, string>;
 		sharedCollections: SharedCollection[];
 		sharedListColors: Record<string, string>;
+		// `color` (#340): the list's own color, when /add was opened from a list.
+		// Without one the button keeps the default orange.
 		defaultTarget?: {
 			label: string;
 			target: { tag: string } | { collection: SharedCollection };
+			color?: string | null;
 		} | null;
 		onAddToQueue: () => void;
 		onAddToList: (target: { tag: string } | { collection: SharedCollection }) => void;
@@ -43,6 +47,11 @@
 	let open = $state(false);
 	let hasLists = $derived(existingCollections.length > 0 || sharedCollections.length > 0);
 	let isDisabled = $derived(disabled || busy || done);
+	// Not-yet-done fill: the list's color when there is one, orange otherwise.
+	// Done always reads teal, whatever the list's color.
+	let tint = $derived(!done ? (defaultTarget?.color ?? null) : null);
+	let fillStyle = $derived(tint ? `background:${tint};color:${readableTextOn(tint)}` : undefined);
+	const orangeFill = 'bg-orange-500 text-white hover:bg-orange-400';
 </script>
 
 <svelte:document
@@ -57,7 +66,10 @@
 		class="flex-1 rounded-md py-1.5 text-xs font-medium transition-colors disabled:opacity-50
 			{done
 			? 'bg-teal-100 text-teal-700 dark:bg-teal-900/50 dark:text-teal-400'
-			: 'bg-orange-500 text-white hover:bg-orange-400'}"
+			: tint
+				? 'hover:brightness-110'
+				: orangeFill}"
+		style={fillStyle}
 		disabled={isDisabled}
 		onclick={() => (defaultTarget ? onAddToList(defaultTarget.target) : onAddToQueue())}
 	>
@@ -82,7 +94,10 @@
 			class="shrink-0 rounded-md px-2 text-xs font-medium transition-colors disabled:opacity-50
 				{done
 				? 'bg-teal-100 text-teal-700 dark:bg-teal-900/50 dark:text-teal-400'
-				: 'bg-orange-500 text-white hover:bg-orange-400'}"
+				: tint
+					? 'hover:brightness-110'
+					: orangeFill}"
+			style={fillStyle}
 		>
 			▾
 		</button>

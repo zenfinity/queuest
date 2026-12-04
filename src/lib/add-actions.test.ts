@@ -19,8 +19,17 @@ vi.mock('./collection-actions', () => ({
 	addItemsToSharedCollection: (...args: unknown[]) => addItemsToSharedCollection(...args)
 }));
 
-const { addSearchResultToQueue, addSearchResultToList, isDestinationEmpty } =
-	await import('./add-actions');
+const {
+	addSearchResultToQueue,
+	addSearchResultToList,
+	isDestinationEmpty,
+	resolveAddDestination,
+	isAddToDestination,
+	addHrefForList,
+	addHrefForSharedList,
+	listsHrefForList,
+	listsHrefForSharedList
+} = await import('./add-actions');
 
 function makeResult(overrides: Partial<SearchResult> = {}): SearchResult {
 	return {
@@ -261,5 +270,113 @@ describe('isDestinationEmpty', () => {
 			})
 		];
 		expect(isDestinationEmpty(items, 'Movie Night')).toBe(true);
+	});
+});
+
+// ── Adding from a list (#340) ──────────────────────────────────────────────
+
+describe('the links between /lists and /add', () => {
+	it('names a personal list by its name and a shared list by its id', () => {
+		expect(addHrefForList('Date Night')).toBe('/add?list=Date%20Night');
+		expect(addHrefForSharedList('abc-123')).toBe('/add?shared=abc-123');
+		expect(listsHrefForList('Date Night')).toBe('/lists?list=Date%20Night');
+		expect(listsHrefForSharedList('abc-123')).toBe('/lists?shared=abc-123');
+	});
+
+	it('escapes names that would otherwise break the query string', () => {
+		expect(addHrefForList('Rom & Com #1')).toBe('/add?list=Rom%20%26%20Com%20%231');
+	});
+});
+
+describe('resolveAddDestination', () => {
+	const shared = [
+		{ ...COLLECTION, id: 'c1', name: 'Movie Night', color: null },
+		{ ...COLLECTION, id: 'c2', name: 'Date Night', color: '#123456' }
+	];
+	const known = {
+		sharedCollections: shared,
+		queueColors: { 'Date Night': '#ef4444' } as Record<string, string>,
+		sharedListColors: { c1: '#22c55e' } as Record<string, string>
+	};
+
+	it('is null with neither param: plain "add to my queue"', () => {
+		expect(resolveAddDestination({ list: null, shared: null }, known)).toBeNull();
+	});
+
+	it('resolves a personal list by name, with its stored color', () => {
+		const dest = resolveAddDestination({ list: 'Date Night', shared: null }, known);
+		expect(dest).toEqual({
+			label: 'Date Night',
+			target: { tag: 'Date Night' },
+			color: '#ef4444',
+			listHref: '/lists?list=Date%20Night'
+		});
+	});
+
+	it('leaves a personal list without a stored color uncolored, so the button stays orange', () => {
+		const dest = resolveAddDestination({ list: 'Brand New', shared: null }, known);
+		expect(dest?.color).toBeNull();
+		expect(dest?.target).toEqual({ tag: 'Brand New' });
+	});
+
+	it('resolves a shared list by id to the collection itself', () => {
+		const dest = resolveAddDestination({ list: null, shared: 'c1' }, known);
+		expect(dest?.label).toBe('Movie Night');
+		expect(dest?.target).toEqual({ collection: shared[0] });
+		expect(dest?.listHref).toBe('/lists?shared=c1');
+	});
+
+	it("uses the shared list's color from the page's color map, else its own, else the derived default", () => {
+		expect(resolveAddDestination({ list: null, shared: 'c1' }, known)?.color).toBe('#22c55e');
+		// Not in the map yet: the collection's own synced color.
+		expect(resolveAddDestination({ list: null, shared: 'c2' }, known)?.color).toBe('#123456');
+		// Neither: the deterministic default, never null (a shared list always has a color).
+		const bare = { ...known, sharedListColors: {}, sharedCollections: [shared[0]] };
+		expect(resolveAddDestination({ list: null, shared: 'c1' }, bare)?.color).toMatch(
+			/^#[0-9a-f]{6}$/
+		);
+	});
+
+	it('does not confuse a shared list with a personal list of the same name', () => {
+		// "Date Night" exists as both. ?list= is the personal one, ?shared= the shared one.
+		const personal = resolveAddDestination({ list: 'Date Night', shared: null }, known);
+		const sharedDest = resolveAddDestination({ list: null, shared: 'c2' }, known);
+		expect(personal?.target).toEqual({ tag: 'Date Night' });
+		expect(sharedDest?.target).toEqual({ collection: shared[1] });
+	});
+
+	it("is null for a shared list you can't see, rather than falling back to the personal param or guessing", () => {
+		expect(resolveAddDestination({ list: null, shared: 'gone' }, known)).toBeNull();
+		expect(resolveAddDestination({ list: 'Date Night', shared: 'gone' }, known)).toBeNull();
+		// Lists not loaded yet resolves the same way; the page waits on its own flag.
+		expect(
+			resolveAddDestination({ list: null, shared: 'c1' }, { ...known, sharedCollections: [] })
+		).toBeNull();
+	});
+});
+
+describe('isAddToDestination', () => {
+	const personal = resolveAddDestination(
+		{ list: 'Date Night', shared: null },
+		{ sharedCollections: [], queueColors: {}, sharedListColors: {} }
+	);
+	const sharedDest = resolveAddDestination(
+		{ list: null, shared: COLLECTION.id },
+		{ sharedCollections: [COLLECTION], queueColors: {}, sharedListColors: {} }
+	);
+
+	it('is true only for an add into the list the page was opened for', () => {
+		expect(isAddToDestination(personal, { tag: 'Date Night' })).toBe(true);
+		expect(isAddToDestination(sharedDest, { collection: COLLECTION })).toBe(true);
+	});
+
+	it('is false for a different list, the other kind of list, or no destination', () => {
+		expect(isAddToDestination(personal, { tag: 'Horror' })).toBe(false);
+		expect(isAddToDestination(personal, { collection: COLLECTION })).toBe(false);
+		expect(isAddToDestination(sharedDest, { tag: COLLECTION.name })).toBe(false);
+		expect(isAddToDestination(sharedDest, { collection: { ...COLLECTION, id: 'other' } })).toBe(
+			false
+		);
+		expect(isAddToDestination(null, { tag: 'Date Night' })).toBe(false);
 	});
 });

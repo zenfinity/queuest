@@ -11,7 +11,8 @@
 	// avatars, the ☆ ranking button, and the owner-only two-tap ✕ — is passed in
 	// through the views' slots. Before this the card markup was a forked copy
 	// that drifted from the queue's.
-	import { onMount, type Snippet } from 'svelte';
+	import { onMount, tick, type Snippet } from 'svelte';
+	import { resolve } from '$app/paths';
 	import { dragHandleZone, dragHandle } from 'svelte-dnd-action';
 	import { flip } from 'svelte/animate';
 	import { itemKey, type WatchlistItem } from '$lib/types';
@@ -67,7 +68,9 @@
 		listContext,
 		isRenaming = false,
 		nameSlot,
-		newCount
+		newCount,
+		addPath,
+		initiallyOpen = false
 	}: {
 		collection: SharedCollection;
 		color: string;
@@ -98,9 +101,16 @@
 		// inside this component's own toggle <button> (invalid HTML).
 		isRenaming?: boolean;
 		nameSlot?: Snippet;
+		// Where "+ Add" in the header goes (#340): /add aimed at this list, as an
+		// unresolved path. Without it the header has no such link.
+		addPath?: `/add?shared=${string}`;
+		// Open on arrival and scroll into view (#340), for coming back from /add to
+		// the list a title was just added to.
+		initiallyOpen?: boolean;
 	} = $props();
 
 	let expanded = $state(false);
+	let rootEl: HTMLDivElement | undefined = $state();
 	let loading = $state(false);
 	let loaded = $state(false);
 	let error = $state('');
@@ -231,6 +241,16 @@
 		expanded = !expanded;
 		if (expanded) await load();
 	}
+
+	onMount(() => {
+		if (!initiallyOpen) return;
+		(async () => {
+			expanded = true;
+			await load();
+			await tick();
+			rootEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+		})();
+	});
 
 	async function toggleWatched(item: CollectionItem) {
 		if (!myUserId) return;
@@ -963,40 +983,57 @@
 	{/if}
 {/snippet}
 
-<div class="rounded-tl-xl border-t-2 border-l-2" style="border-color: {color}">
+<div
+	bind:this={rootEl}
+	class="scroll-mt-16 rounded-tl-xl border-t-2 border-l-2"
+	style="border-color: {color}"
+>
 	{#if isRenaming && nameSlot}
 		<div class="flex max-w-md items-center gap-2 px-3 py-2.5">
 			{@render nameSlot()}
 		</div>
 	{:else}
-		<button
-			onclick={toggleOpen}
-			class="flex w-full items-center gap-2 px-3 py-2.5 text-left"
-			aria-expanded={expanded}
-			aria-label="Toggle {collection.name}"
-		>
-			<span
-				class="text-gray-400 transition-transform dark:text-gray-500 {expanded ? 'rotate-90' : ''}"
-				>▸</span
+		<div class="flex items-center">
+			<button
+				onclick={toggleOpen}
+				class="flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 text-left"
+				aria-expanded={expanded}
+				aria-label="Toggle {collection.name}"
 			>
-			<span class="min-w-0 flex-1 truncate text-sm font-medium text-gray-800 dark:text-gray-200">
-				{collection.name}
-			</span>
-			{#if newCount}
 				<span
-					class="shrink-0 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
+					class="text-gray-400 transition-transform dark:text-gray-500 {expanded
+						? 'rotate-90'
+						: ''}">▸</span
 				>
-					{newCount} new
+				<span class="min-w-0 flex-1 truncate text-sm font-medium text-gray-800 dark:text-gray-200">
+					{collection.name}
 				</span>
+				{#if newCount}
+					<span
+						class="shrink-0 rounded-full bg-orange-500 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
+					>
+						{newCount} new
+					</span>
+				{/if}
+				{#if loaded}
+					<span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
+						{visibleItems.length} title{visibleItems.length === 1 ? '' : 's'}{visibleItems.length >
+						0
+							? ` · ~${hms(remainingMins)}`
+							: ''}
+					</span>
+				{/if}
+			</button>
+			{#if addPath}
+				<a
+					href={resolve(addPath)}
+					class="mr-2 shrink-0 rounded px-2 py-1 text-xs text-orange-600 hover:bg-orange-50 dark:text-orange-400 dark:hover:bg-orange-900/20"
+					aria-label="Add items to {collection.name}"
+				>
+					+ Add
+				</a>
 			{/if}
-			{#if loaded}
-				<span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
-					{visibleItems.length} title{visibleItems.length === 1 ? '' : 's'}{visibleItems.length > 0
-						? ` · ~${hms(remainingMins)}`
-						: ''}
-				</span>
-			{/if}
-		</button>
+		</div>
 	{/if}
 
 	{#if expanded}

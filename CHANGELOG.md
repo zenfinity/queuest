@@ -1,5 +1,34 @@
 # Changelog
 
+## [1.60.1] — 2026-12-04
+
+### test: the watched-mirror e2e no longer fails intermittently
+
+`e2e/watched-mirror.spec.ts` (from #337) failed now and then, and I put that down to slow-machine timeouts and loosened them. That was wrong, and it kept failing. Run in isolation it failed about one time in three, always after the full 50 seconds, which no amount of slowness explains.
+
+What was actually happening: the spec clicked "✓ Watched" in the queue and went straight to `/lists`. The click returns as soon as it's dispatched, but marking a title watched is an asynchronous write to IndexedDB, and leaving the page before it commits discards it. The title was then never marked at all, so there was nothing to mirror and every retry waited for a mark that did not exist. (A dump of the queue's stored `watched_at` after a failed run was `null`; when the test waited after the click it was always set within 50 ms.)
+
+Two fixes in the spec, no app change:
+
+- **It waits for the mark to be stored** before navigating: the card drops out of the queue only after the write has finished.
+- **Its retry no longer toggles "Show watched items" on every attempt.** The switch is persisted, so each retry flipped it and every second attempt hid the watched title again. It now only turns it on.
+
+12 consecutive runs pass, including the first one after a cold server start, which was a reliable failure before. The PR #339 description's "most likely slow-machine timeouts" note was not right; this is the cause.
+
+## [1.60.0] — 2026-12-04
+
+### feat: "+ Add" for shared lists, a list-aware Add button, and back to the list afterwards (#340)
+
+Adding titles to a specific list took more steps than it should: personal lists had a "+ Add" link, shared lists had none, and on `/add` the big button still said "+ Add to Queue" in orange even when you'd arrived from a list, then left you on `/add` once the title was in.
+
+- **Shared lists have "+ Add" too,** in the list's header like personal ones. It links to `/add?shared=<id>`, by id rather than name, since a shared list's name can match a personal list's (or another shared list's). `/add` resolves the id to the list; a list you can't see (you left it, it was deleted, you're signed out) says so and falls back to your queue rather than guessing. The add buttons wait for the shared lists to load first, so they never briefly point at the queue.
+- **The big add button matches the list.** Opened from a list, the card button and the detail panel's footer button read "+ Add to *List Name*" (then "✓ Added to *List Name*"), wear that list's color, and the default click adds there. A list with no color keeps the orange. Text is white unless the color is light (yellow, pale), where it flips to dark so it stays readable. The ▾ menu still offers the queue and other lists, minus the one you're already aimed at.
+- **Back to the list afterwards.** Once a title lands in the list the page was opened for, `/add` goes to `/lists` with that list opened and scrolled into view, after a short beat so the "✓ Added" is seen. Adding to the queue or a different list from the ▾ menu stays on `/add`, and `/add` and `/add?onboarding=1` with no list behave exactly as before.
+
+Left open, as in the issue: whether to go back after the first add or offer "Add more" / "Go to list". For now it goes back every time, which means adding several titles to one list is a "+ Add" per title.
+
+Tests: unit tests for resolving the list from the params (including a shared and a personal list with the same name, an unknown id, and the colors), for which adds count as "to this list", and for the text color; an e2e spec that drives personal and shared lists end to end (link, button name and color in the card and the detail panel, the redirect and the opened list), the no-redirect and unchanged-default cases, and the missing-list fallback.
+
 ## [1.59.0] — 2026-12-02
 
 ### feat: Settings says when you last backed up, and what happens if you lose access
