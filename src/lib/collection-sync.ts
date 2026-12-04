@@ -24,6 +24,7 @@ import { decryptBytesWithDek, encryptBytesWithDek } from './crypto';
 import { gzip, gunzip } from './gzip';
 import { validateIsoDate } from './validate';
 import { reportFailure } from './report-failure';
+import { makeEntry, mergeActivity, parseActivity, type ActivityEntry } from './activity';
 
 const MAX_RETRIES = 5;
 const BASE_BACKOFF_MS = 200;
@@ -327,6 +328,8 @@ interface PulledCollectionBlob {
 	dekVersion: number;
 	items: MergeCandidate[];
 	ballots: Record<string, BallotEntry>;
+	/** The list's activity log (#344), newest first. */
+	activity: ActivityEntry[];
 }
 
 /**
@@ -337,8 +340,11 @@ interface PulledCollectionBlob {
  * say) — not for every release, since every bump makes members on older builds
  * reload before they can edit again. The refused build loses nothing: it can
  * still view the list, and its write is rejected before anything is stored.
+ *
+ * 3: `shared_watch` / `shared_seasons` on items (#342).
+ * 4: `activity`, the list's activity log, beside `items` and `ballots` (#344).
  */
-export const COLLECTION_FORMAT = 3;
+export const COLLECTION_FORMAT = 4;
 
 /**
  * The server refused a write because the list has moved to a newer blob format
@@ -395,7 +401,7 @@ async function pullCollectionBlob(
 	}
 
 	const bytes = await res.arrayBuffer();
-	if (bytes.byteLength === 0) return { version, dekVersion, items: [], ballots: {} };
+	if (bytes.byteLength === 0) return { version, dekVersion, items: [], ballots: {}, activity: [] };
 
 	let json: string;
 	try {
@@ -405,7 +411,7 @@ async function pullCollectionBlob(
 		reportFailure('collection_decrypt_failed');
 		throw e;
 	}
-	const parsed = JSON.parse(json) as { items?: unknown[]; ballots?: unknown };
+	const parsed = JSON.parse(json) as { items?: unknown[]; ballots?: unknown; activity?: unknown };
 
 	// Every item is re-validated through the same untrusted-payload allowlist
 	// as a personal backup, not merely JSON.parse'd and trusted — a collection
@@ -418,8 +424,12 @@ async function pullCollectionBlob(
 	// import/export path — so this is unconditionally worth reporting (#254).
 	if (items.length < rawItems.length) reportFailure('backup_item_parse_rejected');
 	const ballots = parseBallots(parsed.ballots);
+	// Written by other people's devices like everything else here, so parsed from
+	// the allowlist, not trusted. Trimmed on read too: a log that has grown past
+	// its limits (another client's bug, a hand-built blob) never reaches the screen.
+	const activity = mergeActivity([parseActivity(parsed.activity)]);
 
-	return { version, dekVersion, items, ballots };
+	return { version, dekVersion, items, ballots, activity };
 }
 
 // dekVersion is not sent — the server derives it from the caller's own
@@ -431,9 +441,14 @@ async function pushCollectionBlob(
 	dek: CryptoKey,
 	items: MergeCandidate[],
 	ballots: Record<string, BallotEntry>,
+	activity: ActivityEntry[],
 	expectedVersion: number
 ): Promise<{ ok: true; version: number } | { ok: false; conflict: true }> {
-	const payload = JSON.stringify({ items, ballots });
+	const payload = JSON.stringify({
+		items,
+		ballots,
+		...(activity.length > 0 ? { activity } : {})
+	});
 	const compressed = await gzip(new TextEncoder().encode(payload));
 	const ciphertext = await encryptBytesWithDek(compressed, dek);
 
@@ -478,15 +493,132 @@ function jitteredBackoff(attempt: number): Promise<void> {
  * Reads the latest state of a collection without pushing anything — used to
  * populate a view when it opens. Returns items and ballots together (one
  * blob pull covers both) since every surface that renders shared items also
- * needs ballots to show ranks and the group tally.
+ * needs ballots to show ranks and the group tally. The activity log (#344) comes
+ * in the same pull, for the one place that shows it.
  */
 export async function fetchCollectionState(
 	collectionId: string,
 	dek: CryptoKey,
 	expectedDekVersion?: number
-): Promise<{ items: MergeCandidate[]; ballots: Record<string, BallotEntry> }> {
-	const { items, ballots } = await pullCollectionBlob(collectionId, dek, expectedDekVersion);
-	return { items, ballots };
+): Promise<{
+	items: MergeCandidate[];
+	ballots: Record<string, BallotEntry>;
+	activity: ActivityEntry[];
+}> {
+	const { items, ballots, activity } = await pullCollectionBlob(
+		collectionId,
+		dek,
+		expectedDekVersion
+	);
+	return { items, ballots, activity };
+}
+
+/** Past this many additions in one write, they are logged as one bulk entry. */
+const BULK_ADD_THRESHOLD = 10;
+
+/**
+ * What an item mutation did, as activity entries (#344): the difference between
+ * the list before the mutation and after it. A title that wasn't there and is
+ * now, one that was and isn't, and a change to the list-wide watched state or
+ * seasons of one that stayed. Notes, "on my server" marks and the like are not
+ * activity. Deriving the entries from the difference, rather than asking every
+ * caller to describe what it did, means a new way of changing a list is logged
+ * from the day it exists, and the log can't disagree with what was written.
+ */
+export function diffItemsToActivity(
+	before: MergeCandidate[],
+	after: MergeCandidate[],
+	actor: string | undefined,
+	at: string
+): ActivityEntry[] {
+	const live = (items: MergeCandidate[]) =>
+		new Map(items.filter((i) => !i.deleted_at).map((i) => [itemKey(i), i]));
+	const was = live(before);
+	const now = live(after);
+	const out: ActivityEntry[] = [];
+
+	const added: ActivityEntry[] = [];
+	for (const [key, item] of now) {
+		const prev = was.get(key);
+		if (!prev) {
+			added.push(makeEntry({ kind: 'added', actor, key, title: item.title }, at));
+			continue;
+		}
+		const watchedBefore = isSharedWatched(prev);
+		const watchedAfter = isSharedWatched(item);
+		if (watchedBefore !== watchedAfter) {
+			out.push(
+				makeEntry(
+					{
+						kind: 'watched',
+						actor,
+						key,
+						title: item.title,
+						from: { watched: watchedBefore },
+						to: { watched: watchedAfter }
+					},
+					at
+				)
+			);
+		}
+		const seasonsBefore = sharedSeasonList(prev);
+		const seasonsAfter = sharedSeasonList(item);
+		if (
+			seasonsBefore.length !== seasonsAfter.length ||
+			seasonsBefore.some((n) => !seasonsAfter.includes(n))
+		) {
+			out.push(
+				makeEntry(
+					{
+						kind: 'seasons',
+						actor,
+						key,
+						title: item.title,
+						from: { seasons: seasonsBefore },
+						to: { seasons: seasonsAfter }
+					},
+					at
+				)
+			);
+		}
+	}
+	// An import or a bulk add would otherwise fill the log (and push everything
+	// else out of it) with one line per title: past a handful, it is one entry.
+	if (added.length > BULK_ADD_THRESHOLD) {
+		out.unshift(makeEntry({ kind: 'imported', actor, count: added.length }, at));
+	} else {
+		out.unshift(...added);
+	}
+	for (const [key, item] of was) {
+		if (now.has(key)) continue;
+		// What a removed title was like is kept, since the title itself is gone from
+		// the list: it is what undoing the removal would put back (#345).
+		out.push(
+			makeEntry(
+				{
+					kind: 'removed',
+					actor,
+					key,
+					title: item.title,
+					from: { watched: isSharedWatched(item), seasons: sharedSeasonList(item) }
+				},
+				at
+			)
+		);
+	}
+	return out;
+}
+
+/**
+ * Who is making a change, for the activity log. Passing it turns recording on
+ * for that write; leaving it out records nothing (seeding a list from a queue,
+ * or a person's own "on my server" mark, are not something to log).
+ */
+export interface ActivityRecording {
+	/** The acting account, when it is known. */
+	actor: string | undefined;
+	/** When it happened; defaults to now. */
+	at?: string;
 }
 
 /**
@@ -502,19 +634,34 @@ export async function fetchCollectionState(
  * soft-deleted. Applying the mutation *after* merging, on every attempt, is
  * what makes retry safe: a losing attempt's mutation is never dropped, it is
  * simply re-applied on top of a fresher base.
+ *
+ * With `record`, the write is also added to the list's activity log (#344). The
+ * entries are worked out from what the mutation changed, once per attempt and
+ * kept across attempts: after a conflict the carried-forward base already holds
+ * the change, so only the attempt that first made it can describe it. Their ids
+ * are the same however often they are rebuilt, so none is ever added twice.
  */
 export async function syncCollectionItems(
 	collectionId: string,
 	dek: CryptoKey,
 	localItems: MergeCandidate[],
 	applyMutation: (merged: MergeCandidate[]) => MergeCandidate[],
-	expectedDekVersion?: number
+	expectedDekVersion?: number,
+	record?: ActivityRecording
 ): Promise<MergeCandidate[]> {
 	let current = localItems;
+	const at = record?.at ?? new Date().toISOString();
+	const recorded = new Map<string, ActivityEntry>();
 	for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
 		const pulled = await pullCollectionBlob(collectionId, dek, expectedDekVersion);
 		const merged = mergeCollectionItems(current, pulled.items);
 		const next = applyMutation(merged);
+
+		if (record) {
+			for (const entry of diffItemsToActivity(merged, next, record.actor, at)) {
+				recorded.set(entry.id, entry);
+			}
+		}
 
 		// Ballots aren't touched by an item mutation — relay forward whatever
 		// was just pulled rather than merging against a stale local copy this
@@ -524,6 +671,7 @@ export async function syncCollectionItems(
 			dek,
 			next,
 			pulled.ballots,
+			mergeActivity([pulled.activity, [...recorded.values()]]),
 			pulled.version
 		);
 		if (result.ok) return next;
@@ -558,7 +706,14 @@ export async function syncCollectionBallots(
 		const merged = mergeCollectionBallots(current, pulled.ballots);
 		const next = applyMutation(merged);
 
-		const result = await pushCollectionBlob(collectionId, dek, pulled.items, next, pulled.version);
+		const result = await pushCollectionBlob(
+			collectionId,
+			dek,
+			pulled.items,
+			next,
+			mergeActivity([pulled.activity]),
+			pulled.version
+		);
 		if (result.ok) return next;
 
 		current = next;

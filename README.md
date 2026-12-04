@@ -79,6 +79,7 @@ Can't agree on what to watch? Everyone can **rank their top 5 picks**, and Queue
 
 ### Organising the queue
 
+- 🕑 **Activity log** — **Settings → Activity** lists what was added, removed and marked watched, in your queue and on every shared list you're in, newest first, with a filter by list. On a shared list it says which member did it, and every member sees the same log. Entries are kept 90 days (up to 500 per log), are end-to-end encrypted like everything else, and your own follows you across devices with sync.
 - 🏷️ **Lists** — group titles into named, colour-coded lists (date night, with the kids, horror October). A title can be in several lists at once, and each list keeps its own order and runtime total. Accepting a read-only link automatically creates a list from it. Select multiple titles at once from the queue to assign, clear, mark watched, or remove them in bulk.
 - 📋 **Grid, List, and Gantt views** with sort (A–Z, runtime, date added, watched, and a manual **Rank** you set by dragging) and optional grouping by list.
 - ✋ **Drag and drop** — every card has a drag handle. Drag to reorder, or drop a card on the action bar that appears to move it to the top or bottom, or copy it into another list. On a shared list, the same bar copies a title into your own queue or edits your ranked picks.

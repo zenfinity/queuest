@@ -54,6 +54,7 @@
 		deleteCollectionColor,
 		sharedListColor
 	} from '$lib/queue-colors';
+	import { recordActivity } from '$lib/activity-log';
 	import {
 		listCollections,
 		buildItemChips,
@@ -869,6 +870,7 @@
 		updateCollectionColor(name, queueColors[name] ?? '#888888');
 		collections = listCollections(items, Object.keys(queueColors));
 		newCollectionInput = '';
+		void recordActivity([{ kind: 'list-created', list: name }]);
 	}
 
 	function toggleInfo(name: string) {
@@ -907,6 +909,9 @@
 			for (const set of [expandedCollections, infoCollections]) {
 				if (set.delete(oldName)) set.add(newName);
 			}
+			void recordActivity([
+				{ kind: 'list-renamed', list: newName, from: { name: oldName }, to: { name: newName } }
+			]);
 			return null;
 		} catch (e) {
 			return e instanceof Error ? e.message : 'Could not rename this list.';
@@ -934,6 +939,7 @@
 			queueColors = getQueueColors();
 			collections = listCollections(items, Object.keys(queueColors));
 			deleteArmed = null;
+			void recordActivity([{ kind: 'list-deleted', list: name }]);
 		} finally {
 			manageBusy = false;
 		}

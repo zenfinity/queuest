@@ -1,6 +1,7 @@
 import { getAll, replaceAll, setServices } from './db';
 import { applyRefreshResult } from './release-refresh';
 import { forgetJellyfinConfigLocally } from './jellyfin';
+import { clearPersonalActivity } from './activity-log';
 import { encrypt } from './crypto';
 import { throwIfNotOk } from './http';
 import { serializeAppState, SYNCED_KEYS, LOCAL_KEYS } from './app-state';
@@ -87,7 +88,12 @@ export async function submitFeedback(
 }
 
 export async function resetEverything(): Promise<void> {
-	await Promise.all([replaceAll([]), setServices([]), forgetJellyfinConfigLocally()]);
+	await Promise.all([
+		replaceAll([]),
+		setServices([]),
+		forgetJellyfinConfigLocally(),
+		clearPersonalActivity()
+	]);
 	for (const k of [...SYNCED_KEYS, ...LOCAL_KEYS]) {
 		try {
 			localStorage.removeItem(k);

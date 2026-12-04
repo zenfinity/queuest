@@ -7,6 +7,7 @@ const addQueueTag = vi.fn();
 const getItemByTmdbId = vi.fn();
 const reviveItem = vi.fn();
 const addItemsToSharedCollection = vi.fn();
+const recordActivity = vi.fn();
 
 vi.mock('./db', () => ({
 	addItem: (...args: unknown[]) => addItem(...args),
@@ -14,6 +15,9 @@ vi.mock('./db', () => ({
 	getItemByTmdbId: (...args: unknown[]) => getItemByTmdbId(...args),
 	reviveItem: (...args: unknown[]) => reviveItem(...args),
 	nowIso: () => '2024-01-01T00:00:00.000Z'
+}));
+vi.mock('./activity-log', () => ({
+	recordActivity: (...args: unknown[]) => recordActivity(...args)
 }));
 vi.mock('./collection-actions', () => ({
 	addItemsToSharedCollection: (...args: unknown[]) => addItemsToSharedCollection(...args)
@@ -85,6 +89,7 @@ function makeDeps() {
 }
 
 beforeEach(() => {
+	recordActivity.mockReset();
 	addItem.mockReset();
 	addQueueTag.mockReset();
 	getItemByTmdbId.mockReset();
@@ -378,5 +383,61 @@ describe('isAddToDestination', () => {
 			false
 		);
 		expect(isAddToDestination(null, { tag: 'Date Night' })).toBe(false);
+	});
+});
+
+describe('the activity log (#344)', () => {
+	const recorded = () => recordActivity.mock.calls.flatMap((c) => c[0] as unknown[]);
+
+	it('records a title added to the queue, and the list it went into', async () => {
+		const { deps } = makeDeps();
+		addItem.mockResolvedValue(makeItem({ id: 1 }));
+
+		await addSearchResultToList(makeResult({ id: 100, title: 'Arrival' }), { tag: 'Sci-fi' }, deps);
+
+		expect(recorded()).toEqual([
+			{ kind: 'added', key: 'movie:100', title: 'Arrival', list: 'Sci-fi' }
+		]);
+	});
+
+	it('records a plain add with no list', async () => {
+		const { deps } = makeDeps();
+		addItem.mockResolvedValue(makeItem({ id: 1 }));
+
+		await addSearchResultToQueue(makeResult({ id: 7, media_type: 'tv', title: 'Severance' }), deps);
+
+		expect(recorded()).toEqual([{ kind: 'added', key: 'tv:7', title: 'Severance' }]);
+	});
+
+	it('a removed title added again is an add', async () => {
+		const { deps } = makeDeps();
+		addItem.mockRejectedValue(new DOMException('dup', 'ConstraintError'));
+		getItemByTmdbId.mockResolvedValue(makeItem({ id: 4, deleted_at: '2026-01-01T00:00:00.000Z' }));
+		reviveItem.mockResolvedValue(makeItem({ id: 4 }));
+
+		await addSearchResultToQueue(makeResult({ id: 100 }), deps);
+
+		expect(recorded()).toMatchObject([{ kind: 'added', key: 'movie:100' }]);
+	});
+
+	it('a title already in the queue that gains a list is a "tagged", and one that gains nothing is nothing', async () => {
+		const { deps } = makeDeps();
+		addItem.mockRejectedValue(new DOMException('dup', 'ConstraintError'));
+		getItemByTmdbId.mockResolvedValue(makeItem({ id: 4, deleted_at: null }));
+		addQueueTag.mockResolvedValue(undefined);
+
+		await addSearchResultToList(makeResult({ id: 100 }), { tag: 'Weekend' }, deps);
+		expect(recorded()).toMatchObject([{ kind: 'tagged', key: 'movie:100', list: 'Weekend' }]);
+
+		recordActivity.mockReset();
+		await addSearchResultToQueue(makeResult({ id: 100 }), deps);
+		expect(recorded()).toEqual([]);
+	});
+
+	it('records nothing when the add failed', async () => {
+		const { deps } = makeDeps();
+		addItem.mockRejectedValue(new Error('storage full'));
+		await addSearchResultToQueue(makeResult(), deps);
+		expect(recorded()).toEqual([]);
 	});
 });

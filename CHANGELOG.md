@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.66.0] — 2026-12-03
+
+### feat: an activity log in Settings, for your queue and for every shared list (#344)
+
+"Who removed that?" and "when did we watch this?" now have somewhere to be answered. **Settings → Activity** lists what happened, newest first: titles added and removed, marked watched or unwatched, season progress, titles joining or leaving a list, imports, and lists created, renamed, deleted, shared, joined or left. A filter narrows it to your queue, one of your lists, or one shared list.
+
+**On a shared list, it says who.** Each line shows the member who did it, in their color, and every member sees the same log: it lives in the list, not on anyone's device. It replaces the "Watched by" initials that went in 1.63.0.
+
+**Yours follows you.** Your own log (what you did to your queue and lists) is kept on the device and synced with the rest of your account, so your phone and laptop show the same history. Without sync it stays on this device. It isn't part of an export, and Delete everything clears it.
+
+**Kept for 90 days, at most 500 entries** per log (yours, and each shared list's), whichever comes first. A full log is about 11 KB compressed, well under 1% of what a list's blob may hold.
+
+**Private like the rest.** Both logs are encrypted with the same keys as the queue and the list: the server stores them as it stores everything else, ciphertext it can't read, and nothing new is visible to it.
+
+**A shared list moves to blob format 4.** The log is a new part of a shared list's data, so, as with 1.63.0, a member whose app is older than this release can still read the list but has to reload before editing it. Nothing is lost: the first write by a new build raises the list's minimum, and an older build's write is refused before anything is stored.
+
+Details: on a shared list the log is worked out from what each write changed, so every way of editing a list is recorded (and the log can't disagree with the list). More than ten titles added at once are one line ("added 25 titles"), so an import can't crowd out the rest. List-level events (you shared, renamed, deleted, joined or left a list) are in your own log and not the list's, so they survive losing access to it. The log records what happened; Undo from it is #345.
+
+Tests: parsing an untrusted log, merge and trim (the 90-day and 500-entry limits, order independence, an entry the cap cut staying cut), the size of a full log, recording through a 409 retry exactly once, other members' entries surviving a conflict, the actor on a shared list, personal sync of the log, every place a person's action is recorded, and e2e: your own actions and renamed list, and two people on one shared list.
+
 ## [1.65.0] — 2026-12-03
 
 ### feat: a list's settings live in its Info panel, members show in their colors, and Rankings sit under the cards (#350)

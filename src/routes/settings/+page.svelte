@@ -40,6 +40,7 @@
 		type LibraryCheckResult
 	} from '$lib/jellyfin';
 	import Button from '$lib/components/Button.svelte';
+	import ActivityLog from '$lib/components/ActivityLog.svelte';
 	import { getLastExport, markExported, describeLastBackup } from '$lib/backup-status';
 	import pkg from '../../../package.json';
 
@@ -858,6 +859,11 @@
 			</div>
 		{/if}
 	</section>
+
+	<div class="divider"></div>
+
+	<!-- Activity (#344) -->
+	<ActivityLog {syncEnabled} />
 
 	<div class="divider"></div>
 

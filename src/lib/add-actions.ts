@@ -1,8 +1,9 @@
-import { hasActiveTag, soloTagMap, type SearchResult, type WatchlistItem } from './types';
+import { hasActiveTag, itemKey, soloTagMap, type SearchResult, type WatchlistItem } from './types';
 import { addItem, addQueueTag, getItemByTmdbId, nowIso, reviveItem } from './db';
 import { isConstraintError } from './http';
 import { addItemsToSharedCollection, type SharedCollection } from './collection-actions';
 import { sharedListColor } from './queue-colors';
+import { recordActivity, type ActivityInput } from './activity-log';
 
 export interface AddActionDeps {
 	setAdding: (id: number, adding: boolean) => void;
@@ -44,6 +45,14 @@ async function addAndPlace(
 		};
 
 		let created: WatchlistItem;
+		// What went into the queue, for the activity log (#344): the title as added,
+		// or, for one already there, its new list.
+		let event: ActivityInput | null = {
+			kind: 'added',
+			key: itemKey(item),
+			title: item.title,
+			...(queueTag ? { list: queueTag } : {})
+		};
 		try {
 			created = await addItem(item);
 		} catch (e) {
@@ -59,17 +68,28 @@ async function addAndPlace(
 				deps.setAdded(result.id, true);
 				return;
 			}
+			event = null;
 			if (existing.deleted_at) {
 				// A previously-removed title still occupies this [tmdb_id,
 				// media_type] slot as a tombstone — the ConstraintError above
 				// means "was queued," not "still is." Revive it rather than
 				// silently no-oping (see reviveItem's doc comment in db.ts).
 				created = await reviveItem(existing.id, item);
+				event = {
+					kind: 'added',
+					key: itemKey(item),
+					title: item.title,
+					...(queueTag ? { list: queueTag } : {})
+				};
 			} else {
 				if (queueTag) await addQueueTag(existing.id, queueTag);
+				if (queueTag && !hasActiveTag(existing, queueTag)) {
+					event = { kind: 'tagged', key: itemKey(item), title: item.title, list: queueTag };
+				}
 				created = existing;
 			}
 		}
+		if (event) void recordActivity([event]);
 
 		if (sharedCollection) {
 			// Same "blob write first" ordering promoteCollection relies on — a

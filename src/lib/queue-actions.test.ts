@@ -7,6 +7,11 @@ vi.mock('./watched-mirror', () => ({
 	mirrorWatchedEverywhere: (...args: unknown[]) => mirrorWatchedEverywhere(...args)
 }));
 
+const recordActivity = vi.fn();
+vi.mock('./activity-log', () => ({
+	recordActivity: (...args: unknown[]) => recordActivity(...args)
+}));
+
 const getAll = vi.fn();
 const addItem = vi.fn();
 const setWatched = vi.fn();
@@ -89,6 +94,7 @@ function makeDeps() {
 }
 
 beforeEach(() => {
+	recordActivity.mockReset();
 	mirrorWatchedEverywhere.mockReset();
 	getAll.mockReset();
 	addItem.mockReset();
@@ -1306,5 +1312,209 @@ describe('addCollectionItemToQueue', () => {
 		await addCollectionItemToQueue(collectionItem, deps);
 
 		expect(state.error).toBe('IDB write failed');
+	});
+});
+
+// What a person did is written to their activity log (#344) once it has gone
+// through, and not at all if it didn't.
+describe('the activity log (#344)', () => {
+	const recorded = () => recordActivity.mock.calls.flatMap((c) => c[0] as unknown[]);
+
+	it('toggleWatched records the change, with the state before and after', async () => {
+		const { deps } = makeDeps();
+		getAll.mockResolvedValue([]);
+		const item = makeItem({ id: 5, tmdb_id: 42, title: 'Arrival', watched_at: null });
+
+		await toggleWatched(item, deps);
+
+		expect(recorded()).toEqual([
+			{
+				kind: 'watched',
+				key: 'movie:42',
+				title: 'Arrival',
+				from: { watched: false },
+				to: { watched: true }
+			}
+		]);
+	});
+
+	it('records an unwatch as an unwatch', async () => {
+		const { deps } = makeDeps();
+		getAll.mockResolvedValue([]);
+		await toggleWatched(makeItem({ id: 5, watched_at: '2026-01-01T00:00:00.000Z' }), deps);
+		expect(recorded()).toMatchObject([
+			{ kind: 'watched', from: { watched: true }, to: { watched: false } }
+		]);
+	});
+
+	it('a returning series ticking its aired seasons is a seasons entry, not a watched one', async () => {
+		const { deps } = makeDeps();
+		getAll.mockResolvedValue([]);
+		const season = (n: number) => ({
+			season_number: n,
+			episode_count: 8,
+			name: `S${n}`,
+			runtime_minutes: 400
+		});
+		const item = makeItem({
+			id: 8,
+			tmdb_id: 77,
+			media_type: 'tv',
+			title: 'Severance',
+			seasons: [season(1), season(2)],
+			watched_seasons: [],
+			release: {
+				status: 'Returning Series',
+				next_season: 3,
+				next_season_date: '2099-01-01'
+			} as never
+		});
+
+		await toggleWatched(item, deps);
+
+		expect(recorded()).toEqual([
+			{
+				kind: 'seasons',
+				key: 'tv:77',
+				title: 'Severance',
+				from: { seasons: [] },
+				to: { seasons: [1, 2] }
+			}
+		]);
+	});
+
+	it('records nothing when the title already was in the state asked for', async () => {
+		const { deps } = makeDeps();
+		getAll.mockResolvedValue([]);
+		await bulkSetWatched([makeItem({ id: 1, watched_at: '2026-01-01T00:00:00.000Z' })], true, deps);
+		expect(recorded()).toEqual([]);
+	});
+
+	it('records nothing when the write failed', async () => {
+		const { deps } = makeDeps();
+		setWatched.mockRejectedValue(new Error('IDB closed'));
+		await toggleWatched(makeItem({ id: 5 }), deps);
+		expect(recorded()).toEqual([]);
+	});
+
+	it('removeQueueItem records the removal with what the title was like', async () => {
+		const { deps } = makeDeps();
+		removeItem.mockResolvedValue(undefined);
+		getAll.mockResolvedValue([]);
+		const item = makeItem({
+			id: 3,
+			tmdb_id: 9,
+			media_type: 'tv',
+			title: 'Ted Lasso',
+			watched_at: '2026-01-01T00:00:00.000Z',
+			watched_seasons: [2, 1]
+		});
+
+		await removeQueueItem(item, deps);
+
+		expect(recorded()).toEqual([
+			{
+				kind: 'removed',
+				key: 'tv:9',
+				title: 'Ted Lasso',
+				from: { watched: true, seasons: [1, 2] }
+			}
+		]);
+	});
+
+	it('removeQueueItem records nothing when it failed', async () => {
+		const { deps } = makeDeps();
+		removeItem.mockRejectedValue(new Error('IDB transaction aborted'));
+		await removeQueueItem(makeItem({ id: 4 }), deps);
+		expect(recorded()).toEqual([]);
+	});
+
+	it('bulkRemove records the titles that were removed, even when a later one failed', async () => {
+		const { deps } = makeDeps();
+		removeItem.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('gone'));
+		await bulkRemove([makeItem({ id: 1, tmdb_id: 1 }), makeItem({ id: 2, tmdb_id: 2 })], deps);
+		expect(recorded()).toMatchObject([{ kind: 'removed', key: 'movie:1' }]);
+	});
+
+	it('toggleSeasonProgress records the seasons before and after', async () => {
+		const { deps } = makeDeps();
+		updateShowProgress.mockResolvedValue(undefined);
+		getAll.mockResolvedValue([]);
+		const item = makeItem({ id: 2, tmdb_id: 5, media_type: 'tv', watched_seasons: [1] });
+
+		await toggleSeasonProgress(item, 2, deps);
+
+		expect(recorded()).toMatchObject([
+			{ kind: 'seasons', key: 'tv:5', from: { seasons: [1] }, to: { seasons: [1, 2] } }
+		]);
+	});
+
+	it('records a title joining or leaving a list, and not a list it was already in', async () => {
+		const { deps } = makeDeps();
+		addQueueTag.mockResolvedValue(undefined);
+		removeQueueTag.mockResolvedValue(undefined);
+		getAll.mockResolvedValue([]);
+		const loose = makeItem({ id: 6, tmdb_id: 6, title: 'Dune' });
+		const inDrama = makeItem({ id: 7, tmdb_id: 7, title: 'Heat', queue_tags: tags('Drama') });
+
+		await addItemToCollection(loose, 'Drama', deps);
+		await addItemToCollection(inDrama, 'Drama', deps);
+		await removeItemFromCollection(inDrama, 'Drama', deps);
+		await removeItemFromCollection(loose, 'Drama', deps);
+
+		expect(recorded()).toEqual([
+			{ kind: 'tagged', key: 'movie:6', title: 'Dune', list: 'Drama' },
+			{ kind: 'untagged', key: 'movie:7', title: 'Heat', list: 'Drama' }
+		]);
+	});
+
+	it('clearing a title’s lists records each list it left', async () => {
+		const { deps } = makeDeps();
+		setQueueTag.mockResolvedValue(undefined);
+		getAll.mockResolvedValue([]);
+		await clearItemCollections(
+			makeItem({ id: 7, tmdb_id: 7, title: 'Heat', queue_tags: tags('Drama', 'Crime') }),
+			deps
+		);
+		expect(
+			recorded()
+				.map((e) => (e as { list: string }).list)
+				.sort()
+		).toEqual(['Crime', 'Drama']);
+	});
+
+	it('a bulk assignment records one entry per title that gained the list', async () => {
+		const { deps } = makeDeps();
+		addQueueTag.mockResolvedValue(undefined);
+		getAll.mockResolvedValue([]);
+		await bulkAddToCollection(
+			[makeItem({ id: 1, tmdb_id: 1 }), makeItem({ id: 2, tmdb_id: 2, queue_tags: tags('Drama') })],
+			'Drama',
+			deps
+		);
+		expect(recorded()).toMatchObject([{ kind: 'tagged', key: 'movie:1', list: 'Drama' }]);
+	});
+
+	it('copying a shared title to the queue records an add', async () => {
+		const { deps } = makeDeps();
+		addItem.mockResolvedValue({ id: 9 });
+		getAll.mockResolvedValue([]);
+		const { id: _id, ...shared } = makeItem({ tmdb_id: 42, title: 'Shared Movie' });
+
+		await addCollectionItemToQueue(shared, deps);
+
+		expect(recorded()).toEqual([{ kind: 'added', key: 'movie:42', title: 'Shared Movie' }]);
+	});
+
+	it('copying a title that was already in the queue records nothing', async () => {
+		const { deps } = makeDeps();
+		addItem.mockRejectedValue(new DOMException('dup', 'ConstraintError'));
+		getItemByTmdbId.mockResolvedValue({ id: 7, tmdb_id: 7, media_type: 'movie', deleted_at: null });
+		getAll.mockResolvedValue([]);
+		const { id: _id, ...shared } = makeItem({ tmdb_id: 7 });
+
+		await addCollectionItemToQueue(shared, deps);
+
+		expect(recorded()).toEqual([]);
 	});
 });

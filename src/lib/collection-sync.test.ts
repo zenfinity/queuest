@@ -10,6 +10,7 @@ import {
 	syncCollectionItems,
 	syncCollectionBallots,
 	fetchCollectionState,
+	diffItemsToActivity,
 	MAX_BALLOT_SIZE,
 	CollectionKeyRotatedError,
 	CollectionUpdateRequiredError,
@@ -24,6 +25,7 @@ import {
 	type CollectionItem,
 	type BallotEntry
 } from './collection-sync';
+import { ACTIVITY_MAX_ENTRIES, type ActivityEntry } from './activity';
 
 const reportFailure = vi.fn();
 vi.mock('./report-failure', () => ({
@@ -710,8 +712,8 @@ describe('mergeCollectionSeasonWatch (#329)', () => {
 		expect(merged.season_watch?.[BOB]?.seasons).toEqual([2]);
 	});
 
-	it('this build writes format 3, which is what makes older builds refuse the list (#342)', () => {
-		expect(COLLECTION_FORMAT).toBe(3);
+	it('this build writes format 4, which is what makes older builds refuse the list (#344)', () => {
+		expect(COLLECTION_FORMAT).toBe(4);
 	});
 });
 
@@ -858,5 +860,375 @@ describe('list-wide watched state (#342)', () => {
 			expect(stampAfter(T2, T2)).toBe('2026-08-02T00:00:00.001Z');
 			expect(stampAfter(T3, T1)).toBe('2026-08-03T00:00:00.001Z');
 		});
+	});
+});
+
+// ── The activity log (#344) ───────────────────────────────────────────────────
+
+describe('activity log (#344)', () => {
+	const AT = '2026-12-03T10:00:00.000Z';
+	const seen = (e: ActivityEntry[]) => e.map((x) => `${x.kind}:${x.key}:${x.actor}`);
+
+	describe('diffItemsToActivity', () => {
+		it('records a title that was added, with its name', () => {
+			const out = diffItemsToActivity([], [item({ tmdb_id: 7 })], ALICE, AT);
+			expect(out).toHaveLength(1);
+			expect(out[0]).toMatchObject({
+				kind: 'added',
+				actor: ALICE,
+				key: 'movie:7',
+				title: 'The Princess Bride',
+				at: AT
+			});
+		});
+
+		it('records a removed title with the state it was in, since the title itself is gone', () => {
+			const before = item({
+				tmdb_id: 7,
+				media_type: 'tv',
+				shared_watch: { watched: true, at: '2026-08-01T00:00:00.000Z' },
+				shared_seasons: { seasons: [1, 2], at: '2026-08-01T00:00:00.000Z' }
+			});
+			const out = diffItemsToActivity([before], [], BOB, AT);
+			expect(out).toHaveLength(1);
+			expect(out[0]).toMatchObject({
+				kind: 'removed',
+				actor: BOB,
+				key: 'tv:7',
+				from: { watched: true, seasons: [1, 2] }
+			});
+		});
+
+		it('records the list-wide watched state changing, in either direction, with both sides', () => {
+			const plain = item();
+			const watched = item({ shared_watch: { watched: true, at: '2026-12-01T00:00:00.000Z' } });
+			expect(diffItemsToActivity([plain], [watched], ALICE, AT)[0]).toMatchObject({
+				kind: 'watched',
+				from: { watched: false },
+				to: { watched: true }
+			});
+			expect(diffItemsToActivity([watched], [plain], ALICE, AT)[0]).toMatchObject({
+				kind: 'watched',
+				from: { watched: true },
+				to: { watched: false }
+			});
+		});
+
+		it('records seasons changing, and not a re-stamp of the same seasons', () => {
+			const base = item({
+				media_type: 'tv',
+				shared_seasons: { seasons: [1], at: '2026-08-01T00:00:00.000Z' }
+			});
+			const more = item({
+				media_type: 'tv',
+				shared_seasons: { seasons: [1, 2], at: '2026-12-01T00:00:00.000Z' }
+			});
+			const restamped = item({
+				media_type: 'tv',
+				shared_seasons: { seasons: [1], at: '2026-12-01T00:00:00.000Z' }
+			});
+			expect(diffItemsToActivity([base], [more], ALICE, AT)[0]).toMatchObject({
+				kind: 'seasons',
+				from: { seasons: [1] },
+				to: { seasons: [1, 2] }
+			});
+			expect(diffItemsToActivity([base], [restamped], ALICE, AT)).toEqual([]);
+		});
+
+		it('says nothing about what is not activity: notes, "on my server" marks, a change that changed nothing', () => {
+			const before = item();
+			expect(
+				diffItemsToActivity(
+					[before],
+					[{ ...before, notes: 'good', in_library: { [ALICE]: AT } }],
+					ALICE,
+					AT
+				)
+			).toEqual([]);
+			expect(diffItemsToActivity([before], [before], ALICE, AT)).toEqual([]);
+		});
+
+		it('records one entry per title for a bulk change, with no actor when none is known', () => {
+			const a = item({ tmdb_id: 1 });
+			const b = item({ tmdb_id: 2 });
+			const watch = { shared_watch: { watched: true, at: '2026-12-01T00:00:00.000Z' } };
+			const out = diffItemsToActivity(
+				[a, b],
+				[
+					{ ...a, ...watch },
+					{ ...b, ...watch }
+				],
+				undefined,
+				AT
+			);
+			expect(seen(out)).toEqual(['watched:movie:1:undefined', 'watched:movie:2:undefined']);
+			expect(new Set(out.map((e) => e.id)).size).toBe(2);
+		});
+
+		it('does not count a soft-deleted title as present', () => {
+			const gone = item({ deleted_at: '2026-12-01T00:00:00.000Z' });
+			expect(diffItemsToActivity([gone], [], ALICE, AT)).toEqual([]);
+			expect(diffItemsToActivity([], [gone], ALICE, AT)).toEqual([]);
+		});
+	});
+
+	/** A server that holds one encrypted blob, and says what was last written to it. */
+	function blobServer(
+		dek: CryptoKey,
+		start: { items?: CollectionItem[]; activity?: unknown } = {},
+		opts: { conflicts?: number; onConflict?: () => void } = {}
+	) {
+		const state = {
+			version: 1,
+			payload: { items: start.items ?? [], ballots: {}, activity: start.activity } as Record<
+				string,
+				unknown
+			>,
+			puts: 0,
+			conflictsLeft: opts.conflicts ?? 0,
+			lastFormat: null as string | null
+		};
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (_url: string, init?: RequestInit) => {
+				if (init?.method === 'PUT') {
+					state.puts++;
+					if (state.conflictsLeft > 0) {
+						state.conflictsLeft--;
+						state.version++;
+						opts.onConflict?.();
+						return new Response(JSON.stringify({ error: 'Version conflict' }), { status: 409 });
+					}
+					state.lastFormat = new Headers(init.headers).get('X-Collection-Format');
+					const { decryptBytesWithDek } = await import('./crypto');
+					const { gunzip } = await import('./gzip');
+					const plain = await decryptBytesWithDek(
+						await new Response(init.body as BodyInit).arrayBuffer(),
+						dek
+					);
+					state.payload = JSON.parse(new TextDecoder().decode(await gunzip(plain)));
+					state.version++;
+					return Response.json({ version: state.version });
+				}
+				const { encryptBytesWithDek } = await import('./crypto');
+				const compressed = await gzip(new TextEncoder().encode(JSON.stringify(state.payload)));
+				return new Response(await encryptBytesWithDek(compressed, dek), {
+					headers: { 'X-Sync-Version': String(state.version), 'X-Collection-Dek-Version': '1' }
+				});
+			})
+		);
+		return state;
+	}
+
+	const written = (state: ReturnType<typeof blobServer>) =>
+		(state.payload.activity ?? []) as ActivityEntry[];
+
+	it('adds what a write did to the list’s log, in the same push, under format 4', async () => {
+		const dek = await importDek(await generateShareKey(), false);
+		const server = blobServer(dek);
+
+		await syncCollectionItems(
+			COLL,
+			dek,
+			[],
+			(merged) => [...merged, item({ tmdb_id: 5, title: 'Severance', media_type: 'tv' })],
+			undefined,
+			{ actor: ALICE, at: AT }
+		);
+
+		expect(server.puts).toBe(1);
+		expect(server.lastFormat).toBe('4');
+		expect(seen(written(server))).toEqual([`added:tv:5:${ALICE}`]);
+		expect(written(server)[0].title).toBe('Severance');
+	});
+
+	it('records nothing when the caller doesn’t ask, but still carries the log it found', async () => {
+		const dek = await importDek(await generateShareKey(), false);
+		const existing: ActivityEntry = {
+			id: 'x-1',
+			at: new Date().toISOString(),
+			kind: 'added',
+			key: 'movie:1'
+		};
+		const server = blobServer(dek, { activity: [existing] });
+
+		await syncCollectionItems(COLL, dek, [], (merged) => [...merged, item({ tmdb_id: 9 })]);
+
+		expect(written(server)).toEqual([existing]);
+	});
+
+	it('writes no activity key at all while there is nothing to record', async () => {
+		const dek = await importDek(await generateShareKey(), false);
+		const server = blobServer(dek);
+		await syncCollectionItems(COLL, dek, [], (merged) => merged);
+		expect(server.payload).not.toHaveProperty('activity');
+	});
+
+	it('keeps other members’ entries and adds its own, with no duplicates', async () => {
+		const dek = await importDek(await generateShareKey(), false);
+		const theirs: ActivityEntry = {
+			id: 'theirs-1',
+			at: new Date(Date.now() - 3600_000).toISOString(),
+			kind: 'added',
+			actor: BOB,
+			key: 'movie:1',
+			title: 'Theirs'
+		};
+		const server = blobServer(dek, { items: [item({ tmdb_id: 1 })], activity: [theirs] });
+
+		await syncCollectionItems(
+			COLL,
+			dek,
+			[],
+			(merged) => [...merged, item({ tmdb_id: 2 })],
+			undefined,
+			{
+				actor: ALICE
+			}
+		);
+
+		expect(written(server).map((e) => e.id)).toContain('theirs-1');
+		expect(seen(written(server)).sort()).toEqual(
+			[`added:movie:1:${BOB}`, `added:movie:2:${ALICE}`].sort()
+		);
+	});
+
+	// The case the retry loop makes subtle: after a conflict the base it carries
+	// forward already holds the change, so a diff on the retry sees nothing. The
+	// entry has to come from the attempt that first made the change.
+	it('after a version conflict, the entry is still written, exactly once', async () => {
+		const dek = await importDek(await generateShareKey(), false);
+		const server = blobServer(dek, {}, { conflicts: 1 });
+
+		await syncCollectionItems(
+			COLL,
+			dek,
+			[],
+			(merged) =>
+				merged.some((i) => i.tmdb_id === 3) ? merged : [...merged, item({ tmdb_id: 3 })],
+			undefined,
+			{ actor: ALICE, at: AT }
+		);
+
+		expect(server.puts).toBe(2);
+		expect(seen(written(server))).toEqual([`added:movie:3:${ALICE}`]);
+	});
+
+	it('after a conflict caused by another member’s write, both people’s entries are kept', async () => {
+		const dek = await importDek(await generateShareKey(), false);
+		const bobs: ActivityEntry = {
+			id: 'bob-1',
+			at: new Date().toISOString(),
+			kind: 'added',
+			actor: BOB,
+			key: 'movie:99',
+			title: 'Bob’s'
+		};
+		const server: ReturnType<typeof blobServer> = blobServer(
+			dek,
+			{},
+			{
+				conflicts: 1,
+				onConflict: () => {
+					server.payload = { items: [item({ tmdb_id: 99 })], ballots: {}, activity: [bobs] };
+				}
+			}
+		);
+
+		await syncCollectionItems(
+			COLL,
+			dek,
+			[],
+			(merged) =>
+				merged.some((x) => x.tmdb_id === 4) ? merged : [...merged, item({ tmdb_id: 4 })],
+			undefined,
+			{
+				actor: ALICE
+			}
+		);
+
+		expect(seen(written(server)).sort()).toEqual(
+			[`added:movie:4:${ALICE}`, `added:movie:99:${BOB}`].sort()
+		);
+		expect((server.payload.items as CollectionItem[]).map((i) => i.tmdb_id).sort()).toEqual([
+			4, 99
+		]);
+	}, 15000);
+
+	it('trims on write: the oldest entries go when a log is over its cap, and aged ones go too', async () => {
+		const dek = await importDek(await generateShareKey(), false);
+		const now = Date.now();
+		const full: ActivityEntry[] = Array.from({ length: ACTIVITY_MAX_ENTRIES }, (_, i) => ({
+			id: `n${i}`,
+			at: new Date(now - (i + 1) * 60_000).toISOString(),
+			kind: 'added',
+			key: 'movie:1'
+		}));
+		const ancient: ActivityEntry = {
+			id: 'ancient',
+			at: new Date(now - 100 * 24 * 3600_000).toISOString(),
+			kind: 'added',
+			key: 'movie:1'
+		};
+		const server = blobServer(dek, { activity: [...full, ancient] });
+
+		await syncCollectionItems(
+			COLL,
+			dek,
+			[],
+			(merged) => [...merged, item({ tmdb_id: 8 })],
+			undefined,
+			{
+				actor: ALICE
+			}
+		);
+
+		const log = written(server);
+		expect(log).toHaveLength(ACTIVITY_MAX_ENTRIES);
+		expect(log[0].key).toBe('movie:8');
+		expect(log.some((e) => e.id === 'ancient')).toBe(false);
+		expect(log.some((e) => e.id === `n${ACTIVITY_MAX_ENTRIES - 1}`)).toBe(false);
+	});
+
+	it('a ballot write carries the log through untouched', async () => {
+		const dek = await importDek(await generateShareKey(), false);
+		const existing: ActivityEntry = {
+			id: 'keep-1',
+			at: new Date().toISOString(),
+			kind: 'watched',
+			key: 'movie:1',
+			to: { watched: true }
+		};
+		const server = blobServer(dek, { activity: [existing] });
+
+		await syncCollectionBallots(COLL, dek, {}, (b) => ({ ...b, [ALICE]: ballot(['movie:1'], AT) }));
+
+		expect(written(server)).toEqual([existing]);
+	});
+
+	it('reads the log from a pull, through the parser: bad entries dropped, none trusted', async () => {
+		const dek = await importDek(await generateShareKey(), false);
+		blobServer(dek, {
+			activity: [
+				{ id: 'ok-1', at: new Date().toISOString(), kind: 'added', title: 'Fine', evil: 'x' },
+				{ id: 'bad kind', at: new Date().toISOString(), kind: 'nope' },
+				'garbage',
+				null
+			]
+		});
+
+		const { activity } = await fetchCollectionState(COLL, dek);
+
+		expect(activity.map((e) => e.id)).toEqual(['ok-1']);
+		expect(activity[0]).not.toHaveProperty('evil');
+	});
+
+	it('reads a blob written before there was a log as an empty one', async () => {
+		const dek = await importDek(await generateShareKey(), false);
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => pulledResponse([item()], dek, 3))
+		);
+		expect((await fetchCollectionState(COLL, dek)).activity).toEqual([]);
 	});
 });
