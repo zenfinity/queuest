@@ -1,5 +1,6 @@
 import { activeQueueTags, hasActiveTag, type WatchlistItem } from './types';
 import { remainingRuntime } from './progress';
+import type { HiddenCounts } from './hidden-titles';
 import type { SortKey, ServiceFilterKey } from './queue-controls.svelte';
 import type { CollectionItem } from './collection-sync';
 import { isConstraintError } from './http';
@@ -255,11 +256,7 @@ export function filterByService(
 export function visibleInList(
 	items: WatchlistItem[],
 	tag: string,
-	view: {
-		showWatched: boolean;
-		serviceFilter: ServiceFilterKey;
-		subscribedIds: ReadonlySet<number>;
-	}
+	view: TitleFilterView
 ): WatchlistItem[] {
 	const tagged = items.filter((i) => hasActiveTag(i, tag));
 	return filterByService(
@@ -267,6 +264,28 @@ export function visibleInList(
 		view.serviceFilter,
 		view.subscribedIds
 	);
+}
+
+/** The switches that decide which titles a queue or list view shows. */
+export interface TitleFilterView {
+	showWatched: boolean;
+	serviceFilter: ServiceFilterKey;
+	subscribedIds: ReadonlySet<number>;
+}
+
+/**
+ * What `view`'s filters take out of `inScope` (the queue, or one list's titles
+ * before filtering), by cause (#346). Built from the same steps as
+ * `visibleInList` — the watched rule, then `filterByService` — so the counts
+ * plus what's shown always add up to `inScope.length`.
+ */
+export function hiddenInScope(inScope: WatchlistItem[], view: TitleFilterView): HiddenCounts {
+	const unwatched = view.showWatched ? inScope : inScope.filter((i) => !i.watched_at);
+	const shown = filterByService(unwatched, view.serviceFilter, view.subscribedIds);
+	return {
+		watched: inScope.length - unwatched.length,
+		service: unwatched.length - shown.length
+	};
 }
 
 /** Header numbers for a set of visible titles: how many, and the runtime still

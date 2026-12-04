@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { WatchlistItem } from './types';
+import { hasActiveTag, type WatchlistItem } from './types';
 import { makeItem } from './test-fixtures';
 
 const mirrorWatchedEverywhere = vi.fn();
@@ -47,6 +47,7 @@ const {
 	sortByField,
 	filterByService,
 	visibleInList,
+	hiddenInScope,
 	buildItemChips,
 	summarizeList,
 	addItemToCollection,
@@ -539,6 +540,70 @@ describe('visibleInList / summarizeList (#331)', () => {
 
 	it('summarizes an empty list as zero', () => {
 		expect(summarizeList([])).toEqual({ count: 0, runtime: 0 });
+	});
+});
+
+describe('hiddenInScope (#346)', () => {
+	const AT = '2026-01-01T00:00:00.000Z';
+	const WATCHED = '2026-02-01T00:00:00.000Z';
+	const mine = { provider_id: 1, provider_name: 'Mine', logo_path: '' };
+	const other = { provider_id: 2, provider_name: 'Other', logo_path: '' };
+	const subscribedIds = new Set([1]);
+	const view = { showWatched: true, serviceFilter: 'all' as const, subscribedIds };
+	const items = [
+		makeItem({ id: 1, queue_tags: { Drama: { at: AT } }, providers: [mine] }),
+		makeItem({ id: 2, queue_tags: { Drama: { at: AT } }, providers: [other] }),
+		makeItem({ id: 3, queue_tags: { Drama: { at: AT } }, watched_at: WATCHED, providers: [mine] }),
+		// Watched AND not on a subscribed service: it must count once, as watched.
+		makeItem({ id: 4, queue_tags: { Drama: { at: AT } }, watched_at: WATCHED, providers: [other] })
+	];
+
+	it('reports nothing hidden when no filter is dropping anything', () => {
+		expect(hiddenInScope(items, view)).toEqual({ watched: 0, service: 0 });
+	});
+
+	it('counts watched titles that the watched switch is hiding', () => {
+		expect(hiddenInScope(items, { ...view, showWatched: false })).toEqual({
+			watched: 2,
+			service: 0
+		});
+	});
+
+	it('counts titles the service filter is dropping, separately from watched ones', () => {
+		expect(hiddenInScope(items, { ...view, serviceFilter: 'subscribed' })).toEqual({
+			watched: 0,
+			service: 2
+		});
+	});
+
+	it('counts a title that both filters would drop once, as watched', () => {
+		expect(
+			hiddenInScope(items, { showWatched: false, serviceFilter: 'subscribed', subscribedIds })
+		).toEqual({ watched: 2, service: 1 });
+	});
+
+	it('is not fooled by a service filter that has nothing to filter against', () => {
+		// "subscribed" with no subscriptions passes everything through (see filterByService).
+		expect(
+			hiddenInScope(items, {
+				showWatched: true,
+				serviceFilter: 'subscribed',
+				subscribedIds: new Set()
+			})
+		).toEqual({ watched: 0, service: 0 });
+	});
+
+	it('always adds up with what visibleInList shows, whatever the filters', () => {
+		for (const showWatched of [true, false]) {
+			for (const serviceFilter of ['all', 'subscribed', 'not-subscribed'] as const) {
+				const v = { showWatched, serviceFilter, subscribedIds };
+				const tagged = items.filter((i) => hasActiveTag(i, 'Drama'));
+				const hidden = hiddenInScope(tagged, v);
+				expect(visibleInList(items, 'Drama', v).length + hidden.watched + hidden.service).toBe(
+					tagged.length
+				);
+			}
+		}
 	});
 });
 

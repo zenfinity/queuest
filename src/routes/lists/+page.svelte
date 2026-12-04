@@ -61,7 +61,9 @@
 		sortByRank,
 		sortByField,
 		visibleInList,
+		hiddenInScope,
 		summarizeList,
+		type TitleFilterView,
 		reorderCollectionItems,
 		snapshotTagRankLocally,
 		moveCollectionItemToEdge,
@@ -80,6 +82,8 @@
 	import { readNumber } from '$lib/storage';
 	import { services, ensureSubscribedLoaded } from '$lib/services.svelte';
 	import { queueControls, SORT_DEFAULT_DIR, setSortBy } from '$lib/queue-controls.svelte';
+	import HiddenTitlesNote from '$lib/components/HiddenTitlesNote.svelte';
+	import { NONE_HIDDEN, hiddenTotal, type HiddenCounts } from '$lib/hidden-titles';
 	import type { SortKey, ViewKey } from '$lib/queue-controls.svelte';
 	import SharedListSection from '$lib/components/SharedListSection.svelte';
 	import ListSelectBar from '$lib/components/ListSelectBar.svelte';
@@ -433,11 +437,18 @@
 	// every title in the list regardless of filters, for the copy that has to
 	// talk about the whole list (empty state, promote warning).
 	const listStats = $derived.by(() => {
-		const stats: Record<string, { count: number; runtime: number; total: number }> = {};
+		const stats: Record<
+			string,
+			{ count: number; runtime: number; total: number; hidden: HiddenCounts }
+		> = {};
 		for (const collection of collections) {
+			const tagged = items.filter((i) => hasActiveTag(i, collection));
 			stats[collection] = {
 				...summarizeList(visibleFor(collection)),
-				total: items.filter((i) => hasActiveTag(i, collection)).length
+				total: tagged.length,
+				// What the watched switch and the service filter are hiding in this
+				// list (#346), so a header or a chip elsewhere isn't a mystery.
+				hidden: hiddenInScope(tagged, titleFilterView())
 			};
 		}
 		return stats;
@@ -533,12 +544,16 @@
 	// The filtered+sorted order a given personal list is currently showing —
 	// pulled out of the template's own {@const} so the drag-start snapshot
 	// below (and the template) share one definition.
-	function visibleFor(tag: string): WatchlistItem[] {
-		return visibleInList(items, tag, {
+	function titleFilterView(): TitleFilterView {
+		return {
 			showWatched: queueControls.watchedOn,
 			serviceFilter: queueControls.serviceFilter,
 			subscribedIds: services.ids
-		});
+		};
+	}
+
+	function visibleFor(tag: string): WatchlistItem[] {
+		return visibleInList(items, tag, titleFilterView());
 	}
 
 	function currentOrderFor(tag: string): WatchlistItem[] {
@@ -1001,7 +1016,12 @@
 			<div class="space-y-2">
 				{#each collections as collection (collection)}
 					{@const color = queueColors[collection] ?? '#888888'}
-					{@const stats = listStats[collection] ?? { count: 0, runtime: 0, total: 0 }}
+					{@const stats = listStats[collection] ?? {
+						count: 0,
+						runtime: 0,
+						total: 0,
+						hidden: NONE_HIDDEN
+					}}
 					{@const count = stats.count}
 					{@const isRenaming = renamingCollection === collection}
 					{@const isDeleting = deleteArmed === collection}
@@ -1071,6 +1091,8 @@
 									<span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
 										{count} title{count === 1 ? '' : 's'}{count > 0
 											? ` · ~${hms(stats.runtime)}`
+											: ''}{hiddenTotal(stats.hidden) > 0
+											? ` · ${hiddenTotal(stats.hidden)} hidden`
 											: ''}
 									</span>
 								</button>
@@ -1087,6 +1109,11 @@
 						{#if isExpanded}
 							{@const sortedItems = currentOrderFor(collection)}
 							<div class="border-t border-gray-100 py-3 pl-3 dark:border-gray-800/60">
+								{#if hiddenTotal(stats.hidden) > 0}
+									<p class="mb-2 text-xs text-gray-500 dark:text-gray-400">
+										<HiddenTitlesNote counts={stats.hidden} />
+									</p>
+								{/if}
 								{#if sortedItems.length > 0}
 									<div class="mb-2 flex justify-end">
 										<button
