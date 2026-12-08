@@ -658,6 +658,64 @@ describe('watched_state_at / watched_seasons_at (#342 — state-change stamps)',
 	});
 });
 
+describe('current_season / current_episode (#134 — episode position)', () => {
+	function parse(extra: Record<string, unknown>) {
+		const result = deserializeAppState({
+			version: APP_STATE_VERSION,
+			items: [
+				{
+					tmdb_id: 1,
+					media_type: 'tv',
+					title: 'T',
+					poster_path: null,
+					overview: null,
+					providers: [],
+					runtime_minutes: 45,
+					seasons: [],
+					watched_seasons: [],
+					added_at: '2026-01-01T00:00:00Z',
+					watched_at: null,
+					...extra
+				}
+			],
+			prefs: {}
+		});
+		return result.items[0];
+	}
+
+	it('round-trips a position', () => {
+		const item = parse({ current_season: 3, current_episode: 4 });
+		expect([item.current_season, item.current_episode]).toEqual([3, 4]);
+	});
+
+	it('leaves it absent when the payload has none, as from an older build', () => {
+		const item = parse({});
+		expect('current_season' in item).toBe(false);
+		expect('current_episode' in item).toBe(false);
+	});
+
+	it('keeps neither half of a position that is incomplete or not a count', () => {
+		for (const extra of [
+			{ current_season: 3 },
+			{ current_episode: 4 },
+			{ current_season: 3, current_episode: 0 },
+			{ current_season: 0, current_episode: 4 },
+			{ current_season: 'three', current_episode: '4' },
+			{ current_season: null, current_episode: null }
+		]) {
+			const item = parse(extra);
+			expect('current_season' in item).toBe(false);
+			expect('current_episode' in item).toBe(false);
+		}
+	});
+
+	it('clamps an absurd position instead of storing it as is', () => {
+		const item = parse({ current_season: 1e9, current_episode: 1e9 });
+		expect(item.current_season).toBe(1000);
+		expect(item.current_episode).toBe(10000);
+	});
+});
+
 describe('season_watch (#329 — per-member season progress)', () => {
 	function parse(season_watch: unknown) {
 		const result = deserializeAppState({

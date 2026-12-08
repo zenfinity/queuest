@@ -318,6 +318,9 @@ function parseBackupItem(raw: unknown): BackupItem | null {
 		: [];
 
 	const watchedStateAt = validateIsoDate(item.watched_state_at);
+	// Episode position (#134): kept only as a pair of positive whole numbers.
+	const currentSeason = coerceNumber(item.current_season, 1000);
+	const currentEpisode = coerceNumber(item.current_episode, 10000);
 	const watchedSeasonsAt = validateIsoDate(item.watched_seasons_at);
 
 	const cast = Array.isArray(item.cast)
@@ -348,6 +351,9 @@ function parseBackupItem(raw: unknown): BackupItem | null {
 		// State-change stamps (#342): kept only when valid, absent otherwise.
 		...(watchedStateAt ? { watched_state_at: watchedStateAt } : {}),
 		...(watchedSeasonsAt ? { watched_seasons_at: watchedSeasonsAt } : {}),
+		...(currentSeason && currentEpisode
+			? { current_season: currentSeason, current_episode: currentEpisode }
+			: {}),
 		updated_at: validateIsoDate(item.updated_at) ?? undefined,
 		deleted_at: validateIsoDate(item.deleted_at),
 		release: parseRelease(item.release),
