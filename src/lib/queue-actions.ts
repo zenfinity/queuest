@@ -1,5 +1,5 @@
 import { activeQueueTags, hasActiveTag, itemKey, type WatchlistItem } from './types';
-import { remainingRuntime } from './progress';
+import { remainingRuntime, stepEpisode } from './progress';
 import type { HiddenCounts } from './hidden-titles';
 import {
 	hiddenByState,
@@ -24,6 +24,7 @@ import {
 	removeItem,
 	setWatched,
 	updateShowProgress,
+	setEpisodeProgress,
 	setQueueTag,
 	addQueueTag,
 	removeQueueTag,
@@ -210,6 +211,56 @@ export async function removeQueueItem(
 		deps.setError(e instanceof Error ? e.message : 'Could not remove this title.');
 	} finally {
 		deps.setBusy(item.id, false);
+	}
+}
+
+// The episode taps waiting their turn, see stepEpisodeProgress.
+let stepping: Promise<void> = Promise.resolve();
+
+/**
+ * One tap of + or − on a season's episode count (#134). Setting or clearing the
+ * position is a plain local edit. Reaching the last episode is not an episode
+ * edit at all but a season tick, so it goes through `toggleSeasonProgress`: that is
+ * what logs it, mirrors it to your shared lists and clears the position, the same
+ * as ticking the chip by hand.
+ *
+ * Taps are applied one at a time, each from the row as it is stored by then, not
+ * from the `item` the caller holds: a tap is quick, and a caller's copy is only
+ * refreshed after the write before it has finished, so two quick taps would both
+ * start from the same place and the second would count for nothing.
+ */
+export function stepEpisodeProgress(
+	item: WatchlistItem,
+	seasonNum: number,
+	delta: 1 | -1,
+	deps: Pick<QueueActionDeps, 'setItems' | 'setError'>
+): Promise<void> {
+	const run = stepping.then(() => applyEpisodeStep(item, seasonNum, delta, deps));
+	stepping = run;
+	return run;
+}
+
+async function applyEpisodeStep(
+	item: WatchlistItem,
+	seasonNum: number,
+	delta: 1 | -1,
+	deps: Pick<QueueActionDeps, 'setItems' | 'setError'>
+): Promise<void> {
+	try {
+		const stored = await getItemByTmdbId(item.tmdb_id, item.media_type);
+		if (stored?.deleted_at) return;
+		const current = stored ?? item;
+		const step = stepEpisode(current, seasonNum, delta);
+		if (!step) return;
+		if (step.kind === 'complete') {
+			await toggleSeasonProgress(current, step.season, deps);
+			return;
+		}
+		if (step.kind === 'clear') await setEpisodeProgress(current.id, null, null);
+		else await setEpisodeProgress(current.id, step.season, step.episode);
+		await reloadQueue(deps);
+	} catch (e) {
+		deps.setError(e instanceof Error ? e.message : 'Could not update episode progress.');
 	}
 }
 

@@ -2,7 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import type { CastMember, Provider, ReleaseInfo, SeasonSummary } from '$lib/types';
 	import { TMDB_IMG, formatRuntime } from '$lib/tmdb';
-	import { releaseChip, remainingRuntime } from '$lib/progress';
+	import { episodeProgress, releaseChip, remainingRuntime } from '$lib/progress';
 	import { providerHue } from '$lib/colors';
 	import { trapFocus } from '$lib/focus-trap';
 	import { goto } from '$app/navigation';
@@ -32,6 +32,9 @@
 		release?: ReleaseInfo | null;
 		seasons?: SeasonSummary[];
 		watched_seasons?: number[];
+		// The episode position of a personal-queue show (#134), "S3 E4".
+		current_season?: number | null;
+		current_episode?: number | null;
 		added_at?: string;
 		year?: string | null;
 		watched_at?: string | null;
@@ -57,6 +60,7 @@
 		budgetHours,
 		showSeasons,
 		onToggleSeason,
+		onStepEpisode,
 		onClose,
 		footer,
 		queueColors = {},
@@ -71,6 +75,10 @@
 		budgetHours: number;
 		showSeasons: boolean;
 		onToggleSeason?: (seasonNumber: number) => void;
+		// Personal queue only (#134): + (watched another episode) or − (take one back) on
+		// a season. Omitted for shared-list and add-page items, whose progress is
+		// season-level, so their season rows have no stepper.
+		onStepEpisode?: (seasonNumber: number, delta: 1 | -1) => void;
 		onClose: () => void;
 		footer: Snippet<[DetailPanelItem]>;
 		/** Colors for the personal-list chips below, keyed by list name. */
@@ -95,6 +103,19 @@
 		// server. Omitted (section hidden) for shared-list and add-page items.
 		onSetInLibrary?: (inLibrary: boolean) => Promise<void>;
 	} = $props();
+
+	// Where you are inside the one season you're partway through, or null (#134).
+	const progress = $derived(
+		item.media_type === 'tv'
+			? episodeProgress({
+					media_type: 'tv',
+					seasons: item.seasons ?? [],
+					watched_seasons: item.watched_seasons ?? [],
+					current_season: item.current_season,
+					current_episode: item.current_episode
+				})
+			: null
+	);
 
 	let overviewExpanded = $state(false);
 	let posterExpanded = $state(false);
@@ -585,6 +606,7 @@
 						<div class="space-y-1">
 							{#each (item.seasons ?? []).filter((s) => s.episode_count > 0 && (!chip || item.release?.next_season == null || s.season_number < item.release.next_season)) as season (season.season_number)}
 								{@const watched = (item.watched_seasons ?? []).includes(season.season_number)}
+								{@const here = progress?.season === season.season_number ? progress : null}
 								<div class="flex items-center gap-2">
 									<button
 										class="inline-flex items-center rounded px-1.5 py-0.5 text-[9px] font-semibold leading-none transition-colors
@@ -595,9 +617,33 @@
 									>
 										{watched ? '✓' : 'S'}{season.season_number}
 									</button>
-									<span class="text-xs text-gray-500 dark:text-gray-400"
-										>{season.episode_count} eps</span
+									<span
+										class="text-xs {here
+											? 'font-medium text-gray-700 dark:text-gray-200'
+											: 'text-gray-500 dark:text-gray-400'}"
+										>{here
+											? `E${here.episode} of ${season.episode_count}`
+											: `${season.episode_count} eps`}</span
 									>
+									{#if onStepEpisode && !watched}
+										<span class="ml-auto inline-flex items-center gap-1">
+											{#if here}
+												<button
+													type="button"
+													class="h-7 w-7 rounded bg-gray-100 text-sm leading-none text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+													aria-label="One episode back in season {season.season_number}"
+													onclick={() => onStepEpisode(season.season_number, -1)}>−</button
+												>
+											{/if}
+											<button
+												type="button"
+												class="h-7 w-7 rounded bg-gray-100 text-sm leading-none text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+												aria-label="Watched another episode of season {season.season_number}"
+												title={here ? 'Watched another episode' : 'Watched the first episode'}
+												onclick={() => onStepEpisode(season.season_number, 1)}>+</button
+											>
+										</span>
+									{/if}
 								</div>
 							{/each}
 							{#if chip}

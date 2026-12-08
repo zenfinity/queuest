@@ -17,6 +17,7 @@ const addItem = vi.fn();
 const setWatched = vi.fn();
 const removeItem = vi.fn();
 const updateShowProgress = vi.fn();
+const setEpisodeProgress = vi.fn();
 const setQueueTag = vi.fn();
 const addQueueTag = vi.fn();
 const removeQueueTag = vi.fn();
@@ -32,6 +33,7 @@ vi.mock('./db', () => ({
 	setWatched: (...args: unknown[]) => setWatched(...args),
 	removeItem: (...args: unknown[]) => removeItem(...args),
 	updateShowProgress: (...args: unknown[]) => updateShowProgress(...args),
+	setEpisodeProgress: (...args: unknown[]) => setEpisodeProgress(...args),
 	setQueueTag: (...args: unknown[]) => setQueueTag(...args),
 	addQueueTag: (...args: unknown[]) => addQueueTag(...args),
 	removeQueueTag: (...args: unknown[]) => removeQueueTag(...args),
@@ -47,6 +49,7 @@ const {
 	toggleWatched,
 	removeQueueItem,
 	toggleSeasonProgress,
+	stepEpisodeProgress,
 	listCollections,
 	sortByRank,
 	sortByField,
@@ -101,6 +104,7 @@ beforeEach(() => {
 	setWatched.mockReset();
 	removeItem.mockReset();
 	updateShowProgress.mockReset();
+	setEpisodeProgress.mockReset();
 	setQueueTag.mockReset();
 	addQueueTag.mockReset();
 	removeQueueTag.mockReset();
@@ -303,6 +307,111 @@ describe('removeQueueItem', () => {
 
 		expect(state.error).toBe('IDB transaction aborted');
 		expect(state.busy.has(4)).toBe(false);
+	});
+});
+
+describe('stepEpisodeProgress (#134)', () => {
+	const seasons = [
+		{ season_number: 1, episode_count: 10, name: 'S1', runtime_minutes: 500 },
+		{ season_number: 2, episode_count: 8, name: 'S2', runtime_minutes: 400 }
+	];
+	const show = (over: Partial<WatchlistItem> = {}) =>
+		makeItem({ id: 4, media_type: 'tv', seasons, watched_seasons: [], ...over });
+
+	it('+ sets the position and reloads the queue', async () => {
+		const { state, deps } = makeDeps();
+		const reloaded = [show({ current_season: 1, current_episode: 1 })];
+		setEpisodeProgress.mockResolvedValue(undefined);
+		getAll.mockResolvedValue(reloaded);
+
+		await stepEpisodeProgress(show(), 1, 1, deps);
+
+		expect(setEpisodeProgress).toHaveBeenCalledWith(4, 1, 1);
+		expect(updateShowProgress).not.toHaveBeenCalled();
+		expect(state.items).toEqual(reloaded);
+	});
+
+	it('− from episode 1 clears the position', async () => {
+		const { deps } = makeDeps();
+		setEpisodeProgress.mockResolvedValue(undefined);
+		getAll.mockResolvedValue([show()]);
+
+		await stepEpisodeProgress(show({ current_season: 1, current_episode: 1 }), 1, -1, deps);
+
+		expect(setEpisodeProgress).toHaveBeenCalledWith(4, null, null);
+	});
+
+	it('+ on the last episode but one ticks the season, the way tapping its chip does', async () => {
+		const { deps } = makeDeps();
+		updateShowProgress.mockResolvedValue(undefined);
+		getAll.mockResolvedValue([show({ watched_seasons: [1] })]);
+
+		await stepEpisodeProgress(show({ current_season: 1, current_episode: 9 }), 1, 1, deps);
+
+		expect(setEpisodeProgress).not.toHaveBeenCalled();
+		expect(updateShowProgress).toHaveBeenCalledWith(4, [1]);
+		// It is logged and mirrored to shared lists like any season tick.
+		expect(recordActivity).toHaveBeenCalledOnce();
+		expect(mirrorWatchedEverywhere).toHaveBeenCalledOnce();
+	});
+
+	it('does nothing when the step does nothing', async () => {
+		const { deps } = makeDeps();
+
+		await stepEpisodeProgress(show(), 1, -1, deps);
+		await stepEpisodeProgress(show({ watched_seasons: [1] }), 1, 1, deps);
+
+		expect(setEpisodeProgress).not.toHaveBeenCalled();
+		expect(updateShowProgress).not.toHaveBeenCalled();
+		expect(getAll).not.toHaveBeenCalled();
+	});
+
+	it('applies quick taps one at a time, each from the stored row, so none is lost', async () => {
+		const { deps } = makeDeps();
+		getAll.mockResolvedValue([show()]);
+		// The caller's copy is stale for both taps (no position yet); the stored row
+		// is what moves.
+		const stale = show();
+		let releaseFirst!: () => void;
+		setEpisodeProgress
+			.mockImplementationOnce(() => new Promise<void>((r) => (releaseFirst = r)))
+			.mockResolvedValue(undefined);
+		getItemByTmdbId
+			.mockResolvedValueOnce(show())
+			.mockResolvedValueOnce(show({ current_season: 1, current_episode: 1 }));
+
+		const first = stepEpisodeProgress(stale, 1, 1, deps);
+		const second = stepEpisodeProgress(stale, 1, 1, deps);
+		await Promise.resolve();
+		await Promise.resolve();
+
+		// The second tap hasn't even read the row while the first is still writing.
+		expect(getItemByTmdbId).toHaveBeenCalledTimes(1);
+		releaseFirst();
+		await Promise.all([first, second]);
+
+		expect(setEpisodeProgress.mock.calls).toEqual([
+			[4, 1, 1],
+			[4, 1, 2]
+		]);
+	});
+
+	it('does nothing for a title that has been removed since', async () => {
+		const { deps } = makeDeps();
+		getItemByTmdbId.mockResolvedValue(show({ deleted_at: '2026-12-01T00:00:00.000Z' }));
+
+		await stepEpisodeProgress(show(), 1, 1, deps);
+
+		expect(setEpisodeProgress).not.toHaveBeenCalled();
+	});
+
+	it('reports a failed write instead of throwing', async () => {
+		const { state, deps } = makeDeps();
+		setEpisodeProgress.mockRejectedValue(new Error('disk full'));
+
+		await stepEpisodeProgress(show(), 1, 1, deps);
+
+		expect(state.error).toBe('disk full');
 	});
 });
 

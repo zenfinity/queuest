@@ -60,6 +60,16 @@ export interface WatchlistItem {
 	// The same for `watched_seasons`: when the season list last changed, so a
 	// cleared season can win a merge instead of being unioned back (#342).
 	watched_seasons_at?: string;
+	// Episode-level progress (#134): the one season you're partway through and how
+	// many of its episodes you've watched, "S3 E4". Both set, or both absent. Only
+	// meaningful while that season exists, isn't ticked, and 1 <= episode < its
+	// episode_count; anything else is read as no progress (`episodeProgress` in
+	// progress.ts), so a stale value left behind by a sync or a refreshed season list
+	// is harmless. It has no stamp of its own: it rides the row's `updated_at`, so
+	// in a sync merge the newer row's position wins (the issue's "most recent, not
+	// the maximum").
+	current_season?: number | null;
+	current_episode?: number | null;
 	updated_at?: string; // last-write-wins sync timestamp; optional for pre-v3 rows until backfilled
 	deleted_at?: string | null; // soft-delete tombstone; set by removeItem, never surfaced in getAll()
 	sort_order?: number; // custom "Rank" sort position (#216); lower sorts first, need not be contiguous

@@ -383,6 +383,60 @@ describe('db: watchlist items', () => {
 		expect(item.watched_seasons).toEqual([1, 2]);
 	});
 
+	describe('episode position (#134)', () => {
+		it('sets and clears it, and a write that changes nothing does not touch updated_at', async () => {
+			await db.addItem(makeItem({ media_type: 'tv' }));
+			const [{ id }] = await db.getAll();
+
+			await db.setEpisodeProgress(id, 2, 5);
+			let item = (await db.getAll())[0];
+			expect([item.current_season, item.current_episode]).toEqual([2, 5]);
+
+			// The same position again is a no-op, so it can't win a future sync merge.
+			const stamp = item.updated_at;
+			await db.setEpisodeProgress(id, 2, 5);
+			expect((await db.getAll())[0].updated_at).toBe(stamp);
+
+			await db.setEpisodeProgress(id, null, null);
+			item = (await db.getAll())[0];
+			expect(item.current_season).toBeUndefined();
+			expect(item.current_episode).toBeUndefined();
+
+			// Clearing what isn't there is a no-op too.
+			const cleared = item.updated_at;
+			await db.setEpisodeProgress(id, null, null);
+			expect((await db.getAll())[0].updated_at).toBe(cleared);
+		});
+
+		it('ticking the season you are partway through clears the position; ticking another keeps it', async () => {
+			await db.addItem(makeItem({ media_type: 'tv' }));
+			const [{ id }] = await db.getAll();
+			await db.setEpisodeProgress(id, 2, 5);
+
+			await db.updateShowProgress(id, [1]);
+			let item = (await db.getAll())[0];
+			expect([item.current_season, item.current_episode]).toEqual([2, 5]);
+
+			await db.updateShowProgress(id, [1, 2]);
+			item = (await db.getAll())[0];
+			expect(item.current_season).toBeUndefined();
+			expect(item.current_episode).toBeUndefined();
+		});
+
+		it('unticking a season does not bring a cleared position back', async () => {
+			await db.addItem(makeItem({ media_type: 'tv' }));
+			const [{ id }] = await db.getAll();
+			await db.setEpisodeProgress(id, 1, 3);
+			await db.updateShowProgress(id, [1]);
+			await db.updateShowProgress(id, []);
+			expect((await db.getAll())[0].current_episode).toBeUndefined();
+		});
+
+		it('rejects an id that does not exist', async () => {
+			await expect(db.setEpisodeProgress(999, 1, 1)).rejects.toThrow('Item with id 999 not found');
+		});
+	});
+
 	it('replaceAll clears existing items and inserts the given ones', async () => {
 		await db.addItem(makeItem({ title: 'Old' }));
 		const replacement: WatchlistItem = {

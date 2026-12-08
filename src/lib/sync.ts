@@ -253,11 +253,12 @@ export async function restoreSyncState(): Promise<void> {
 //
 // (The originating issue's merge table lists per-field LWW groups —
 // watched_at/current_season/current_episode, queue_tag/title,
-// TMDB-derived — down to individual fields. This app doesn't have
-// current_season/current_episode as separate fields (that's #134,
-// episode-level tracking, not shipped) — watched progress here is entirely
-// `watched_seasons`. Folding every other field into one "newer wins" bundle
-// is equivalent for the fields that actually exist, and simpler.)
+// TMDB-derived — down to individual fields. Folding every other field into one
+// "newer wins" bundle is equivalent for the fields that need no more, and simpler.
+// That includes the episode position (#134): `current_season` / `current_episode`
+// ride the winning row, so the device that moved last decides where you are, and a
+// position left stale by the other side's season ticks is ignored when read, see
+// `episodeProgress`.)
 
 type LocalItem = WatchlistItem;
 type MergeCandidate = Omit<WatchlistItem, 'id'> & { id?: number };

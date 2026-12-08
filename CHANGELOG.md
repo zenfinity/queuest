@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.72.0] — 2026-12-08
+
+### feat: episode-level progress (#134)
+
+A season used to be all or nothing: halfway through one, it still counted as fully remaining, which is where the Gantt bars and the monthly budget were least accurate. Now you can say how far you are.
+
+- **In a show's detail panel,** each season you haven't finished has a **+** ("watched another episode"). The row then reads **E4 of 10** and gains a **−** to take one back; from episode 1, **−** clears it. Tapping **+** on the last episode finishes the season, which is ticked, exactly as if you had tapped its chip.
+- **The season's chip on the card says where you are** (`S3 E4`, in orange; the tooltip says "episode 4 of 10"), so the queue shows your place without opening anything.
+- **The time left follows.** The in-progress season counts only the episodes you haven't watched, prorated from its runtime, and that is the number the Gantt bars, the monthly budget, the per-service totals and the Suggest ranking already read, so they all tighten with no other change.
+- **One place per show.** Stepping a different season moves your place there, and ticking the season you're in (by hand, or by finishing it) ends it. Marking a whole title watched leaves your place as it was, so unwatching it brings you back to where you were.
+- **It follows you across devices,** and it's your own: it lives on your queue row, so on a sync the device you last moved it on wins (not whichever is furthest along). Shared lists keep season-level progress, as before, and don't carry it, so there is no change to shared lists and no format bump.
+
+**A stale place can't linger.** It is only counted while its season exists, isn't ticked, and is strictly inside it. A season you ticked on another device or from a shared list, or a season list TMDB has since changed, simply reads as no place.
+
+**Also fixed on the way:** the detail panel kept a copy of the title from when it was opened, so a season chip tapped in it didn't change until you reopened the panel. It now follows the live queue, on the queue page and on the Lists page.
+
+Not done: a "continue watching" surface, the activity log recording episode steps, and undoing a season tick restoring the place it cleared (the issue noted the first as a natural next step).
+
+Details: `current_season` and `current_episode` were removed in #123 when nothing set them; this restores them, with the validation they lacked (a pair of positive whole numbers, else dropped on import and sync). The merge note in `sync.ts` is updated, and `docs/ARCHITECTURE.md` has a section on it.
+
+Tests: the position's validity rules, every step (including finishing a one-episode season and moving between seasons), the prorated time (and a stale position ignored), the write and its clearing when a season is ticked, the import/sync parse, the sync merge (newer row wins, a cleared place stays cleared, a season ticked elsewhere), the action, and e2e: stepping through a season in the panel with the time left and the chip following, ticking the chip by hand, the same stepper in the Lists page's panel, and a place that crosses a real encrypted sync to a second device.
+
 ## [1.71.0] — 2026-12-08
 
 ### qol: a list's color control says what it is (#358)

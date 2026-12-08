@@ -75,6 +75,7 @@
 		toggleWatched,
 		removeQueueItem,
 		toggleSeasonProgress,
+		stepEpisodeProgress,
 		addItemToCollection,
 		removeItemFromCollection,
 		clearItemCollections,
@@ -680,6 +681,10 @@
 	}
 	async function toggleSeason(item: WatchlistItem, seasonNum: number) {
 		await toggleSeasonProgress(item, seasonNum, listActionDeps);
+	}
+
+	async function stepEpisode(item: WatchlistItem, seasonNum: number, delta: 1 | -1) {
+		await stepEpisodeProgress(item, seasonNum, delta, listActionDeps);
 	}
 
 	// List chips on the cards (#333): the lists a title is also in, personal
@@ -1724,12 +1729,17 @@
 <!-- ── Detail panel (#273, list-assignment wired #287) ──────────────────────
      Mirrors app/+page.svelte's DetailPanel usage. -->
 {#if detailItem}
-	{@const di = detailItem}
+	<!-- Follows the live queue rather than the copy taken when the panel opened, so a
+	     season tick or an episode step shows in the panel as it happens (#134). The
+	     opened copy is only the fallback for a title that has since left the queue. -->
+	{@const opened = detailItem}
+	{@const di = items.find((i) => i.id === opened.id) ?? opened}
 	<DetailPanel
 		item={{ ...di, activeQueueTags: activeQueueTags(di) }}
 		{budgetHours}
 		showSeasons={true}
 		onToggleSeason={(seasonNum) => toggleSeason(di, seasonNum)}
+		onStepEpisode={(seasonNum, delta) => stepEpisode(di, seasonNum, delta)}
 		onClose={closeDetail}
 		{queueColors}
 		onChooseLists={() => (chooseListItem = di)}

@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
 	releaseChip,
 	remainingRuntime,
+	episodeProgress,
+	stepEpisode,
 	totalRemainingRuntime,
 	cancelCandidates,
 	formatMonthsEquivalent
@@ -77,6 +79,139 @@ describe('remainingRuntime', () => {
 			watched_seasons: [1]
 		});
 		expect(remainingRuntime(item)).toBe(0);
+	});
+});
+
+describe('episode progress (#134)', () => {
+	const seasons = [
+		{ season_number: 1, episode_count: 10, name: 'S1', runtime_minutes: 500 },
+		{ season_number: 2, episode_count: 8, name: 'S2', runtime_minutes: 400 }
+	];
+	const show = (over: Partial<Parameters<typeof makeItem>[0]> = {}) =>
+		makeItem({ media_type: 'tv', runtime_minutes: null, seasons, ...over });
+
+	describe('episodeProgress', () => {
+		it('reads a position inside a season that is not ticked', () => {
+			expect(episodeProgress(show({ current_season: 1, current_episode: 4 }))).toEqual({
+				season: 1,
+				episode: 4,
+				total: 10
+			});
+		});
+
+		it('is null with no position, and for a movie', () => {
+			expect(episodeProgress(show())).toBeNull();
+			expect(
+				episodeProgress(makeItem({ media_type: 'movie', current_season: 1, current_episode: 4 }))
+			).toBeNull();
+		});
+
+		it('is null once that season is ticked, so a position left stale by another device is harmless', () => {
+			expect(
+				episodeProgress(show({ current_season: 1, current_episode: 4, watched_seasons: [1] }))
+			).toBeNull();
+		});
+
+		it('is null for a season the show no longer has', () => {
+			expect(episodeProgress(show({ current_season: 7, current_episode: 2 }))).toBeNull();
+		});
+
+		it('is null at or past the last episode: a finished season is ticked, not "E10 of 10"', () => {
+			expect(episodeProgress(show({ current_season: 1, current_episode: 10 }))).toBeNull();
+			expect(episodeProgress(show({ current_season: 1, current_episode: 11 }))).toBeNull();
+		});
+
+		it('is null for a position that is not a whole number from 1', () => {
+			expect(episodeProgress(show({ current_season: 1, current_episode: 0 }))).toBeNull();
+			expect(episodeProgress(show({ current_season: 1, current_episode: 2.5 }))).toBeNull();
+			expect(episodeProgress(show({ current_season: 1, current_episode: null }))).toBeNull();
+		});
+	});
+
+	describe('stepEpisode', () => {
+		it('+ with no position starts at episode 1, and + again moves one on', () => {
+			expect(stepEpisode(show(), 1, 1)).toEqual({ kind: 'progress', season: 1, episode: 1 });
+			expect(stepEpisode(show({ current_season: 1, current_episode: 4 }), 1, 1)).toEqual({
+				kind: 'progress',
+				season: 1,
+				episode: 5
+			});
+		});
+
+		it('+ on the last episode but one finishes the season, which is a tick', () => {
+			expect(stepEpisode(show({ current_season: 1, current_episode: 9 }), 1, 1)).toEqual({
+				kind: 'complete',
+				season: 1
+			});
+		});
+
+		it('+ finishes a one-episode season straight away', () => {
+			const one = [{ season_number: 1, episode_count: 1, name: 'S1', runtime_minutes: 45 }];
+			expect(stepEpisode(show({ seasons: one }), 1, 1)).toEqual({ kind: 'complete', season: 1 });
+		});
+
+		it('− goes back one episode, and from episode 1 back to no position', () => {
+			expect(stepEpisode(show({ current_season: 1, current_episode: 4 }), 1, -1)).toEqual({
+				kind: 'progress',
+				season: 1,
+				episode: 3
+			});
+			expect(stepEpisode(show({ current_season: 1, current_episode: 1 }), 1, -1)).toEqual({
+				kind: 'clear'
+			});
+		});
+
+		it('− with no position does nothing', () => {
+			expect(stepEpisode(show(), 1, -1)).toBeNull();
+		});
+
+		it('does nothing for a ticked season, an unknown one, or a movie', () => {
+			expect(stepEpisode(show({ watched_seasons: [1] }), 1, 1)).toBeNull();
+			expect(stepEpisode(show(), 9, 1)).toBeNull();
+			expect(stepEpisode(makeItem({ media_type: 'movie' }), 1, 1)).toBeNull();
+		});
+
+		it('stepping a different season moves the one position there', () => {
+			expect(stepEpisode(show({ current_season: 1, current_episode: 4 }), 2, 1)).toEqual({
+				kind: 'progress',
+				season: 2,
+				episode: 1
+			});
+			// And − on a season that holds no position has nothing to take back.
+			expect(stepEpisode(show({ current_season: 1, current_episode: 4 }), 2, -1)).toBeNull();
+		});
+	});
+
+	describe('remainingRuntime', () => {
+		it('prorates the season you are partway through', () => {
+			// S1 is 500 min over 10 episodes: 4 watched leaves 6 × 50 = 300. S2 is untouched.
+			expect(remainingRuntime(show({ current_season: 1, current_episode: 4 }))).toBe(300 + 400);
+		});
+
+		it('is unchanged with no position', () => {
+			expect(remainingRuntime(show())).toBe(900);
+		});
+
+		it('ignores a stale position: the ticked season is simply done', () => {
+			expect(
+				remainingRuntime(show({ current_season: 1, current_episode: 4, watched_seasons: [1] }))
+			).toBe(400);
+		});
+
+		it('works in the later season too, with the earlier one ticked', () => {
+			// S2 is 400 min over 8 episodes: 3 watched leaves 5 × 50 = 250.
+			expect(
+				remainingRuntime(show({ current_season: 2, current_episode: 3, watched_seasons: [1] }))
+			).toBe(250);
+		});
+
+		it('rounds to whole minutes', () => {
+			const odd = [{ season_number: 1, episode_count: 3, name: 'S1', runtime_minutes: 100 }];
+			// 2 of 3 left: 66.67
+			expect(remainingRuntime(show({ seasons: odd, current_season: 1, current_episode: 1 }))).toBe(
+				67
+			);
+		});
 	});
 });
 

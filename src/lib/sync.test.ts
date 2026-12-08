@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { WatchlistItem } from './types';
 import { APP_STATE_VERSION, type BackupItem } from './app-state';
 import * as db from './db';
+import { episodeProgress, remainingRuntime } from './progress';
 import { generateShareKey, encryptBytesWithDek, importDek } from './crypto';
 import { gzip } from './gzip';
 import {
@@ -329,6 +330,81 @@ describe('mergeItems', () => {
 				expect(ba.watched_seasons).toEqual([1]);
 				expect(ab.watched_seasons_at).toBe(ba.watched_seasons_at);
 			});
+		});
+	});
+
+	describe('episode position (#134)', () => {
+		const T1 = '2024-02-01T00:00:00.000Z';
+		const T2 = '2024-03-01T00:00:00.000Z';
+
+		it('the newer row decides where you are, not the furthest one', () => {
+			const local = makeItem({
+				id: 5,
+				current_season: 2,
+				current_episode: 7,
+				updated_at: T1
+			});
+			const remote = makeBackupItem({
+				current_season: 1,
+				current_episode: 3,
+				updated_at: T2
+			});
+
+			const [merged] = mergeItems([local], [remote]);
+
+			expect([merged.current_season, merged.current_episode]).toEqual([1, 3]);
+		});
+
+		it('and the other way round', () => {
+			const local = makeItem({ id: 5, current_season: 1, current_episode: 3, updated_at: T2 });
+			const remote = makeBackupItem({
+				current_season: 2,
+				current_episode: 7,
+				updated_at: T1
+			});
+
+			const [merged] = mergeItems([local], [remote]);
+
+			expect([merged.current_season, merged.current_episode]).toEqual([1, 3]);
+		});
+
+		it('a position cleared on the newer side stays cleared', () => {
+			const local = makeItem({ id: 5, current_season: 1, current_episode: 3, updated_at: T1 });
+			const remote = makeBackupItem({ updated_at: T2 });
+
+			const [merged] = mergeItems([local], [remote]);
+
+			expect('current_season' in merged).toBe(false);
+			expect('current_episode' in merged).toBe(false);
+		});
+
+		it('a season ticked on the other side wins its seasons, and the stale position is then ignored', () => {
+			const seasons = [{ season_number: 1, episode_count: 10, name: 'S1', runtime_minutes: 500 }];
+			// This device was last to move the position; the other ticked the season, with a stamp.
+			const local = makeItem({
+				id: 5,
+				media_type: 'tv',
+				seasons,
+				current_season: 1,
+				current_episode: 4,
+				watched_seasons: [],
+				watched_seasons_at: T1,
+				updated_at: T2
+			});
+			const remote = makeBackupItem({
+				media_type: 'tv',
+				seasons,
+				watched_seasons: [1],
+				watched_seasons_at: T2,
+				updated_at: T1
+			});
+
+			const [merged] = mergeItems([local], [remote]);
+
+			expect(merged.watched_seasons).toEqual([1]);
+			// The stored position is still the winner's, but reading it says there isn't one.
+			expect(episodeProgress(merged as WatchlistItem)).toBeNull();
+			expect(remainingRuntime(merged as WatchlistItem)).toBe(0);
 		});
 	});
 

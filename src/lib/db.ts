@@ -856,6 +856,37 @@ export async function updateShowProgress(
 		// Stamped so a cleared season can win a sync merge instead of being
 		// unioned back by a stale copy (#342; see mergeSeasons in sync.ts).
 		item.watched_seasons_at = at ?? now;
+		// A season that is now ticked has no partway position left to keep (#134).
+		if (item.current_season != null && watchedSeasons.includes(item.current_season)) {
+			delete item.current_season;
+			delete item.current_episode;
+		}
+	});
+}
+
+/**
+ * Sets, or with nulls clears, the episode position of a show (#134): the one season
+ * you're partway through and how many of its episodes you've watched. It is not
+ * stamped separately; like any other edit it moves `updated_at`, which is what
+ * lets the newer device's position win a sync merge. Finishing a season is not
+ * this: that is a tick, through `updateShowProgress`, which clears the position.
+ */
+export async function setEpisodeProgress(
+	id: number,
+	season: number | null,
+	episode: number | null
+): Promise<void> {
+	return mutateItem(id, (item) => {
+		if (season == null || episode == null) {
+			// Nothing to clear: skip the write, so a no-op doesn't win a sync.
+			if (item.current_season == null && item.current_episode == null) return false;
+			delete item.current_season;
+			delete item.current_episode;
+			return;
+		}
+		if (item.current_season === season && item.current_episode === episode) return false;
+		item.current_season = season;
+		item.current_episode = episode;
 	});
 }
 

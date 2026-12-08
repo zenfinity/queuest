@@ -4,18 +4,28 @@
 	// and, since #329, shared lists. It was three copies of the same markup.
 	// What a tap does is the caller's: the queue writes your own progress, a
 	// shared list writes it to your entry on that list.
-	import { releaseChip } from '$lib/progress';
+	import { episodeProgress, releaseChip } from '$lib/progress';
 	import type { WatchlistItem } from '$lib/types';
 
 	let {
 		item,
 		onToggle
 	}: {
-		item: Pick<WatchlistItem, 'media_type' | 'seasons' | 'release' | 'watched_seasons'>;
+		item: Pick<
+			WatchlistItem,
+			| 'media_type'
+			| 'seasons'
+			| 'release'
+			| 'watched_seasons'
+			| 'current_season'
+			| 'current_episode'
+		>;
 		onToggle: (seasonNumber: number) => void;
 	} = $props();
 
 	const chip = $derived(releaseChip(item.release));
+	// The season you're partway through, if any (#134): its chip says which episode.
+	const progress = $derived(episodeProgress(item));
 	let popupOpen = $state(false);
 	let popupButton: HTMLButtonElement | undefined = $state();
 
@@ -35,18 +45,23 @@
 	<div class="flex flex-wrap gap-0.5 pt-0.5">
 		{#each (item.seasons ?? []).filter((s) => s.episode_count > 0 && (!chip || item.release?.next_season == null || s.season_number < item.release.next_season)) as season (season.season_number)}
 			{@const watched = (item.watched_seasons ?? []).includes(season.season_number)}
+			{@const here = progress?.season === season.season_number ? progress : null}
 			<button
 				class="inline-flex items-center rounded px-1.5 py-0.5 text-[9px] font-semibold leading-none transition-colors
 					{watched
 					? 'bg-teal-100 text-teal-700 dark:bg-teal-900/60 dark:text-teal-400'
-					: 'bg-gray-100 text-gray-500 hover:text-gray-700 dark:bg-gray-800 dark:text-gray-500 dark:hover:text-gray-300'}"
+					: here
+						? 'bg-orange-100 text-orange-700 hover:text-orange-800 dark:bg-orange-950/40 dark:text-orange-300 dark:hover:text-orange-200'
+						: 'bg-gray-100 text-gray-500 hover:text-gray-700 dark:bg-gray-800 dark:text-gray-500 dark:hover:text-gray-300'}"
 				onclick={(e) => {
 					e.stopPropagation();
 					onToggle(season.season_number);
 				}}
-				title="{season.name} · {season.episode_count} eps"
+				title={here
+					? `${season.name} · episode ${here.episode} of ${season.episode_count}`
+					: `${season.name} · ${season.episode_count} eps`}
 			>
-				{watched ? '✓' : 'S'}{season.season_number}
+				{watched ? '✓' : 'S'}{season.season_number}{here ? ` E${here.episode}` : ''}
 			</button>
 		{/each}
 		{#if chip}

@@ -109,12 +109,81 @@ export function formatMonthsEquivalent(
 	return `${label} month${rounded === 1 ? '' : 's'}`;
 }
 
+/** Where you are inside the one season you're partway through (#134). */
+export interface EpisodeProgress {
+	season: number;
+	/** Episodes of that season you've watched: 1 up to total - 1. */
+	episode: number;
+	total: number;
+}
+
+/**
+ * The episode position of a show, or null when there isn't a usable one. It is only
+ * usable while the season exists, isn't already ticked as watched, and the episode
+ * is strictly inside it (a season you've watched every episode of is ticked, not
+ * "E10 of 10"). Everything else reads as "no progress", which is what makes the
+ * stored value safe to leave stale: a season ticked on another device, or from a
+ * shared list, or a season list that has since changed, can't leave a ghost
+ * position behind.
+ */
+export function episodeProgress(
+	item: Pick<
+		WatchlistItem,
+		'media_type' | 'seasons' | 'watched_seasons' | 'current_season' | 'current_episode'
+	>
+): EpisodeProgress | null {
+	if (item.media_type !== 'tv') return null;
+	const { current_season: s, current_episode: e } = item;
+	if (typeof s !== 'number' || typeof e !== 'number') return null;
+	if (!Number.isInteger(s) || !Number.isInteger(e)) return null;
+	if ((item.watched_seasons ?? []).includes(s)) return null;
+	const season = item.seasons?.find((x) => x.season_number === s);
+	if (!season || e < 1 || e >= season.episode_count) return null;
+	return { season: s, episode: e, total: season.episode_count };
+}
+
+/** What a tap on a season's − or + does (#134). */
+export type EpisodeStep =
+	/** Set the position to this episode. */
+	| { kind: 'progress'; season: number; episode: number }
+	/** Back below episode 1: no position. */
+	| { kind: 'clear' }
+	/** That was the last episode: the season is done, so it gets ticked. */
+	| { kind: 'complete'; season: number };
+
+/**
+ * One tap of + (watched another episode) or − (take one back) on a season. Returns
+ * null when it does nothing: the season is unknown, is already ticked, or is
+ * already at no progress and you pressed −. Only one season holds a position at a
+ * time, so stepping a different season moves it there.
+ */
+export function stepEpisode(
+	item: Pick<
+		WatchlistItem,
+		'media_type' | 'seasons' | 'watched_seasons' | 'current_season' | 'current_episode'
+	>,
+	seasonNumber: number,
+	delta: 1 | -1
+): EpisodeStep | null {
+	if (item.media_type !== 'tv') return null;
+	const season = item.seasons?.find((x) => x.season_number === seasonNumber);
+	if (!season || season.episode_count < 1) return null;
+	if ((item.watched_seasons ?? []).includes(seasonNumber)) return null;
+	const progress = episodeProgress(item);
+	const at = progress?.season === seasonNumber ? progress.episode : 0;
+	const next = at + delta;
+	if (next < 1) return at === 0 ? null : { kind: 'clear' };
+	if (next >= season.episode_count) return { kind: 'complete', season: seasonNumber };
+	return { kind: 'progress', season: seasonNumber, episode: next };
+}
+
 /**
  * Returns the remaining watch time for an item in minutes.
  *
  * For movies: always returns total runtime (or default).
- * For TV with season data: subtracts fully-watched seasons and
- * already-watched episodes in the current season.
+ * For TV with season data: subtracts fully-watched seasons and the episodes
+ * already watched in the season you're partway through (#134), prorated from that
+ * season's runtime.
  * For TV without season data (pre-feature items): returns total runtime.
  */
 export function remainingRuntime(item: WatchlistItem): number {
@@ -123,10 +192,16 @@ export function remainingRuntime(item: WatchlistItem): number {
 	}
 
 	const watched = new Set(item.watched_seasons ?? []);
+	const progress = episodeProgress(item);
 	let remaining = 0;
 
 	for (const season of item.seasons) {
 		if (watched.has(season.season_number)) continue;
+		if (progress && progress.season === season.season_number) {
+			const perEpisode = season.runtime_minutes / progress.total;
+			remaining += perEpisode * (progress.total - progress.episode);
+			continue;
+		}
 		remaining += season.runtime_minutes;
 	}
 
