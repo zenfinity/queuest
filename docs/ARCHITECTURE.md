@@ -165,7 +165,7 @@ The test is simple: _if you signed in on a new phone, would you expect it to car
 ## 10. Testing and running it
 
 - `npm test` runs the unit suite (logic modules and server routes). `npm run check` and `npm run lint` are type-check and lint/format.
-- `npm run test:e2e` runs Playwright against a built app and **local** D1 (`npm run db:migrate:local` first). The suite is small on purpose: it covers flows a unit test structurally can't see, such as two real people on one shared list, a queue ⇄ shared-list round trip, and what is actually on screen. It runs from a manual workflow, not as a required check.
+- `npm run test:e2e` runs Playwright against a built app and **local** D1 (`npm run db:migrate:local` first). The suite is small on purpose: it covers flows a unit test structurally can't see, such as two real people on one shared list, a queue ⇄ shared-list round trip, and what is actually on screen. It runs as its own workflow (`e2e.yml`) on every pull request and push to `main`, and on demand from the Actions tab. Whether it blocks a merge is the `main merge` ruleset's required checks (the job name, `e2e`), not the workflow; don't give the workflow `paths:` filters, since a required check that is skipped never reports.
 - Production (D1, KV, deploys) is touched by a person, not an agent. See `CLAUDE.md`.
 
 ## 11. Checklist for common changes

@@ -1,14 +1,30 @@
-name: E2E (manual)
+name: E2E
 
-# Deliberately not on push/pull_request yet (#253) — a slow or flaky E2E
-# suite in the required checks is worse than no E2E suite. Run on demand
-# from the Actions tab until it's proven stable, then promote it.
+# Runs on every pull request and every push to main, like ci.yml (#253). It was
+# on-demand only while the suite proved itself stable; it can still be run by
+# hand from the Actions tab.
+#
+# Whether it blocks a merge is decided by the "main merge" ruleset's required
+# status checks (the job name, `e2e`), not by this file. Don't add `paths:` or
+# `paths-ignore:` here: a required check that is skipped never reports, which
+# leaves the pull request waiting on it forever.
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
+# A new push to a pull request makes the previous run of it pointless.
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   e2e:
     runs-on: ubuntu-latest
+    # A hung browser mustn't hold a merge for the six-hour default.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

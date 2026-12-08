@@ -163,7 +163,7 @@ npm test           # Vitest unit tests
 npm run test:e2e   # Playwright end-to-end tests (run db:migrate:local first)
 ```
 
-CI runs lint, type checks, and unit tests on every pull request. The end-to-end suite runs on demand from the Actions tab (**E2E (manual)**).
+CI runs lint, type checks, and unit tests on every pull request, and the end-to-end suite runs on every pull request and push to `main` too (**E2E**). It can also be run on demand from the Actions tab.
 
 ### Build & preview (Cloudflare)
 
