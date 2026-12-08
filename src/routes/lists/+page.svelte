@@ -1074,10 +1074,10 @@
 						style="border-color: {color}"
 						data-list-card={collection}
 					>
-						<div class="flex items-center gap-2.5 px-3 py-2.5">
+						<div>
 							<button
 								onclick={() => toggleExpanded(collection)}
-								class="flex flex-1 min-w-0 items-center gap-2 text-left"
+								class="flex w-full min-w-0 items-center gap-2 px-3 py-2.5 text-left"
 								aria-expanded={isExpanded}
 								aria-label="Toggle {collection}"
 							>
@@ -1097,13 +1097,6 @@
 										: ''}
 								</span>
 							</button>
-							<a
-								href={resolve(addHrefForList(collection))}
-								class="shrink-0 text-xs px-2 py-1 rounded text-orange-600 hover:bg-orange-50 dark:text-orange-400 dark:hover:bg-orange-900/20"
-								aria-label="Add items to {collection}"
-							>
-								+ Add
-							</a>
 						</div>
 
 						{#if isExpanded}
@@ -1114,19 +1107,28 @@
 										<HiddenTitlesNote counts={stats.hidden} />
 									</p>
 								{/if}
-								{#if sortedItems.length > 0}
-									<div class="mb-2 flex justify-end">
+								<!-- The pane's two list-level actions (#357): "+ Add" opposite "Select".
+								     "+ Add" shows on an empty list too, where it is most wanted. -->
+								<div class="mb-2 flex items-center gap-2">
+									<a
+										href={resolve(addHrefForList(collection))}
+										class="-my-1 -ml-2 shrink-0 rounded px-2 py-1 text-xs font-medium text-orange-600 hover:bg-orange-50 dark:text-orange-400 dark:hover:bg-orange-900/20"
+										aria-label="Add items to {collection}"
+									>
+										+ Add
+									</a>
+									{#if sortedItems.length > 0}
 										<button
 											onclick={() =>
 												selectingList === collection ? exitSelect() : startSelect(collection)}
-											class="text-xs font-medium {selectingList === collection
+											class="ml-auto text-xs font-medium {selectingList === collection
 												? 'text-orange-500'
 												: 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'}"
 										>
 											{selectingList === collection ? 'Cancel' : 'Select'}
 										</button>
-									</div>
-								{/if}
+									{/if}
+								</div>
 								{#if selectingList === collection}
 									<ListSelectBar
 										count={selectedIds.size}

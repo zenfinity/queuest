@@ -116,8 +116,8 @@
 		// behind a collapse would sit one click from firing with none of the context
 		// of having just clicked it.
 		onCollapse?: () => void;
-		// Where "+ Add" in the header goes (#340): /add aimed at this list, as an
-		// unresolved path. Without it the header has no such link.
+		// Where "+ Add" in the pane goes (#340, moved from the header in #357): /add
+		// aimed at this list, as an unresolved path. Without it the pane has no such link.
 		addPath?: `/add?shared=${string}`;
 		// Open on arrival and scroll into view (#340), for coming back from /add to
 		// the list a title was just added to.
@@ -870,19 +870,33 @@
 {/snippet}
 
 {#snippet content()}
-	{#if loaded && items.length > 0}
-		{#if visibleItems.length > 0}
-			<div class="mb-3 flex justify-end">
+	<!-- The pane's two list-level actions (#357): "+ Add" opposite "Select". It is here
+	     and not in the title bar, which stays one toggle; it shows on an empty or fully
+	     hidden list too, which is where adding is most wanted. -->
+	{#if addPath || (loaded && visibleItems.length > 0)}
+		<div class="mb-3 flex items-center gap-2">
+			{#if addPath}
+				<a
+					href={resolve(addPath)}
+					class="-my-1 -ml-2 shrink-0 rounded px-2 py-1 text-xs font-medium text-orange-600 hover:bg-orange-50 dark:text-orange-400 dark:hover:bg-orange-900/20"
+					aria-label="Add items to {collection.name}"
+				>
+					+ Add
+				</a>
+			{/if}
+			{#if loaded && visibleItems.length > 0}
 				<button
 					onclick={() => (selectMode ? exitSelect() : (selectMode = true))}
-					class="shrink-0 text-xs font-medium {selectMode
+					class="ml-auto shrink-0 text-xs font-medium {selectMode
 						? 'text-orange-500'
 						: 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'}"
 				>
 					{selectMode ? 'Cancel' : 'Select'}
 				</button>
-			</div>
-		{/if}
+			{/if}
+		</div>
+	{/if}
+	{#if loaded && items.length > 0}
 		{#if selectMode}
 			<ListSelectBar
 				count={selectedViewIds.size}
@@ -1007,10 +1021,10 @@
 	class="scroll-mt-16 rounded-tl-xl border-t-2 border-l-2"
 	style="border-color: {color}"
 >
-	<div class="flex items-center">
+	<div>
 		<button
 			onclick={toggleOpen}
-			class="flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 text-left"
+			class="flex w-full min-w-0 items-center gap-2 px-3 py-2.5 text-left"
 			aria-expanded={expanded}
 			aria-label="Toggle {collection.name}"
 		>
@@ -1036,15 +1050,6 @@
 				</span>
 			{/if}
 		</button>
-		{#if addPath}
-			<a
-				href={resolve(addPath)}
-				class="mr-2 shrink-0 rounded px-2 py-1 text-xs text-orange-600 hover:bg-orange-50 dark:text-orange-400 dark:hover:bg-orange-900/20"
-				aria-label="Add items to {collection.name}"
-			>
-				+ Add
-			</a>
-		{/if}
 	</div>
 	{#if expanded}
 		<div class="border-t border-gray-100 py-3 pl-3 dark:border-gray-800/60">

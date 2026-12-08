@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.70.0] — 2026-12-08
+
+### qol: "+ Add" moves from a list's title bar into the open list (#357)
+
+The title bar of a list carried a name, a count, an "N new" badge and a "+ Add" link, which on a phone left a shared list's name a few characters wide, and meant the toggle was only part of the bar. "+ Add" now sits inside the open list, at the top, opposite **Select**, so the two list-level actions are together. The title bar is one toggle across its full width, for personal and shared lists alike.
+
+- **It's there even when there's nothing to show.** On an empty list, or one whose titles are all hidden, Select has nothing to select, but "+ Add" is still at the top, which is when adding is most wanted.
+- **Same behavior as before:** it opens `/add` aimed at that list, and adding returns you to the list, open and scrolled into view (#340). It is a link, so it's reachable by keyboard, and its name still includes the list's ("Add items to …").
+- **The cost is one more tap:** open the list, then "+ Add". That seemed a fair price for the cleaner bar; worth confirming once it's in use.
+
+Tests: `e2e/add-to-list.spec.ts` opens the list before using the link, checks a closed list's bar has no link (personal and shared), that the toggle spans the card, that the link can take focus, and that it stays, with Select gone, once every title is hidden.
+
 ## [1.69.0] — 2026-12-08
 
 ### qol: a list's title bar no longer repeats "N hidden" (#356)
