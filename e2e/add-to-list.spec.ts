@@ -99,6 +99,8 @@ test('from a personal list: the button names it and wears its color, and adding 
 	await mockSearch(page);
 
 	await page.goto('/lists');
+	// "+ Add" is inside the list's pane (#357), so the list is opened first.
+	await page.getByRole('button', { name: `Toggle ${list}`, exact: true }).click();
 	await page.getByRole('link', { name: `Add items to ${list}`, exact: true }).click();
 	await expect(page).toHaveURL(/\/add\?list=/);
 	await search(page);
@@ -145,6 +147,10 @@ test('from a shared list: "+ Add" is on the list, the button wears its color, an
 		has: page.getByRole('heading', { name: 'Shared Lists' })
 	});
 	await expect(shared.getByRole('button', { name: `Toggle ${list}`, exact: true })).toBeVisible();
+	// Closed, its title bar has no "+ Add" (#357); it appears with the pane.
+	await expect(shared.getByRole('link', { name: `Add items to ${list}`, exact: true })).toHaveCount(
+		0
+	);
 
 	// Give the shared list a color of its own (owner-only picker, in its Info panel).
 	await shared.getByRole('button', { name: `Toggle ${list}`, exact: true }).click();
@@ -175,6 +181,38 @@ test('from a shared list: "+ Add" is on the list, the button wears its color, an
 		sharedAfter.getByRole('button', { name: `Toggle ${list}`, exact: true })
 	).toHaveAttribute('aria-expanded', 'true');
 	await expect(sharedAfter.getByText('Arrival').first()).toBeVisible();
+});
+
+test('"+ Add" is in the list\'s pane, not its title bar, and stays when every title is hidden (#357)', async ({
+	page
+}) => {
+	const list = `E2E Pane Add ${Date.now()}`;
+	await page.goto('/settings?__e2e=1');
+	await seedItem(page, 'Only Title', list);
+
+	await page.goto('/lists');
+	const card = page.locator(`[data-list-card="${list}"]`);
+	const toggle = card.getByRole('button', { name: `Toggle ${list}`, exact: true });
+	const add = card.getByRole('link', { name: `Add items to ${list}`, exact: true });
+
+	// Closed, the title bar is one toggle and nothing else.
+	await expect(add).toHaveCount(0);
+	await toggle.click();
+	await expect(add).toBeVisible();
+	const cardBox = (await card.boundingBox())!;
+	const toggleBox = (await toggle.boundingBox())!;
+	expect(toggleBox.width).toBeGreaterThan(cardBox.width - 4);
+
+	// Reachable by keyboard.
+	await add.focus();
+	await expect(add).toBeFocused();
+
+	// Watched titles are hidden by default, so this leaves the list showing nothing.
+	// That is when adding is most wanted: "+ Add" is still there, and "Select" is not.
+	await card.getByRole('button', { name: '✓ Watched' }).first().click();
+	await expect(card.getByText('Only Title')).toHaveCount(0);
+	await expect(add).toBeVisible();
+	await expect(card.getByRole('button', { name: 'Select', exact: true })).toHaveCount(0);
 });
 
 test('an add to somewhere else stays on /add', async ({ page }) => {
