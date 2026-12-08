@@ -69,6 +69,8 @@
 	import SyncHint from '$lib/components/SyncHint.svelte';
 	import GanttHint from '$lib/components/GanttHint.svelte';
 	import SuggestHint from '$lib/components/SuggestHint.svelte';
+	import BackupNudge from '$lib/components/BackupNudge.svelte';
+	import { getLastExport, backupNudgeDue } from '$lib/backup-status';
 	import Button from '$lib/components/Button.svelte';
 
 	// ── Persisted prefs ───────────────────────────────────────────────────────
@@ -357,6 +359,24 @@
 		if (queueControls.viewMode === 'lanes') markHintUsed('gantt');
 	});
 
+	// ── Backup nudge (#258) ───────────────────────────────────────────────────
+	// One time, once the queue holds real investment and this device has never
+	// downloaded a backup. It is retired for good by dismissing it, and making a
+	// backup removes its reason (the last-export record is read on load). It
+	// waits its turn behind the other banners rather than stacking with them.
+	let lastExport = $state<string | null>(null);
+	// The copy depends on whether sync is on, which is looked up on its own, so the
+	// nudge waits to know rather than flash the wrong one.
+	let syncKnown = $state(false);
+	let backupNudgeShow = $derived(
+		loaded &&
+			syncKnown &&
+			!showBudgetCallout &&
+			!cancelAlert &&
+			backupNudgeDue({ items, lastExport }) &&
+			hintAvailable('backup')
+	);
+
 	// ── Derived lists ─────────────────────────────────────────────────────────
 	// "queued" always means there's something left to watch, independent of the
 	// Watched and Caught up controls — used for cancel alerts and the budget. A
@@ -553,6 +573,7 @@
 		cancelAlertsEnabled = readBoolean('sq:cancel-alerts', false);
 		dismissedAlerts = readRecord('sq:dismiss-cancel', {});
 		hints = readHints();
+		lastExport = getLastExport();
 
 		const hasBudget = localStorage.getItem('sq:budget:weekly') !== null;
 		const wasDismissed = localStorage.getItem('sq:budget-callout-dismissed') === 'true';
@@ -581,6 +602,7 @@
 
 		isSyncEnabled().then((enabled) => {
 			syncEnabled = enabled;
+			syncKnown = true;
 			if (enabled) loadSharedCollections().then(loadSharedMembership);
 		});
 
@@ -758,6 +780,14 @@
 			</div>
 		</div>
 	{/if}
+
+	<!-- Backup nudge (#258) -->
+	<BackupNudge
+		show={backupNudgeShow}
+		count={items.length}
+		{syncEnabled}
+		onDismiss={() => markHintUsed('backup')}
+	/>
 
 	<!-- Summary line -->
 	{#if loaded && items.length > 0}

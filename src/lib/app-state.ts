@@ -101,7 +101,9 @@ export const APP_STATE_VERSION = 3;
  * a hint without using the feature it points at re-arms after 30 days, up
  * to a handful of times, tracked via showCount; actually using the feature
  * (usedAt set) retires it for good, no further re-arms. See app/+page.svelte
- * for the read/write logic and hintAvailable()'s exact rules.
+ * for the read/write logic and hintAvailable()'s exact rules. The backup nudge
+ * (#258) is retired outright, with usedAt, whether it is dismissed or acted on:
+ * it is a one-time prompt, not one that comes back.
  */
 export interface HintState {
 	dismissedAt?: string;
@@ -517,14 +519,14 @@ function parseQueueTags(raw: unknown): WatchlistItem['queue_tags'] {
 
 /**
  * Validates the sq:hints map (#289): a small, fixed set of feature-discovery
- * hint ids we control ('gantt', 'suggest') -> per-hint dismiss/re-arm/retire
+ * hint ids we control ('gantt', 'suggest', 'backup') -> per-hint dismiss/re-arm/retire
  * state. Keys are allowlisted against HINT_IDS rather than reject-listed via
  * DANGEROUS_KEYS — unlike queue_tags' list names, hint ids are never
  * user-supplied, so a strict allowlist is both simpler and stricter here.
- * MAX_HINTS stays defensive even though HINT_IDS has only two entries today,
+ * MAX_HINTS stays defensive even though HINT_IDS has only a few entries today,
  * matching parseQueueTags' own "bounded even when small" posture.
  */
-const HINT_IDS = new Set(['gantt', 'suggest']);
+const HINT_IDS = new Set(['gantt', 'suggest', 'backup']);
 const MAX_HINTS = 10;
 
 function parseHintState(raw: unknown): HintState | null {

@@ -868,7 +868,7 @@
 	<div class="divider"></div>
 
 	<!-- Export -->
-	<section class="space-y-3">
+	<section id="export" class="space-y-3">
 		<h2 class="section-heading">Export Watchlist</h2>
 		<p class="body-text">
 			Downloads your personal queue and preferences as an encrypted <code class="text-orange-500"

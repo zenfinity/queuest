@@ -1,5 +1,12 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { getLastExport, markExported, describeLastBackup, STALE_AFTER_DAYS } from './backup-status';
+import {
+	getLastExport,
+	markExported,
+	describeLastBackup,
+	backupNudgeDue,
+	NUDGE_MIN_TITLES,
+	STALE_AFTER_DAYS
+} from './backup-status';
 
 const store = new Map<string, string>();
 beforeEach(() => {
@@ -65,5 +72,42 @@ describe('describeLastBackup', () => {
 		expect(describeLastBackup(daysAgo(STALE_AFTER_DAYS - 1), NOW).stale).toBe(false);
 		expect(describeLastBackup(daysAgo(STALE_AFTER_DAYS), NOW).stale).toBe(true);
 		expect(describeLastBackup(daysAgo(2), NOW).stale).toBe(false);
+	});
+});
+
+describe('backupNudgeDue (#258)', () => {
+	const unwatched = (n: number) => Array.from({ length: n }, () => ({ watched_at: null }));
+
+	it('is quiet for a queue with nothing much in it', () => {
+		expect(backupNudgeDue({ items: [], lastExport: null })).toBe(false);
+		expect(backupNudgeDue({ items: unwatched(NUDGE_MIN_TITLES - 1), lastExport: null })).toBe(
+			false
+		);
+	});
+
+	it('is due once the queue is big enough', () => {
+		expect(backupNudgeDue({ items: unwatched(NUDGE_MIN_TITLES), lastExport: null })).toBe(true);
+	});
+
+	it('is due for any watched history, however small the queue', () => {
+		expect(
+			backupNudgeDue({
+				items: [{ watched_at: null }, { watched_at: '2026-12-01T00:00:00.000Z' }],
+				lastExport: null
+			})
+		).toBe(true);
+	});
+
+	it('is never due once this device has made a backup, however big the queue', () => {
+		expect(backupNudgeDue({ items: unwatched(200), lastExport: '2026-01-01T00:00:00.000Z' })).toBe(
+			false
+		);
+		// A backup that has gone stale is the amber line in Settings, not a second nudge.
+		expect(
+			backupNudgeDue({
+				items: [{ watched_at: '2026-12-01T00:00:00.000Z' }],
+				lastExport: new Date(NOW.getTime() - 400 * 86_400_000).toISOString()
+			})
+		).toBe(false);
 	});
 });
