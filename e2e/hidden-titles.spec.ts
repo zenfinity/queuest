@@ -33,7 +33,7 @@ test('the queue says how many watched titles it is hiding, and shows them when a
 	await expect(page.getByText(`Beta ${stamp}`).first()).toBeVisible();
 });
 
-test('a personal list says what it is hiding in its header and in its body', async ({ page }) => {
+test('a personal list says what it is hiding, in its body and not its header', async ({ page }) => {
 	const list = `E2E Hidden Note ${Date.now()}`;
 	await page.goto('/settings?__e2e=1');
 	await seedItem(page, 'Gamma Title', list);
@@ -48,7 +48,8 @@ test('a personal list says what it is hiding in its header and in its body', asy
 	// Watched titles are hidden by default, so marking one takes it off the list.
 	await page.getByRole('button', { name: '✓ Watched' }).first().click();
 	await expect(toggle).toContainText('1 title');
-	await expect(toggle).toContainText('1 hidden');
+	// The note in the pane says what's hidden; the header doesn't repeat it (#356).
+	await expect(toggle).not.toContainText('hidden');
 	const note = page.getByRole('button', { name: '1 watched hidden' });
 	await expect(note).toBeVisible();
 
@@ -93,7 +94,7 @@ test('a shared list that hides a watched title says so, and can show it again', 
 
 	await shared.getByRole('button', { name: '✓ Watched' }).first().click();
 	await expect(toggle).toContainText('1 title');
-	await expect(toggle).toContainText('1 hidden');
+	await expect(toggle).not.toContainText('hidden');
 	const note = shared.getByRole('button', { name: '1 watched hidden' });
 	await expect(note).toBeVisible();
 

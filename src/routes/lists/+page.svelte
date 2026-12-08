@@ -1094,8 +1094,6 @@
 								<span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
 									{count} title{count === 1 ? '' : 's'}{count > 0
 										? ` · ~${hms(stats.runtime)}`
-										: ''}{hiddenTotal(stats.hidden) > 0
-										? ` · ${hiddenTotal(stats.hidden)} hidden`
 										: ''}
 								</span>
 							</button>
