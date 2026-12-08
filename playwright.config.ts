@@ -2,8 +2,8 @@ import { defineConfig, devices } from '@playwright/test';
 
 // E2E harness (#253) — a small, deliberately narrow tripwire suite for the
 // flows a unit test structurally can't see (two real browser contexts
-// converging on the same server state), not a coverage push. See e2e/README.md
-// for what's in scope and why this isn't wired into the required PR checks yet.
+// converging on the same server state), not a coverage push. It runs in CI on
+// every pull request (.github/workflows/e2e.yml).
 export default defineConfig({
 	testDir: './e2e',
 	fullyParallel: false,
