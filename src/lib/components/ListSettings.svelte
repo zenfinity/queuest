@@ -73,6 +73,20 @@
 	}
 </script>
 
+{#snippet drop()}
+	<!-- A teardrop in the list's color. The thin gray outline is what keeps a pale color
+	     visible on a light page and a dark one on a dark page. -->
+	<svg viewBox="0 0 16 20" class="h-5 w-4 shrink-0" aria-hidden="true">
+		<path
+			d="M8 1.2C8 1.2 2 8.2 2 12.4a6 6 0 0 0 12 0C14 8.2 8 1.2 8 1.2Z"
+			fill={color}
+			stroke-width="1"
+			stroke-linejoin="round"
+			class="stroke-gray-400"
+		/>
+	</svg>
+{/snippet}
+
 <div class="space-y-3">
 	<div class="flex items-center gap-2">
 		{#if canEditName}
@@ -109,11 +123,16 @@
 			<span class="min-w-0 flex-1 truncate text-sm text-gray-800 dark:text-gray-200">{name}</span>
 		{/if}
 		{#if canEditColor}
-			<label class="relative shrink-0 cursor-pointer" title="Change color">
-				<span
-					class="block h-5 w-5 rounded-full border border-gray-300 shadow-sm dark:border-gray-600"
-					style="background:{color};"
-				></span>
+			<!-- A labelled control, not a bare dot (#358): the drop in the list's color and the
+			     word "Color", styled like the actions beside it. The real picker is the
+			     transparent input over all of it, so a tap anywhere opens it, and focusing it
+			     rings the whole control. -->
+			<label
+				class="relative flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded px-2 py-1 text-gray-600 hover:bg-gray-100 focus-within:ring-2 focus-within:ring-orange-500 dark:text-gray-400 dark:hover:bg-gray-700"
+				title="Change color"
+			>
+				{@render drop()}
+				<span>Color</span>
 				<input
 					type="color"
 					aria-label="List color"
@@ -123,11 +142,13 @@
 				/>
 			</label>
 		{:else}
+			<!-- Read-only: the drop alone, with nothing that looks clickable. -->
 			<span
-				class="block h-5 w-5 shrink-0 rounded-full border border-gray-300 shadow-sm dark:border-gray-600"
-				style="background:{color};"
+				class="flex min-h-9 shrink-0 items-center px-2"
 				title="List color — {colorReadOnlyTitle}"
-			></span>
+			>
+				{@render drop()}
+			</span>
 		{/if}
 	</div>
 	{#if error}

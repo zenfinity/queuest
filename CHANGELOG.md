@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.71.0] — 2026-12-08
+
+### qol: a list's color control says what it is (#358)
+
+A list's color was a bare 20px dot in its Info panel, with only a hover tooltip to say it could be clicked (so nothing at all on a phone), and it was the one control in the panel without a text label. It's now a **drop-shaped swatch in the list's color followed by the word "Color"**, styled like the actions beside it (Share, Read-only link). A tap anywhere on it opens the picker, and it is 36px tall to tap comfortably.
+
+- **A thin gray outline** keeps a pale color visible on the light theme and a dark one on the dark theme; both extremes were checked.
+- **Focus** rings the whole control when the picker is focused from the keyboard, and the control keeps its accessible name, "List color".
+- **If you can't change it,** it shows the drop alone: no label, no pointer cursor, no hover state, with the tooltip explaining who can. That's a member of a shared list; the owner and any personal list get the full control. Nothing looks clickable that isn't.
+
+**The picker audit the issue asked for:** this is the only color picker in the app (`<input type="color">` appears nowhere else), and one component serves personal and shared lists, so one change covers both. Colors are also set without a picker (auto-assigned on creation, carried over when a list is shared, restored on import), and colors that are only shown (list chips, Gantt lane swatches, the drag handle, member colors) deliberately get neither the drop nor a label.
+
+Tests: `e2e/list-info.spec.ts` covers the owner of a personal list and of a shared list (the label, the drop in the list's own color, the size, the focus ring, the picker still driven as a real color input) and a member of a shared list (the drop with its tooltip, and none of the label, the pointer or the "Change color" control).
+
 ## [1.70.0] — 2026-12-08
 
 ### qol: "+ Add" moves from a list's title bar into the open list (#357)
