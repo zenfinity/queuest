@@ -35,6 +35,17 @@ test('a personal list keeps its settings in Info: rename in place, delete behind
 
 	await card.getByRole('button', { name: 'Info', exact: true }).click();
 	await expect(card.getByLabel('List color')).toHaveCount(1);
+	// The color is a labelled control (#358): a drop in the list's color and the word
+	// "Color", big enough to tap, ringed when its picker is focused.
+	const colorControl = card.getByTitle('Change color');
+	await expect(colorControl).toHaveText('Color');
+	const picked = await card.getByLabel('List color').inputValue();
+	await expect(colorControl.locator('svg path')).toHaveAttribute('fill', new RegExp(picked, 'i'));
+	expect((await colorControl.boundingBox())!.height).toBeGreaterThanOrEqual(36);
+	await expect(colorControl).toHaveCSS('cursor', 'pointer');
+	await expect(colorControl).toHaveCSS('box-shadow', 'none');
+	await card.getByLabel('List color').focus();
+	await expect(colorControl).not.toHaveCSS('box-shadow', 'none');
 	await expect(card.getByRole('button', { name: 'Read-only link', exact: true })).toBeVisible();
 	await expect(card.getByLabel('List name')).toHaveValue(list);
 
@@ -109,6 +120,7 @@ test('a shared list: settings in Info, members in their colors with their role, 
 	await expect(inviteInput).not.toHaveValue('');
 	const inviteLink = await inviteInput.inputValue();
 	await expect(shared.getByLabel('List color')).toHaveCount(1);
+	await expect(shared.getByTitle('Change color')).toHaveText('Color');
 	const ownerRow = shared.locator('li', { hasText: ownerEmail });
 	await expect(ownerRow.locator('span.font-medium')).toHaveAttribute(
 		'style',
@@ -148,6 +160,15 @@ test('a shared list: settings in Info, members in their colors with their role, 
 	// A member sees the name and color but can't change them, and leaves instead of deleting.
 	await expect(memberShared.getByLabel('List name')).toHaveCount(0);
 	await expect(memberShared.getByLabel('List color')).toHaveCount(0);
+	// The color is shown as the drop alone: no "Color" label, no pointer, no hover state,
+	// and the tooltip says why (#358).
+	const readOnlyColor = memberShared.getByTitle(/List color — only the owner can change this/);
+	await expect(readOnlyColor).toBeVisible();
+	await expect(readOnlyColor).toHaveText('');
+	await expect(readOnlyColor.locator('svg path')).toHaveAttribute('fill', /^#/);
+	await expect(readOnlyColor).not.toHaveCSS('cursor', 'pointer');
+	await expect(memberShared.getByTitle('Change color')).toHaveCount(0);
+	await expect(memberShared.getByText('Color', { exact: true })).toHaveCount(0);
 	await expect(memberShared.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0);
 	await expect(memberShared.getByRole('button', { name: 'Invite', exact: true })).toHaveCount(0);
 	await memberShared.getByRole('button', { name: 'Leave', exact: true }).click();
