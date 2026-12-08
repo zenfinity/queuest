@@ -21,6 +21,11 @@
 // Ties go to unwatched (and the shorter season list), the same way the merge
 // engine breaks them, so an unwatch sticks and every client picks the same side.
 //
+// The place inside a season (#134, "S3 E4") is a third fact kept the same way:
+// the queue's `current_season` / `current_episode` with `current_episode_at`, and
+// a list's `shared_episode`. "No place" is a stamped value too, so stepping back
+// or finishing a season reaches everywhere.
+//
 // Lists from before #342 have only the old per-member marks. Those are read as a
 // derived state (see effectiveSharedWatch / effectiveSharedSeasons), so nothing
 // is lost: watched if any member watched it, and the seasons of everyone. The
@@ -28,15 +33,31 @@
 // are unioned once, which is the closest thing to the old "queue wins" that can't
 // erase anyone's progress.
 
-import { itemKey, type SharedWatchEntry, type SharedSeasonsEntry } from './types';
-import { getAll, getItemByTmdbId, setWatched, updateShowProgress, getMeta, deleteMeta } from './db';
+import {
+	itemKey,
+	type SharedWatchEntry,
+	type SharedSeasonsEntry,
+	type SharedEpisodeEntry
+} from './types';
+import {
+	getAll,
+	getItemByTmdbId,
+	setWatched,
+	updateShowProgress,
+	setEpisodeProgress,
+	getMeta,
+	deleteMeta
+} from './db';
 import { isSyncEnabled } from './sync';
 import { importDek } from './crypto';
 import { listCollections, openCollectionKey, type SharedCollection } from './collection-actions';
 import {
+	clearTickedEpisode,
 	effectiveSharedSeasons,
 	effectiveSharedWatch,
 	fetchCollectionState,
+	sharedEpisodePosition,
+	sharedEpisodeWins,
 	sharedSeasonsWin,
 	sharedWatchWins,
 	stampAfter,
@@ -82,6 +103,34 @@ export interface QueueState {
 	watchedAt: string;
 	seasons: number[];
 	seasonsAt: string;
+	/** The place inside a season, or null for none (#134). */
+	episode: EpisodePosition | null;
+	episodeAt: string;
+}
+
+/** A place inside a season: how many episodes of `season` are watched. */
+export interface EpisodePosition {
+	season: number;
+	episode: number;
+}
+
+function sameEpisode(a: EpisodePosition | null, b: EpisodePosition | null): boolean {
+	return a === null || b === null ? a === b : a.season === b.season && a.episode === b.episode;
+}
+
+/** The entry for a place, or for none: no `season` / `episode` at all. */
+function episodeEntry(position: EpisodePosition | null, at: string): SharedEpisodeEntry {
+	return position ? { season: position.season, episode: position.episode, at } : { at };
+}
+
+/** A queue row's place inside a season, or null for none. */
+function queuePosition(row: {
+	current_season?: number | null;
+	current_episode?: number | null;
+}): EpisodePosition | null {
+	return row.current_season != null && row.current_episode != null
+		? { season: row.current_season, episode: row.current_episode }
+		: null;
 }
 
 /** What to write onto one shared list's item. `action` marks the person's own
@@ -94,6 +143,8 @@ export interface ListWrite {
 	key: string;
 	watched?: { value: boolean; at: string; action?: boolean };
 	seasons?: { value: number[]; at: string; action?: boolean; materialize?: boolean };
+	/** `value` null means no place. `action` as for watched. */
+	episode?: { value: EpisodePosition | null; at: string; action?: boolean };
 }
 
 export interface QueueWrite {
@@ -101,6 +152,7 @@ export interface QueueWrite {
 	key: string;
 	watched?: { value: boolean; at: string };
 	seasons?: { value: number[]; at: string };
+	episode?: { value: EpisodePosition | null; at: string };
 }
 
 export interface WatchedPlan {
@@ -212,11 +264,48 @@ export function planWatchedSync(
 			// Nothing is stamped: every season list here is from before #342, or
 			// empty. Union them once, so no one's progress is dropped.
 			const union = normalizeSeasons(seasonParts.flatMap((p) => p.seasons));
-			if (union.length === 0) continue;
-			for (const p of seasonParts) {
-				if (sameSeasons(p.seasons, union)) continue;
-				if (p.who === 'queue') queueWrite(q as QueueState).seasons = { value: union, at: now };
-				else listWrite(p.who, key).seasons = { value: union, at: now, materialize: true };
+			if (union.length > 0) {
+				for (const p of seasonParts) {
+					if (sameSeasons(p.seasons, union)) continue;
+					if (p.who === 'queue') queueWrite(q as QueueState).seasons = { value: union, at: now };
+					else listWrite(p.who, key).seasons = { value: union, at: now, materialize: true };
+				}
+			}
+		}
+
+		// ── Place inside a season (#134) ────────────────────────────────────
+		// Newest stamp wins whole, "no place" included. A holder with no stamp
+		// (a list that never had one, a row from before it) always loses, and
+		// when nothing is stamped there is nothing to say.
+		const episodeParts: { who: 'queue' | string; position: EpisodePosition | null; at: string }[] =
+			[];
+		if (q) episodeParts.push({ who: 'queue', position: q.episode, at: q.episodeAt });
+		for (const h of holders) {
+			episodeParts.push({
+				who: h.id,
+				position: sharedEpisodePosition(h.item),
+				at: h.item.shared_episode?.at ?? ''
+			});
+		}
+		let bestEpisode: (typeof episodeParts)[number] | null = null;
+		for (const p of episodeParts) {
+			if (!p.at) continue;
+			if (
+				!bestEpisode ||
+				sharedEpisodeWins(
+					episodeEntry(p.position, p.at),
+					episodeEntry(bestEpisode.position, bestEpisode.at)
+				)
+			) {
+				bestEpisode = p;
+			}
+		}
+		if (bestEpisode) {
+			for (const p of episodeParts) {
+				if (sameEpisode(p.position, bestEpisode.position)) continue;
+				const value = { value: bestEpisode.position, at: bestEpisode.at };
+				if (p.who === 'queue') queueWrite(q as QueueState).episode = value;
+				else listWrite(p.who, key).episode = value;
 			}
 		}
 	}
@@ -224,7 +313,7 @@ export function planWatchedSync(
 }
 
 function hasListWrites(writes: ListWrite[]): boolean {
-	return writes.some((w) => w.watched || w.seasons);
+	return writes.some((w) => w.watched || w.seasons || w.episode);
 }
 
 /** Pushes one list's share of a plan: a single write, touching only the planned
@@ -265,7 +354,24 @@ async function applyToList(
 					else apply = !cur || cur.legacy || sharedSeasonsWin(entry, cur);
 					// An empty list with a newer stamp is kept on purpose: it's how
 					// "someone cleared the seasons" wins a merge against a stale copy.
-					if (apply) next = { ...next, shared_seasons: entry as SharedSeasonsEntry };
+					// A place inside a season that is now ticked goes with it (#134).
+					if (apply) {
+						next = {
+							...next,
+							shared_seasons: entry as SharedSeasonsEntry,
+							...clearTickedEpisode(next, entry.seasons, entry.at)
+						};
+					}
+				}
+				if (w.episode) {
+					const cur = next.shared_episode;
+					const at = w.episode.action ? stampAfter(cur?.at, w.episode.at) : w.episode.at;
+					const entry = episodeEntry(w.episode.value, at);
+					const differs = !sameEpisode(sharedEpisodePosition(next), w.episode.value);
+					const apply = w.episode.action
+						? differs
+						: differs && (!cur || sharedEpisodeWins(entry, cur));
+					if (apply) next = { ...next, shared_episode: entry };
 				}
 				return next;
 			}),
@@ -284,6 +390,8 @@ export interface WatchedTarget {
 	watched?: boolean;
 	/** Set to mirror a season-progress change: the complete list of watched seasons. */
 	seasons?: number[];
+	/** Set to mirror a change of the place inside a season (#134); null is "no place". */
+	episode?: EpisodePosition | null;
 }
 
 /**
@@ -306,6 +414,19 @@ export async function setQueueProgress(target: WatchedTarget): Promise<boolean> 
 		if (target.seasons && !sameSeasons(target.seasons, row.watched_seasons ?? [])) {
 			await updateShowProgress(row.id, normalizeSeasons(target.seasons));
 			changed = true;
+		}
+		if (target.episode !== undefined) {
+			// After the seasons, which clear the place of any season they tick: read
+			// the row again rather than trust the copy from before.
+			const fresh = (await getItemByTmdbId(target.tmdb_id, target.media_type)) ?? row;
+			if (!sameEpisode(target.episode, queuePosition(fresh))) {
+				await setEpisodeProgress(
+					row.id,
+					target.episode?.season ?? null,
+					target.episode?.episode ?? null
+				);
+				changed = true;
+			}
 		}
 		if (changed) announce();
 		return changed;
@@ -363,7 +484,10 @@ export async function mirrorWatchedEverywhere(
 					if (t.seasons && !sameSeasons(t.seasons, effectiveSharedSeasons(item)?.seasons ?? [])) {
 						write.seasons = { value: normalizeSeasons(t.seasons), at: now, action: true };
 					}
-					if (write.watched || write.seasons) writes.push(write);
+					if (t.episode !== undefined && !sameEpisode(t.episode, sharedEpisodePosition(item))) {
+						write.episode = { value: t.episode, at: now, action: true };
+					}
+					if (write.watched || write.seasons || write.episode) writes.push(write);
 				}
 				if (writes.length === 0) continue;
 				await applyToList(collection, items, writes);
@@ -401,7 +525,11 @@ export async function reconcileWatched(
 				watched: Boolean(i.watched_at),
 				watchedAt: i.watched_state_at ?? i.watched_at ?? '',
 				seasons: normalizeSeasons(i.watched_seasons ?? []),
-				seasonsAt: i.watched_seasons_at ?? ''
+				seasonsAt: i.watched_seasons_at ?? '',
+				episode: queuePosition(i),
+				// A position saved before it had a stamp is dated by its row's last
+				// edit, the closest thing there is; no position and no stamp is unknown.
+				episodeAt: i.current_episode_at ?? (queuePosition(i) ? (i.updated_at ?? '') : '')
 			}));
 		const plan = planWatchedSync(
 			loaded.map((l) => ({ collectionId: l.collection.id, items: l.items })),
@@ -422,6 +550,15 @@ export async function reconcileWatched(
 			}
 			if (w.seasons) {
 				await updateShowProgress(w.id, w.seasons.value, w.seasons.at);
+				personalChanged = true;
+			}
+			if (w.episode) {
+				await setEpisodeProgress(
+					w.id,
+					w.episode.value?.season ?? null,
+					w.episode.value?.episode ?? null,
+					w.episode.at
+				);
 				personalChanged = true;
 			}
 		}

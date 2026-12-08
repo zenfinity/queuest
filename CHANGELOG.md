@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.73.0] — 2026-12-08
+
+### feat: episode progress on shared lists, and in step with your queue (#134)
+
+Episode-level progress (1.72.0) only worked on your own queue. Now it works everywhere a title lives, in your queue, in personal lists and in shared lists, and it stays in step between them.
+
+- **On a shared list,** a show's detail panel has the same **+ / −** per season ("E4 of 10"), the card's season chip says where you are (`S3 E4`), and the time left, the list's total and the sort by runtime count only what hasn't been watched.
+- **It's the list's place, not yours alone.** Like watched and seasons, a shared list has one place per show, the same for every member: when anyone steps, everyone sees it, with no "whose progress" to it. Finishing a season on the list ticks it, as it does in your queue.
+- **It follows the title between your queue and your lists, both ways.** A step in your queue reaches every shared list that has the show; a step on a list reaches your queue and your other lists. Whichever was set most recently wins, and stepping back to nothing, or finishing a season, reaches everywhere too (the same rule as watched, §7 of `docs/ARCHITECTURE.md`). Sharing a list, or copying a title into your queue, brings its place along.
+- **Personal lists** already had it: they are views of your queue, so the stepper in a list's detail panel and the `S2 E2` chip on its cards have worked since 1.72.0, and there is a test for it.
+
+**Also on your own devices:** the place now has its own timestamp, so a step you took on one device isn't lost when another device saved something else about the same show later (a tag, a note). Before, the device that saved the row last decided where you were.
+
+**Format 6.** A shared list gains a field (`shared_episode`), so, as with every new shared field, a member on an older build can still read the list but has to reload before they can edit it again; nothing is lost, the older build's write is refused before anything is stored.
+
+Not done (same as 1.72.0): the activity log doesn't record episode steps, so a step raises no "new activity" dot for the other members, and undoing a season tick doesn't bring back the place it cleared.
+
+Details: the place is its own stamped value (`shared_episode`, `{ season?, episode?, at }`) with its own merge (newest stamp wins whole; "none" is a value; a tie goes to none, then the earlier place), rather than part of the seasons, because a step taken on a device that hasn't yet seen another's season tick would otherwise un-tick it. The mirror (`planWatchedSync`) has a third leg for it, and the queue row gets `current_episode_at`. A position saved before it had a stamp is dated by its row's last edit.
+
+Tests: the merge rule and every tie, the parse (a place, a stamped "none", half a place dropped), the planner (queue to list, list to queue, stepping back, three holders, no stamp, equal values untouched, independence from watched and seasons), the explicit mirror (stamped after a clock running ahead, skipping the list just written, a season ticked elsewhere clearing the place) and reconcile, the shared write and its clearing with a ticked season, sharing and copying a row, the queue's stamp and the personal-sync merge by stamp, and e2e: stepping on a shared list with the chip and time left, both directions with your queue, finishing a season, and two real members seeing and moving each other's place.
+
 ## [1.72.0] — 2026-12-08
 
 ### feat: episode-level progress (#134)

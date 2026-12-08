@@ -16,7 +16,7 @@
 	import { dragHandleZone, dragHandle } from 'svelte-dnd-action';
 	import { flip } from 'svelte/animate';
 	import { itemKey, type WatchlistItem } from '$lib/types';
-	import { remainingRuntime, hms } from '$lib/progress';
+	import { remainingRuntime, hms, stepEpisode } from '$lib/progress';
 	import {
 		hiddenByState,
 		toggledChange,
@@ -34,6 +34,7 @@
 		setCollectionWatchState,
 		removeItemsFromSharedCollection,
 		setCollectionSeasons,
+		setCollectionEpisode,
 		setCollectionInLibrary,
 		removeItemFromSharedCollection,
 		setCollectionItemNote,
@@ -46,6 +47,7 @@
 		effectiveSharedWatch,
 		isSharedWatched,
 		sharedSeasonList,
+		sharedEpisodeView,
 		type CollectionItem,
 		type BallotEntry
 	} from '$lib/collection-sync';
@@ -197,16 +199,23 @@
 	// The item as the watched helpers read a title (caught-up.ts): its details,
 	// with the list's watched state and seasons in place of a queue row's own.
 	function watchView(item: CollectionItem) {
-		return { ...item, watched_at: watchedAtOf(item), watched_seasons: listSeasons(item) };
+		return {
+			...item,
+			watched_at: watchedAtOf(item),
+			watched_seasons: listSeasons(item),
+			...sharedEpisodeView(item)
+		};
 	}
 
 	// remainingRuntime is typed for the full WatchlistItem but only reads
-	// media_type/seasons/runtime_minutes/watched_seasons — all present on a
-	// CollectionItem too (see the type comment on collection-sync.ts).
+	// media_type/seasons/runtime_minutes/watched_seasons and the place inside a
+	// season (#134) — all present on a CollectionItem too (see the type comment on
+	// collection-sync.ts), the place as the list's own, not a queue row's.
 	function rt(item: CollectionItem): number {
 		return remainingRuntime({
 			...item,
-			watched_seasons: listSeasons(item)
+			watched_seasons: listSeasons(item),
+			...sharedEpisodeView(item)
 		} as unknown as Parameters<typeof remainingRuntime>[0]);
 	}
 
@@ -313,6 +322,47 @@
 			void mirrorWatchedEverywhere([target], { exceptCollectionId: collection.id });
 		}
 		togglingKey = '';
+	}
+
+	// One tap of + or − on a season's episode count (#134). The place is the list's
+	// own, like the seasons: your queue row first when the title is there, then this
+	// list, then any other shared list with the title. Finishing a season is a season
+	// tick (so it is logged like one). Taps are applied one at a time, each from the
+	// list as it is by then: a tap is quick, and `items` is only refreshed after the
+	// write before it has finished, so two quick taps would both start from the same
+	// place and the second would count for nothing.
+	let stepping: Promise<void> = Promise.resolve();
+	function stepEpisodeAction(item: CollectionItem, seasonNumber: number, delta: 1 | -1) {
+		// A failure is reported and must not leave the taps after it waiting forever.
+		stepping = stepping
+			.then(() => applyEpisodeStep(item, seasonNumber, delta))
+			.catch((e) => {
+				error = e instanceof Error ? e.message : 'Could not save that. Try again.';
+			});
+		return stepping;
+	}
+	async function applyEpisodeStep(item: CollectionItem, seasonNumber: number, delta: 1 | -1) {
+		if (!myUserId) return;
+		const live = items.find((i) => itemKey(i) === itemKey(item)) ?? item;
+		const step = stepEpisode(watchView(live), seasonNumber, delta);
+		if (!step) return;
+		if (step.kind === 'complete') {
+			await toggleSeason(live, step.season);
+			return;
+		}
+		const episode = step.kind === 'clear' ? null : { season: step.season, episode: step.episode };
+		const target = { tmdb_id: live.tmdb_id, media_type: live.media_type, episode };
+		togglingKey = itemKey(live);
+		try {
+			await setQueueProgress(target);
+			const result = await setCollectionEpisode(collection, items, live, episode, noop);
+			if (result) {
+				items = result;
+				void mirrorWatchedEverywhere([target], { exceptCollectionId: collection.id });
+			}
+		} finally {
+			togglingKey = '';
+		}
 	}
 
 	// ── Select mode and bulk actions (#335) ──────────────────────────────────
@@ -558,6 +608,7 @@
 			id: syntheticId(item),
 			watched_at: watchedAtOf(item),
 			watched_seasons: listSeasons(item),
+			...sharedEpisodeView(item),
 			in_library_at: Object.values(item.in_library ?? {})[0] ?? null
 		};
 	}
@@ -1066,12 +1117,15 @@
 </div>
 
 {#if detailItem}
-	{@const di = detailItem}
+	<!-- Read live from `items`: the panel's `detailItem` is a snapshot from when it was opened. -->
+	{@const opened = detailItem}
+	{@const di = items.find((i) => itemKey(i) === itemKey(opened)) ?? opened}
 	<DetailPanel
 		item={{
 			...di,
 			id: syntheticId(di),
 			watched_seasons: listSeasons(di),
+			...sharedEpisodeView(di),
 			addedByEmail: di.added_by_account_id
 				? (members.find((m) => m.userId === di.added_by_account_id)?.email ?? 'A member')
 				: null,
@@ -1088,6 +1142,7 @@
 		{budgetHours}
 		showSeasons={true}
 		onToggleSeason={myUserId ? (n) => toggleSeason(di, n) : undefined}
+		onStepEpisode={myUserId ? (n, delta) => stepEpisodeAction(di, n, delta) : undefined}
 		onClose={() => (detailItem = null)}
 		onSetNote={collection.role === 'owner' ? (notes) => setNoteAction(di, notes) : undefined}
 		onSetInLibrary={myUserId ? (inLibrary) => setInLibraryAction(di, inLibrary) : undefined}

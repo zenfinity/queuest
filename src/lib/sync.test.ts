@@ -368,6 +368,66 @@ describe('mergeItems', () => {
 			expect([merged.current_season, merged.current_episode]).toEqual([1, 3]);
 		});
 
+		it('a newer stamp beats a newer row: a step is not lost to a later edit elsewhere', () => {
+			// This device stepped (stamped T1); the other saved the row later (a note) and
+			// has an older position.
+			const local = makeItem({
+				id: 5,
+				current_season: 1,
+				current_episode: 6,
+				current_episode_at: T2,
+				updated_at: T1
+			});
+			const remote = makeBackupItem({
+				current_season: 1,
+				current_episode: 2,
+				current_episode_at: T1,
+				updated_at: T2
+			});
+
+			const [merged] = mergeItems([local], [remote]);
+
+			expect([merged.current_season, merged.current_episode]).toEqual([1, 6]);
+			expect(merged.current_episode_at).toBe(T2);
+		});
+
+		it('a cleared position with a newer stamp wins, and keeps its stamp', () => {
+			const local = makeItem({
+				id: 5,
+				current_season: 1,
+				current_episode: 6,
+				current_episode_at: T1,
+				updated_at: T2
+			});
+			const remote = makeBackupItem({ current_episode_at: T2, updated_at: T1 });
+
+			const [merged] = mergeItems([local], [remote]);
+
+			expect('current_season' in merged).toBe(false);
+			expect('current_episode' in merged).toBe(false);
+			expect(merged.current_episode_at).toBe(T2);
+		});
+
+		it('with no stamp on one side the newer row decides, as it did before stamps', () => {
+			const local = makeItem({
+				id: 5,
+				current_season: 1,
+				current_episode: 6,
+				current_episode_at: T2,
+				updated_at: T1
+			});
+			const remote = makeBackupItem({
+				current_season: 1,
+				current_episode: 2,
+				updated_at: T2
+			});
+
+			const [merged] = mergeItems([local], [remote]);
+
+			expect([merged.current_season, merged.current_episode]).toEqual([1, 2]);
+			expect('current_episode_at' in merged).toBe(false);
+		});
+
 		it('a position cleared on the newer side stays cleared', () => {
 			const local = makeItem({ id: 5, current_season: 1, current_episode: 3, updated_at: T1 });
 			const remote = makeBackupItem({ updated_at: T2 });

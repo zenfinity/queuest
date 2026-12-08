@@ -37,6 +37,9 @@ import {
 	effectiveSharedWatch,
 	isSharedWatched,
 	sharedSeasonList,
+	sharedEpisodePosition,
+	queueEpisodeFromShared,
+	clearTickedEpisode,
 	stampAfter,
 	type CollectionItem,
 	type BallotEntry
@@ -485,6 +488,9 @@ export function toCollectionItem(item: WatchlistItem, accountId: string): Collec
 		watched_seasons,
 		watched_state_at,
 		watched_seasons_at,
+		current_season,
+		current_episode,
+		current_episode_at,
 		...rest
 	} = item;
 	return {
@@ -498,6 +504,17 @@ export function toCollectionItem(item: WatchlistItem, accountId: string): Collec
 					shared_seasons: {
 						seasons: [...watched_seasons].sort((a, b) => a - b),
 						at: watched_seasons_at ?? nowIso()
+					}
+				}
+			: {}),
+		// The place inside a season is the list's own too (#134): the queue's pair
+		// becomes `shared_episode`, stamped with when it last changed.
+		...(current_season != null && current_episode != null
+			? {
+					shared_episode: {
+						season: current_season,
+						episode: current_episode,
+						at: current_episode_at ?? item.updated_at ?? nowIso()
 					}
 				}
 			: {}),
@@ -685,9 +702,11 @@ export async function setCollectionWatchState(
 						const seasons = [...new Set(change.seasons)].sort((a, b) => a - b);
 						const have = sharedSeasonList(i);
 						if (seasons.length !== have.length || seasons.some((n) => !have.includes(n))) {
+							const at = stampAfter(effectiveSharedSeasons(i)?.at, now);
 							next = {
 								...next,
-								shared_seasons: { seasons, at: stampAfter(effectiveSharedSeasons(i)?.at, now) }
+								shared_seasons: { seasons, at },
+								...clearTickedEpisode(i, seasons, at)
 							};
 						}
 					}
@@ -730,17 +749,69 @@ export async function setCollectionSeasons(
 			dek,
 			current,
 			(merged) =>
-				merged.map((i) =>
-					i.tmdb_id !== item.tmdb_id || i.media_type !== item.media_type
-						? i
-						: {
-								...i,
-								shared_seasons: {
-									seasons: list,
-									at: stampAfter(effectiveSharedSeasons(i)?.at, now)
-								}
-							}
-				),
+				merged.map((i) => {
+					if (i.tmdb_id !== item.tmdb_id || i.media_type !== item.media_type) return i;
+					const at = stampAfter(effectiveSharedSeasons(i)?.at, now);
+					return {
+						...i,
+						shared_seasons: { seasons: list, at },
+						...clearTickedEpisode(i, list, at)
+					};
+				}),
+			collection.memberDekVersion,
+			{ actor, at: now }
+		);
+	} catch (e) {
+		deps.setError(e instanceof Error ? e.message : 'Could not save that. Try again.');
+		return null;
+	} finally {
+		deps.setBusy(false);
+	}
+}
+
+/**
+ * Sets the list-wide place inside a season of one shared item (#134): "S3 E4",
+ * the same for every member, or null for no place. Like seasons it is stamped
+ * after the one it replaces, and a cleared place is kept as a stamped "none" so
+ * that stepping back wins a merge against a stale copy. Nothing is written when
+ * the list already says the same, and a step is not logged in the activity log
+ * (a place isn't an entry).
+ */
+export async function setCollectionEpisode(
+	collection: SharedCollection,
+	current: CollectionItem[],
+	item: CollectionItem,
+	position: { season: number; episode: number } | null,
+	deps: CollectionActionDeps
+): Promise<CollectionItem[] | null> {
+	deps.setBusy(true);
+	deps.setError('');
+	try {
+		const dekB64 = await openCollectionKey(collection.wrappedKey);
+		const dek = await importDek(dekB64, false);
+		const now = nowIso();
+		const actor = await actorIn(collection);
+		return await syncCollectionItems(
+			collection.id,
+			dek,
+			current,
+			(merged) =>
+				merged.map((i) => {
+					if (i.tmdb_id !== item.tmdb_id || i.media_type !== item.media_type) return i;
+					const have = sharedEpisodePosition(i);
+					const same = have
+						? position?.season === have.season && position.episode === have.episode
+						: !position;
+					// Same place (or still none): nothing to tell the others.
+					if (same) return i;
+					return {
+						...i,
+						shared_episode: {
+							...(position ?? {}),
+							at: stampAfter(i.shared_episode?.at, now)
+						}
+					};
+				}),
 			collection.memberDekVersion,
 			{ actor, at: now }
 		);
@@ -1124,6 +1195,10 @@ export async function keepTitlesAsPersonalList(
 			season_watch: _seasonWatch,
 			shared_watch: _sharedWatch,
 			shared_seasons: _sharedSeasons,
+			shared_episode: _sharedEpisode,
+			current_season: _currentSeason,
+			current_episode: _currentEpisode,
+			current_episode_at: _currentEpisodeAt,
 			in_library_at: _inLibraryAt,
 			added_by_account_id: _addedBy,
 			queue_tags: _tags,
@@ -1133,8 +1208,8 @@ export async function keepTitlesAsPersonalList(
 			deleted_at: _deletedAt,
 			...rest
 		} = item;
-		// Watched and season progress are the list's own (#342): the new personal
-		// copy starts from them, with their stamp, so it agrees with the list the
+		// Watched, season and episode progress are the list's own (#342, #134): the
+		// new personal copy starts from them, with their stamp, so it agrees with the list the
 		// moment it exists (same as the "Copy to my queue" drop action,
 		// addCollectionItemToQueue).
 		const seasons = effectiveSharedSeasons(item);
@@ -1142,6 +1217,7 @@ export async function keepTitlesAsPersonalList(
 			...rest,
 			watched_seasons: seasons ? [...seasons.seasons] : [],
 			...(seasons ? { watched_seasons_at: seasons.at } : {}),
+			...queueEpisodeFromShared(item),
 			queue_tags: soloTagMap(listName, nowIso())
 		};
 		let id: number;

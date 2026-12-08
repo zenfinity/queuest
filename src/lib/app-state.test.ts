@@ -24,8 +24,14 @@ vi.mock('./queue-colors', () => ({
 	getQueueColors: (...args: unknown[]) => getQueueColors(...args)
 }));
 
-const { SYNCED_KEYS, LOCAL_KEYS, APP_STATE_VERSION, serializeAppState, deserializeAppState } =
-	await import('./app-state');
+const {
+	SYNCED_KEYS,
+	LOCAL_KEYS,
+	APP_STATE_VERSION,
+	serializeAppState,
+	deserializeAppState,
+	parseBackupItemPublic
+} = await import('./app-state');
 
 beforeEach(() => {
 	getAll.mockReset();
@@ -713,6 +719,72 @@ describe('current_season / current_episode (#134 — episode position)', () => {
 		const item = parse({ current_season: 1e9, current_episode: 1e9 });
 		expect(item.current_season).toBe(1000);
 		expect(item.current_episode).toBe(10000);
+	});
+
+	it('keeps the stamp when it is a date, and drops it otherwise', () => {
+		expect(parse({ current_episode_at: '2026-08-01T00:00:00.000Z' }).current_episode_at).toBe(
+			'2026-08-01T00:00:00.000Z'
+		);
+		expect('current_episode_at' in parse({ current_episode_at: 'soon' })).toBe(false);
+		expect('current_episode_at' in parse({})).toBe(false);
+	});
+});
+
+describe('shared_episode (#134 — a list’s place inside a season)', () => {
+	const AT = '2026-08-01T00:00:00.000Z';
+	function parse(shared_episode: unknown) {
+		return parseBackupItemPublic({
+			tmdb_id: 1,
+			media_type: 'tv',
+			title: 'T',
+			poster_path: null,
+			overview: null,
+			providers: [],
+			runtime_minutes: 45,
+			seasons: [],
+			watched_seasons: [],
+			added_at: '2026-01-01T00:00:00Z',
+			watched_at: null,
+			shared_episode
+		})!;
+	}
+
+	it('round-trips a place and its stamp', () => {
+		expect(parse({ season: 2, episode: 4, at: AT }).shared_episode).toEqual({
+			season: 2,
+			episode: 4,
+			at: AT
+		});
+	});
+
+	it('keeps a stamped "no place": it is how stepping back wins a merge', () => {
+		expect(parse({ at: AT }).shared_episode).toEqual({ at: AT });
+	});
+
+	it('drops an entry with no usable stamp, or with only half a place', () => {
+		for (const bad of [
+			{ season: 2, episode: 4 },
+			{ season: 2, episode: 4, at: 'soon' },
+			{ season: 2, at: AT },
+			{ episode: 4, at: AT },
+			{ season: 0, episode: 4, at: AT },
+			{ season: 2, episode: 0, at: AT },
+			{ season: 'two', episode: 'four', at: AT },
+			'2:4',
+			[],
+			null
+		]) {
+			expect('shared_episode' in parse(bad)).toBe(false);
+		}
+	});
+
+	it('clamps an absurd place instead of storing it as is', () => {
+		const e = parse({ season: 1e9, episode: 1e9, at: AT }).shared_episode!;
+		expect([e.season, e.episode]).toEqual([1000, 10000]);
+	});
+
+	it('is absent when the list has none, as from an older build', () => {
+		expect('shared_episode' in parse(undefined)).toBe(false);
 	});
 });
 

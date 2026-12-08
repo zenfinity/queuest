@@ -408,6 +408,44 @@ describe('db: watchlist items', () => {
 			expect((await db.getAll())[0].updated_at).toBe(cleared);
 		});
 
+		it('stamps every change, a clear included, and takes the stamp it is given', async () => {
+			await db.addItem(makeItem({ media_type: 'tv' }));
+			const [{ id }] = await db.getAll();
+			expect((await db.getAll())[0].current_episode_at).toBeUndefined();
+
+			await db.setEpisodeProgress(id, 2, 5);
+			const set = (await db.getAll())[0].current_episode_at;
+			expect(set).toBeDefined();
+
+			// A clear is a change that has a time of its own: it is how "stepped back" wins.
+			await db.setEpisodeProgress(id, null, null);
+			const cleared = (await db.getAll())[0].current_episode_at;
+			expect(cleared! >= set!).toBe(true);
+
+			// One taken from a shared list keeps that list's stamp, so nobody re-wins by copying.
+			await db.setEpisodeProgress(id, 1, 2, '2026-01-01T00:00:00.000Z');
+			expect((await db.getAll())[0].current_episode_at).toBe('2026-01-01T00:00:00.000Z');
+		});
+
+		it('a write that changes nothing keeps its stamp', async () => {
+			await db.addItem(makeItem({ media_type: 'tv' }));
+			const [{ id }] = await db.getAll();
+			await db.setEpisodeProgress(id, 2, 5, '2026-01-01T00:00:00.000Z');
+			await db.setEpisodeProgress(id, 2, 5);
+			expect((await db.getAll())[0].current_episode_at).toBe('2026-01-01T00:00:00.000Z');
+		});
+
+		it('ticking the season you are in clears the position with a stamp of its own', async () => {
+			await db.addItem(makeItem({ media_type: 'tv' }));
+			const [{ id }] = await db.getAll();
+			await db.setEpisodeProgress(id, 2, 5, '2026-01-01T00:00:00.000Z');
+
+			await db.updateShowProgress(id, [2], '2026-02-01T00:00:00.000Z');
+			const item = (await db.getAll())[0];
+			expect(item.current_season).toBeUndefined();
+			expect(item.current_episode_at).toBe('2026-02-01T00:00:00.000Z');
+		});
+
 		it('ticking the season you are partway through clears the position; ticking another keeps it', async () => {
 			await db.addItem(makeItem({ media_type: 'tv' }));
 			const [{ id }] = await db.getAll();

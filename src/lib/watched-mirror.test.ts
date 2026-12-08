@@ -7,6 +7,7 @@ const getAll = vi.fn();
 const getItemByTmdbId = vi.fn();
 const setWatched = vi.fn();
 const updateShowProgress = vi.fn();
+const setEpisodeProgress = vi.fn();
 const getMeta = vi.fn();
 const deleteMeta = vi.fn();
 vi.mock('./db', () => ({
@@ -14,6 +15,7 @@ vi.mock('./db', () => ({
 	getItemByTmdbId: (...a: unknown[]) => getItemByTmdbId(...a),
 	setWatched: (...a: unknown[]) => setWatched(...a),
 	updateShowProgress: (...a: unknown[]) => updateShowProgress(...a),
+	setEpisodeProgress: (...a: unknown[]) => setEpisodeProgress(...a),
 	getMeta: (...a: unknown[]) => getMeta(...a),
 	deleteMeta: (...a: unknown[]) => deleteMeta(...a)
 }));
@@ -66,6 +68,8 @@ function queue(over: Partial<QueueState> = {}): QueueState {
 		watchedAt: '',
 		seasons: [],
 		seasonsAt: '',
+		episode: null,
+		episodeAt: '',
 		...over
 	};
 }
@@ -716,5 +720,463 @@ describe('reconcileWatched', () => {
 
 		expect(deleteMeta).toHaveBeenCalledWith('watched_mirror_backfilled');
 		expect(deleteMeta).toHaveBeenCalledWith('watched_mirror_settled');
+	});
+});
+
+describe('the place inside a season (#134)', () => {
+	const tv = (tmdb_id: number, over: Partial<CollectionItem> = {}) =>
+		({ ...shared(tmdb_id), media_type: 'tv', ...over }) as CollectionItem;
+	const key = 'tv:1';
+
+	describe('planWatchedSync', () => {
+		it('a step in the queue newer than the list reaches the list, with the queue’s stamp', () => {
+			const plan = planWatchedSync(
+				[list('A', tv(1, { shared_episode: { season: 1, episode: 2, at: T1 } }))],
+				[queue({ key, episode: { season: 1, episode: 5 }, episodeAt: T2 })],
+				NOW
+			);
+			expect(plan.lists.get('A')).toEqual([
+				{ key, episode: { value: { season: 1, episode: 5 }, at: T2 } }
+			]);
+			expect(plan.queue).toEqual([]);
+		});
+
+		it('a step on a list newer than the queue reaches the queue, with the list’s stamp', () => {
+			const plan = planWatchedSync(
+				[list('A', tv(1, { shared_episode: { season: 2, episode: 3, at: T2 } }))],
+				[queue({ key, episode: { season: 1, episode: 5 }, episodeAt: T1 })],
+				NOW
+			);
+			expect(plan.queue).toEqual([
+				{ id: 7, key, episode: { value: { season: 2, episode: 3 }, at: T2 } }
+			]);
+			expect(plan.lists.size).toBe(0);
+		});
+
+		it('stepping back to none is a value that wins, in both directions', () => {
+			const fromQueue = planWatchedSync(
+				[list('A', tv(1, { shared_episode: { season: 1, episode: 5, at: T1 } }))],
+				[queue({ key, episode: null, episodeAt: T2 })],
+				NOW
+			);
+			expect(fromQueue.lists.get('A')).toEqual([{ key, episode: { value: null, at: T2 } }]);
+
+			const fromList = planWatchedSync(
+				[list('A', tv(1, { shared_episode: { at: T2 } }))],
+				[queue({ key, episode: { season: 1, episode: 5 }, episodeAt: T1 })],
+				NOW
+			);
+			expect(fromList.queue).toEqual([{ id: 7, key, episode: { value: null, at: T2 } }]);
+		});
+
+		it('a place that reached a list never ticks over a newer one: stamps decide, not who copied', () => {
+			const plan = planWatchedSync(
+				[
+					list('A', tv(1, { shared_episode: { season: 1, episode: 3, at: T1 } })),
+					list('B', tv(1, { shared_episode: { season: 1, episode: 6, at: T3 } }))
+				],
+				[queue({ key, episode: { season: 1, episode: 4 }, episodeAt: T2 })],
+				NOW
+			);
+			expect(plan.lists.get('A')).toEqual([
+				{ key, episode: { value: { season: 1, episode: 6 }, at: T3 } }
+			]);
+			expect(plan.queue).toEqual([
+				{ id: 7, key, episode: { value: { season: 1, episode: 6 }, at: T3 } }
+			]);
+			expect(plan.lists.get('B')).toBeUndefined();
+		});
+
+		it('on a tie, no place wins, the same answer on every client', () => {
+			const plan = planWatchedSync(
+				[list('A', tv(1, { shared_episode: { season: 1, episode: 4, at: T1 } }))],
+				[queue({ key, episode: null, episodeAt: T1 })],
+				NOW
+			);
+			expect(plan.lists.get('A')).toEqual([{ key, episode: { value: null, at: T1 } }]);
+		});
+
+		it('a holder with no stamp loses to one with a stamp', () => {
+			const plan = planWatchedSync(
+				[list('A', tv(1))],
+				[queue({ key, episode: { season: 2, episode: 2 }, episodeAt: T1 })],
+				NOW
+			);
+			expect(plan.lists.get('A')).toEqual([
+				{ key, episode: { value: { season: 2, episode: 2 }, at: T1 } }
+			]);
+		});
+
+		it('says nothing when nothing is stamped, or when every holder already agrees', () => {
+			expect(
+				planWatchedSync(
+					[list('A', tv(1))],
+					[queue({ key, episode: { season: 1, episode: 2 }, episodeAt: '' })],
+					NOW
+				).lists.size
+			).toBe(0);
+			// Same place, different stamps: equal values are never written.
+			const agreed = planWatchedSync(
+				[list('A', tv(1, { shared_episode: { season: 1, episode: 2, at: T1 } }))],
+				[queue({ key, episode: { season: 1, episode: 2 }, episodeAt: T2 })],
+				NOW
+			);
+			expect(agreed.lists.size).toBe(0);
+			expect(agreed.queue).toEqual([]);
+		});
+
+		it('does not need the title to be in the queue: two lists agree on their own', () => {
+			const plan = planWatchedSync(
+				[
+					list('A', tv(1, { shared_episode: { season: 1, episode: 2, at: T1 } })),
+					list('B', tv(1, { shared_episode: { season: 1, episode: 7, at: T2 } }))
+				],
+				[],
+				NOW
+			);
+			expect(plan.lists.get('A')).toEqual([
+				{ key, episode: { value: { season: 1, episode: 7 }, at: T2 } }
+			]);
+			expect(plan.lists.get('B')).toBeUndefined();
+		});
+
+		it('is independent of the watched and seasons legs', () => {
+			const plan = planWatchedSync(
+				[
+					list(
+						'A',
+						tv(1, {
+							shared_watch: { watched: false, at: T2 },
+							shared_seasons: { seasons: [1], at: T2 },
+							shared_episode: { season: 2, episode: 2, at: T1 }
+						})
+					)
+				],
+				[
+					queue({
+						key,
+						watched: false,
+						watchedAt: T1,
+						seasons: [1],
+						seasonsAt: T2,
+						episode: { season: 2, episode: 4 },
+						episodeAt: T2
+					})
+				],
+				NOW
+			);
+			expect(plan.lists.get('A')).toEqual([
+				{ key, episode: { value: { season: 2, episode: 4 }, at: T2 } }
+			]);
+		});
+	});
+
+	describe('setQueueProgress', () => {
+		beforeEach(() => {
+			getItemByTmdbId.mockReset();
+			setEpisodeProgress.mockReset();
+			updateShowProgress.mockReset();
+		});
+
+		it('sets the row’s place locally and reports a change', async () => {
+			getItemByTmdbId.mockResolvedValue(makeItem({ id: 7, tmdb_id: 1, media_type: 'tv' }));
+			expect(
+				await setQueueProgress({
+					tmdb_id: 1,
+					media_type: 'tv',
+					episode: { season: 2, episode: 3 }
+				})
+			).toBe(true);
+			expect(setEpisodeProgress).toHaveBeenCalledWith(7, 2, 3);
+		});
+
+		it('clears it for null, and leaves it alone when the row already agrees', async () => {
+			getItemByTmdbId.mockResolvedValue(
+				makeItem({ id: 7, tmdb_id: 1, media_type: 'tv', current_season: 2, current_episode: 3 })
+			);
+			expect(await setQueueProgress({ tmdb_id: 1, media_type: 'tv', episode: null })).toBe(true);
+			expect(setEpisodeProgress).toHaveBeenCalledWith(7, null, null);
+
+			setEpisodeProgress.mockClear();
+			expect(
+				await setQueueProgress({
+					tmdb_id: 1,
+					media_type: 'tv',
+					episode: { season: 2, episode: 3 }
+				})
+			).toBe(false);
+			expect(setEpisodeProgress).not.toHaveBeenCalled();
+		});
+
+		it('ticking seasons leaves the place for the stored row to say: a ticked season clears it', async () => {
+			// The row as it is AFTER updateShowProgress cleared the place of the season it ticked.
+			getItemByTmdbId
+				.mockResolvedValueOnce(
+					makeItem({ id: 7, tmdb_id: 1, media_type: 'tv', current_season: 2, current_episode: 3 })
+				)
+				.mockResolvedValueOnce(makeItem({ id: 7, tmdb_id: 1, media_type: 'tv' }));
+			await setQueueProgress({ tmdb_id: 1, media_type: 'tv', seasons: [2], episode: null });
+			expect(updateShowProgress).toHaveBeenCalledWith(7, [2]);
+			expect(setEpisodeProgress).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('mirrorWatchedEverywhere', () => {
+		let pushed: Record<string, CollectionItem[]>;
+		let state: Record<string, CollectionItem[]>;
+
+		beforeEach(() => {
+			for (const m of [
+				getAll,
+				getItemByTmdbId,
+				setEpisodeProgress,
+				isSyncEnabled,
+				listCollections,
+				fetchCollectionState,
+				syncCollectionItems
+			])
+				m.mockReset();
+			isSyncEnabled.mockResolvedValue(true);
+			pushed = {};
+			state = {};
+			fetchCollectionState.mockImplementation(async (id: string) => ({
+				items: state[id] ?? [],
+				ballots: {}
+			}));
+			syncCollectionItems.mockImplementation(
+				async (
+					id: string,
+					_dek: unknown,
+					current: CollectionItem[],
+					mutate: (m: CollectionItem[]) => CollectionItem[]
+				) => {
+					pushed[id] = mutate(current);
+					return pushed[id];
+				}
+			);
+		});
+
+		it('carries a step to every shared list with the title, stamped now', async () => {
+			getItemByTmdbId.mockResolvedValue(
+				makeItem({ id: 7, tmdb_id: 1, media_type: 'tv', current_season: 1, current_episode: 4 })
+			);
+			listCollections.mockResolvedValue([coll('A'), coll('B')]);
+			state.A = [tv(1)];
+			state.B = [tv(9)];
+
+			await mirrorWatchedEverywhere([
+				{ tmdb_id: 1, media_type: 'tv', episode: { season: 1, episode: 4 } }
+			]);
+
+			expect(pushed.A[0].shared_episode).toMatchObject({ season: 1, episode: 4 });
+			expect(pushed.B).toBeUndefined();
+			expect(setEpisodeProgress).not.toHaveBeenCalled(); // the queue already says so
+		});
+
+		it('carries stepping back as a stamped none, after the place it replaces', async () => {
+			getItemByTmdbId.mockResolvedValue(makeItem({ id: 7, tmdb_id: 1, media_type: 'tv' }));
+			listCollections.mockResolvedValue([coll('A')]);
+			const FUTURE = '2099-01-01T00:00:00.000Z';
+			state.A = [tv(1, { shared_episode: { season: 1, episode: 4, at: FUTURE } })];
+
+			await mirrorWatchedEverywhere([{ tmdb_id: 1, media_type: 'tv', episode: null }]);
+
+			const written = pushed.A[0].shared_episode!;
+			expect(written.season).toBeUndefined();
+			expect(written.at > FUTURE).toBe(true);
+		});
+
+		it('does not write a list that already says the same', async () => {
+			getItemByTmdbId.mockResolvedValue(makeItem({ id: 7, tmdb_id: 1, media_type: 'tv' }));
+			listCollections.mockResolvedValue([coll('A')]);
+			state.A = [tv(1, { shared_episode: { season: 1, episode: 4, at: T1 } })];
+
+			await mirrorWatchedEverywhere([
+				{ tmdb_id: 1, media_type: 'tv', episode: { season: 1, episode: 4 } }
+			]);
+
+			expect(syncCollectionItems).not.toHaveBeenCalled();
+		});
+
+		it('from a shared list: sets the queue row and the OTHER lists, not the one just written', async () => {
+			getItemByTmdbId.mockResolvedValue(makeItem({ id: 7, tmdb_id: 1, media_type: 'tv' }));
+			listCollections.mockResolvedValue([coll('A'), coll('B')]);
+			state.B = [tv(1)];
+
+			await mirrorWatchedEverywhere(
+				[{ tmdb_id: 1, media_type: 'tv', episode: { season: 2, episode: 2 } }],
+				{ exceptCollectionId: 'A' }
+			);
+
+			expect(setEpisodeProgress).toHaveBeenCalledWith(7, 2, 2);
+			expect(pushed.A).toBeUndefined();
+			expect(pushed.B[0].shared_episode).toMatchObject({ season: 2, episode: 2 });
+		});
+
+		it('a season ticked on another list clears the place it sat in, on this one too', async () => {
+			getItemByTmdbId.mockResolvedValue(
+				makeItem({ id: 7, tmdb_id: 1, media_type: 'tv', watched_seasons: [2] })
+			);
+			listCollections.mockResolvedValue([coll('B')]);
+			state.B = [tv(1, { shared_episode: { season: 2, episode: 3, at: T2 } })];
+
+			await mirrorWatchedEverywhere([{ tmdb_id: 1, media_type: 'tv', seasons: [2] }]);
+
+			expect(pushed.B[0].shared_seasons?.seasons).toEqual([2]);
+			expect(pushed.B[0].shared_episode!.season).toBeUndefined();
+			expect(pushed.B[0].shared_episode!.at > T2).toBe(true);
+		});
+	});
+
+	describe('reconcileWatched', () => {
+		let pushed: Record<string, CollectionItem[]>;
+
+		beforeEach(() => {
+			for (const m of [
+				getAll,
+				setEpisodeProgress,
+				getMeta,
+				deleteMeta,
+				isSyncEnabled,
+				syncCollectionItems
+			])
+				m.mockReset();
+			isSyncEnabled.mockResolvedValue(true);
+			getMeta.mockResolvedValue(undefined);
+			deleteMeta.mockResolvedValue(undefined);
+			pushed = {};
+			syncCollectionItems.mockImplementation(
+				async (
+					id: string,
+					_dek: unknown,
+					current: CollectionItem[],
+					mutate: (m: CollectionItem[]) => CollectionItem[]
+				) => {
+					pushed[id] = mutate(current);
+					return pushed[id];
+				}
+			);
+		});
+
+		const loaded = (id: string, ...items: CollectionItem[]) => ({
+			collection: coll(id) as unknown as SharedCollection,
+			items
+		});
+
+		it("another member's step reaches the queue, with the list's stamp", async () => {
+			getAll.mockResolvedValue([makeItem({ id: 7, tmdb_id: 1, media_type: 'tv' })]);
+
+			const changed = await reconcileWatched([
+				loaded('A', tv(1, { shared_episode: { season: 1, episode: 3, at: T2 } }))
+			]);
+
+			expect(changed).toBe(true);
+			expect(setEpisodeProgress).toHaveBeenCalledWith(7, 1, 3, T2);
+		});
+
+		it('another member stepping back to none clears the queue’s place', async () => {
+			getAll.mockResolvedValue([
+				makeItem({
+					id: 7,
+					tmdb_id: 1,
+					media_type: 'tv',
+					current_season: 1,
+					current_episode: 3,
+					current_episode_at: T1
+				})
+			]);
+
+			await reconcileWatched([loaded('A', tv(1, { shared_episode: { at: T2 } }))]);
+
+			expect(setEpisodeProgress).toHaveBeenCalledWith(7, null, null, T2);
+		});
+
+		it('a step made in the queue that never reached a list is pushed to it', async () => {
+			getAll.mockResolvedValue([
+				makeItem({
+					id: 7,
+					tmdb_id: 1,
+					media_type: 'tv',
+					current_season: 1,
+					current_episode: 6,
+					current_episode_at: T2
+				})
+			]);
+
+			const changed = await reconcileWatched([
+				loaded('A', tv(1, { shared_episode: { season: 1, episode: 2, at: T1 } }))
+			]);
+
+			expect(changed).toBe(false);
+			expect(pushed.A[0].shared_episode).toEqual({ season: 1, episode: 6, at: T2 });
+		});
+
+		it('a place saved before it had a stamp is dated by its row’s last edit', async () => {
+			getAll.mockResolvedValue([
+				makeItem({
+					id: 7,
+					tmdb_id: 1,
+					media_type: 'tv',
+					current_season: 1,
+					current_episode: 6,
+					updated_at: T2
+				})
+			]);
+
+			await reconcileWatched([loaded('A', tv(1))]);
+
+			expect(pushed.A[0].shared_episode).toEqual({ season: 1, episode: 6, at: T2 });
+		});
+
+		it('writes nothing when everything already agrees', async () => {
+			getAll.mockResolvedValue([
+				makeItem({
+					id: 7,
+					tmdb_id: 1,
+					media_type: 'tv',
+					current_season: 1,
+					current_episode: 6,
+					current_episode_at: T2
+				})
+			]);
+
+			const changed = await reconcileWatched([
+				loaded('A', tv(1, { shared_episode: { season: 1, episode: 6, at: T2 } }))
+			]);
+
+			expect(changed).toBe(false);
+			expect(setEpisodeProgress).not.toHaveBeenCalled();
+			expect(syncCollectionItems).not.toHaveBeenCalled();
+		});
+
+		it('does not overwrite a newer place that reached the list since it was loaded', async () => {
+			getAll.mockResolvedValue([
+				makeItem({
+					id: 7,
+					tmdb_id: 1,
+					media_type: 'tv',
+					current_season: 1,
+					current_episode: 6,
+					current_episode_at: T2
+				})
+			]);
+			syncCollectionItems.mockImplementation(
+				async (
+					id: string,
+					_dek: unknown,
+					_current: CollectionItem[],
+					mutate: (m: CollectionItem[]) => CollectionItem[]
+				) => {
+					pushed[id] = mutate([tv(1, { shared_episode: { season: 1, episode: 9, at: T3 } })]);
+					return pushed[id];
+				}
+			);
+
+			await reconcileWatched([
+				loaded('A', tv(1, { shared_episode: { season: 1, episode: 2, at: T1 } }))
+			]);
+
+			expect(pushed.A[0].shared_episode).toEqual({ season: 1, episode: 9, at: T3 });
+		});
 	});
 });

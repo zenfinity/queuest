@@ -322,6 +322,7 @@ function parseBackupItem(raw: unknown): BackupItem | null {
 	const currentSeason = coerceNumber(item.current_season, 1000);
 	const currentEpisode = coerceNumber(item.current_episode, 10000);
 	const watchedSeasonsAt = validateIsoDate(item.watched_seasons_at);
+	const currentEpisodeAt = validateIsoDate(item.current_episode_at);
 
 	const cast = Array.isArray(item.cast)
 		? item.cast
@@ -354,6 +355,7 @@ function parseBackupItem(raw: unknown): BackupItem | null {
 		...(currentSeason && currentEpisode
 			? { current_season: currentSeason, current_episode: currentEpisode }
 			: {}),
+		...(currentEpisodeAt ? { current_episode_at: currentEpisodeAt } : {}),
 		updated_at: validateIsoDate(item.updated_at) ?? undefined,
 		deleted_at: validateIsoDate(item.deleted_at),
 		release: parseRelease(item.release),
@@ -381,6 +383,9 @@ function parseBackupItem(raw: unknown): BackupItem | null {
 			: {}),
 		...(parseSharedSeasons(item.shared_seasons)
 			? { shared_seasons: parseSharedSeasons(item.shared_seasons) }
+			: {}),
+		...(parseSharedEpisode(item.shared_episode)
+			? { shared_episode: parseSharedEpisode(item.shared_episode) }
 			: {}),
 		...(typeof item.added_by_account_id === 'string' && ACCOUNT_ID_RE.test(item.added_by_account_id)
 			? { added_by_account_id: item.added_by_account_id }
@@ -470,6 +475,26 @@ function parseSharedSeasons(raw: unknown): { seasons: number[]; at: string } | u
 		.sort((a, b) => a - b)
 		.slice(0, 100);
 	return { seasons, at };
+}
+
+/**
+ * Validates a list-wide place inside a season (#134): a stamp, and either a
+ * season and episode that are both positive whole numbers or neither (cleared).
+ * One of the two without the other can't be read, so it is dropped; the entry
+ * with no valid `at` couldn't be merged, so it is too.
+ */
+function parseSharedEpisode(
+	raw: unknown
+): { season?: number; episode?: number; at: string } | undefined {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+	const entry = raw as Record<string, unknown>;
+	const at = validateIsoDate(entry.at);
+	if (!at) return undefined;
+	const season = coerceNumber(entry.season, 1000);
+	const episode = coerceNumber(entry.episode, 10000);
+	if (season && episode) return { season, episode, at };
+	if (entry.season == null && entry.episode == null) return { at };
+	return undefined;
 }
 
 /** Validates a list-wide watched state (#342): a boolean and the time it was set. */

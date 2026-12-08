@@ -17,6 +17,7 @@ import {
 	loadCollectionItems,
 	toggleCollectionWatched,
 	setCollectionSeasons,
+	setCollectionEpisode,
 	setCollectionWatchedMany,
 	setCollectionWatchState,
 	removeItemsFromSharedCollection,
@@ -455,6 +456,41 @@ describe('promoteCollection', () => {
 		expect(blob[0]).not.toHaveProperty('watched_seasons_at');
 	});
 
+	it("turns the queue row's place inside a season into the list's own (#134)", async () => {
+		const items = await seedLocal([{ tmdb_id: 42, queue_tag: 'Date night' }]);
+		const { setEpisodeProgress, getAll } = await dbMod();
+		await setEpisodeProgress(items[0].id, 2, 4);
+		const stamped = (await getAll())[0];
+		expect(stamped.current_episode_at).toBeDefined();
+
+		const { mock, seeded } = stubPromoteFetch();
+		vi.stubGlobal('fetch', mock);
+		const created = await promoteCollection('Date night', await getAll(), noop);
+
+		const { items: blob } = await decryptSeeded(seeded()!, created!.wrappedKey);
+		// The pair and its stamp are the row's own; the list gets one value, one stamp.
+		expect(blob[0]).not.toHaveProperty('current_season');
+		expect(blob[0]).not.toHaveProperty('current_episode');
+		expect(blob[0]).not.toHaveProperty('current_episode_at');
+		expect((blob[0] as { shared_episode?: unknown }).shared_episode).toEqual({
+			season: 2,
+			episode: 4,
+			at: stamped.current_episode_at
+		});
+	});
+
+	it('writes no place for a row that has none (#134)', async () => {
+		await seedLocal([{ tmdb_id: 43, queue_tag: 'Date night' }]);
+		const { getAll } = await dbMod();
+
+		const { mock, seeded } = stubPromoteFetch();
+		vi.stubGlobal('fetch', mock);
+		const created = await promoteCollection('Date night', await getAll(), noop);
+
+		const { items: blob } = await decryptSeeded(seeded()!, created!.wrappedKey);
+		expect(blob[0]).not.toHaveProperty('shared_episode');
+	});
+
 	// #155: toCollectionItem() carries every WatchlistItem field through via
 	// object spread rather than an explicit allowlist, so a personal-queue
 	// note should survive promotion with zero extra plumbing. This guards
@@ -769,6 +805,85 @@ describe('loadCollectionItems / toggleCollectionWatched', () => {
 				.shared_seasons;
 			expect(written.seasons).toEqual([]);
 			expect(written.at > '2026-08-01T00:00:00.000Z').toBe(true);
+		});
+	});
+
+	describe('setCollectionEpisode (#134)', () => {
+		const T0 = '2026-08-01T00:00:00.000Z';
+		type Row = { shared_episode?: { season?: number; episode?: number; at: string } };
+
+		it('writes the list-wide place, stamped after the one it replaces', async () => {
+			const seeded = seedItem(11);
+			(seeded as Record<string, unknown>).shared_episode = { season: 1, episode: 2, at: T0 };
+			const { mock, stored } = stubViewFetch([seeded]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			const result = await setCollectionEpisode(
+				collection(),
+				items,
+				items[0],
+				{ season: 1, episode: 3 },
+				noop
+			);
+
+			const written = (stored()[0] as Row).shared_episode!;
+			expect([written.season, written.episode]).toEqual([1, 3]);
+			expect(written.at > T0).toBe(true);
+			expect(result![0].shared_episode).toEqual(written);
+		});
+
+		it('keeps a stamped "no place" when it is cleared, so stepping back wins a merge', async () => {
+			const seeded = seedItem(12);
+			(seeded as Record<string, unknown>).shared_episode = { season: 1, episode: 1, at: T0 };
+			const { mock, stored } = stubViewFetch([seeded]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			await setCollectionEpisode(collection(), items, items[0], null, noop);
+
+			const written = (stored()[0] as Row).shared_episode!;
+			expect(written.season).toBeUndefined();
+			expect(written.episode).toBeUndefined();
+			expect(written.at > T0).toBe(true);
+		});
+
+		it('leaves the stamp alone when the list already says the same', async () => {
+			const seeded = seedItem(13);
+			(seeded as Record<string, unknown>).shared_episode = { season: 2, episode: 5, at: T0 };
+			const { mock, stored } = stubViewFetch([seeded]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			await setCollectionEpisode(collection(), items, items[0], { season: 2, episode: 5 }, noop);
+
+			expect((stored()[0] as Row).shared_episode).toEqual({ season: 2, episode: 5, at: T0 });
+		});
+
+		it('is cleared with the season it sits in when that season is ticked', async () => {
+			const seeded = seedItem(15);
+			(seeded as Record<string, unknown>).shared_episode = { season: 2, episode: 3, at: T0 };
+			const { mock, stored } = stubViewFetch([seeded]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			await setCollectionSeasons(collection(), items, items[0], [2], noop);
+
+			const written = (stored()[0] as Row).shared_episode!;
+			expect(written.season).toBeUndefined();
+			expect(written.at > T0).toBe(true);
+		});
+
+		it('is kept when a different season is ticked', async () => {
+			const seeded = seedItem(16);
+			(seeded as Record<string, unknown>).shared_episode = { season: 2, episode: 3, at: T0 };
+			const { mock, stored } = stubViewFetch([seeded]);
+			vi.stubGlobal('fetch', mock);
+
+			const { items } = await loadCollectionItems(collection(), noop);
+			await setCollectionSeasons(collection(), items, items[0], [1], noop);
+
+			expect((stored()[0] as Row).shared_episode).toEqual({ season: 2, episode: 3, at: T0 });
 		});
 	});
 
@@ -1556,7 +1671,7 @@ describe('the activity log (#344)', () => {
 
 		await toggleCollectionWatched(collection(), items, items[0], true, noop);
 
-		expect(stub.format()).toBe('5');
+		expect(stub.format()).toBe('6');
 		expect(stub.payload().activity).toMatchObject([
 			{
 				kind: 'watched',
@@ -1637,6 +1752,20 @@ describe('the activity log (#344)', () => {
 		await setCollectionItemNote(collection(), items, items[0], 'worth it', noop);
 
 		expect(stub.payload().activity ?? []).toEqual([]);
+	});
+
+	it('a step through a season is not activity: a place is not an entry (#134)', async () => {
+		const { setCollectionEpisode } = await import('./collection-actions');
+		const stub = stubLogFetch({ items: [row(5)] });
+		vi.stubGlobal('fetch', stub.mock);
+		const { items } = await loadCollectionItems(collection(), noop);
+
+		await setCollectionEpisode(collection(), items, items[0], { season: 1, episode: 2 }, noop);
+
+		expect(stub.payload().activity ?? []).toEqual([]);
+		expect(
+			(stub.payload().items[0] as { shared_episode?: { episode?: number } }).shared_episode?.episode
+		).toBe(2);
 	});
 
 	it('renaming a shared list and deleting it go in your own log, not the list’s', async () => {

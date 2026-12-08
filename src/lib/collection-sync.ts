@@ -16,7 +16,8 @@ import {
 	type WatchlistItem,
 	type SeasonWatchEntry,
 	type SharedWatchEntry,
-	type SharedSeasonsEntry
+	type SharedSeasonsEntry,
+	type SharedEpisodeEntry
 } from './types';
 import { apiFetch } from './api-fetch';
 import { parseBackupItemPublic, type BackupItem } from './app-state';
@@ -105,6 +106,29 @@ export function sharedSeasonsWin(a: SharedSeasonsEntry, b: SharedSeasonsEntry): 
 	return a.at > b.at || (a.at === b.at && fewerSeasons(a.seasons, b.seasons));
 }
 
+/**
+ * True when `a` beats `b`: the later stamp, or on a tie, no position over a
+ * position (stepping back or finishing a season sticks), then the earlier
+ * place, so every client picks the same.
+ */
+export function sharedEpisodeWins(a: SharedEpisodeEntry, b: SharedEpisodeEntry): boolean {
+	if (a.at !== b.at) return a.at > b.at;
+	const aHas = a.season !== undefined && a.episode !== undefined;
+	const bHas = b.season !== undefined && b.episode !== undefined;
+	if (aHas !== bHas) return !aHas;
+	if (!aHas) return false;
+	return a.season !== b.season ? a.season! < b.season! : a.episode! < b.episode!;
+}
+
+export function mergeSharedEpisode(
+	local: SharedEpisodeEntry | undefined,
+	remote: SharedEpisodeEntry | undefined
+): SharedEpisodeEntry | undefined {
+	if (!local) return remote;
+	if (!remote) return local;
+	return sharedEpisodeWins(remote, local) ? remote : local;
+}
+
 export function mergeSharedWatch(
 	local: SharedWatchEntry | undefined,
 	remote: SharedWatchEntry | undefined
@@ -177,6 +201,68 @@ export function sharedSeasonList(item: SharedFields): number[] {
 	return effectiveSharedSeasons(item)?.seasons ?? [];
 }
 
+/** An item's list-wide place inside a season (#134), or null for none. Unlike
+ * watched and seasons there is nothing older to derive it from: a list from
+ * before it existed simply has no position. Read it only through here, and judge
+ * whether it is *usable* with `episodeProgress` (progress.ts), which ignores a
+ * place inside a season that has since been ticked. */
+export function sharedEpisodePosition(
+	item: Pick<WatchlistItem, 'shared_episode'>
+): { season: number; episode: number } | null {
+	const e = item.shared_episode;
+	return e && e.season !== undefined && e.episode !== undefined
+		? { season: e.season, episode: e.episode }
+		: null;
+}
+
+/**
+ * What an item reads as to the code that shows a queue row's position
+ * (`episodeProgress`, `remainingRuntime`, the card chip): its list-wide place in
+ * place of whatever `current_season` / `current_episode` it may carry from a
+ * queue row it was copied from.
+ */
+export function sharedEpisodeView(item: Pick<WatchlistItem, 'shared_episode'>): {
+	current_season: number | null;
+	current_episode: number | null;
+} {
+	const p = sharedEpisodePosition(item);
+	return { current_season: p?.season ?? null, current_episode: p?.episode ?? null };
+}
+
+/** The fields a new queue row takes from a shared item's place inside a season
+ * (#134), with the list's stamp, so the row agrees with the list from the moment
+ * it exists. Empty when the list has no place. */
+export function queueEpisodeFromShared(
+	item: Pick<WatchlistItem, 'shared_episode'>
+): Pick<WatchlistItem, 'current_season' | 'current_episode' | 'current_episode_at'> {
+	const p = sharedEpisodePosition(item);
+	return p && item.shared_episode
+		? {
+				current_season: p.season,
+				current_episode: p.episode,
+				current_episode_at: item.shared_episode.at
+			}
+		: {};
+}
+
+/**
+ * The write that goes with ticking seasons: a place inside a season that has
+ * just been ticked has nothing left to keep (#134), so it is cleared in the same
+ * write, the way `updateShowProgress` does for the queue's.
+ * Empty when there is no such place, so nothing is written for the ordinary case.
+ */
+export function clearTickedEpisode(
+	item: Pick<WatchlistItem, 'shared_episode'>,
+	seasons: number[],
+	at: string
+): { shared_episode?: SharedEpisodeEntry } {
+	const p = sharedEpisodePosition(item);
+	// After the place it clears, so it can't lose to it on a stamp that is older.
+	return p && seasons.includes(p.season)
+		? { shared_episode: { at: stampAfter(item.shared_episode?.at, at) } }
+		: {};
+}
+
 type MergeCandidate = BackupItem;
 
 /**
@@ -211,6 +297,7 @@ export function mergeCollectionItem(
 	const season_watch = mergeCollectionSeasonWatch(local.season_watch, remote.season_watch);
 	const shared_watch = mergeSharedWatch(local.shared_watch, remote.shared_watch);
 	const shared_seasons = mergeSharedSeasons(local.shared_seasons, remote.shared_seasons);
+	const shared_episode = mergeSharedEpisode(local.shared_episode, remote.shared_episode);
 	const added_by_account_id = local.added_by_account_id ?? remote.added_by_account_id ?? null;
 
 	return {
@@ -222,6 +309,7 @@ export function mergeCollectionItem(
 		...(season_watch ? { season_watch } : {}),
 		...(shared_watch ? { shared_watch } : {}),
 		...(shared_seasons ? { shared_seasons } : {}),
+		...(shared_episode ? { shared_episode } : {}),
 		added_by_account_id
 	};
 }
@@ -344,8 +432,9 @@ interface PulledCollectionBlob {
  * 3: `shared_watch` / `shared_seasons` on items (#342).
  * 4: `activity`, the list's activity log, beside `items` and `ballots` (#344).
  * 5: `undoes` on an activity entry, naming the entry an undo reversed (#345).
+ * 6: `shared_episode` on items, the list's place inside a season (#134).
  */
-export const COLLECTION_FORMAT = 5;
+export const COLLECTION_FORMAT = 6;
 
 /**
  * The server refused a write because the list has moved to a newer blob format
