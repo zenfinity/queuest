@@ -68,7 +68,7 @@ Can't agree on what to watch? Everyone can **rank their top 5 picks**, and Queue
 ### Sync and privacy
 
 - 🔐 **End-to-end encrypted sync** — opt in and your queue follows you across devices. Encrypted client-side under a passphrase-derived key that never reaches the server; the server stores only ciphertext it cannot read. Includes a printed recovery code, because a forgotten passphrase is otherwise unrecoverable by design.
-- 🔒 **Encrypted export / import** — AES-GCM + PBKDF2 via Web Crypto. Restores queue, preferences, view settings, and list colors completely. Shared lists aren't included — see below.
+- 🔒 **Encrypted export / import** — AES-GCM + PBKDF2 via Web Crypto. Restores queue, preferences, view settings, and list colors completely. Shared lists aren't included — see below. Settings shows when you last backed up from this device, and once your queue holds something worth losing (20 titles, or anything you've watched) and you've never made a backup here, the queue page offers one reminder, which stays dismissed.
 
 ### Shared lists
 

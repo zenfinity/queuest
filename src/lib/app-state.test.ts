@@ -840,6 +840,14 @@ describe('hints (#289)', () => {
 		});
 	});
 
+	it('keeps the backup nudge’s state, which is how a dismissal follows the account (#258)', () => {
+		const result = deserializeAppState({
+			items: [],
+			prefs: { hints: { backup: { usedAt: '2026-12-02T00:00:00.000Z' } } }
+		});
+		expect(result.prefs?.hints).toEqual({ backup: { usedAt: '2026-12-02T00:00:00.000Z' } });
+	});
+
 	it('drops an id outside the known hint set', () => {
 		const result = deserializeAppState({
 			items: [],

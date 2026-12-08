@@ -53,3 +53,23 @@ export function describeLastBackup(
 	const years = Math.floor(days / 365);
 	return { text: years === 1 ? '1 year ago' : `${years} years ago`, stale };
 }
+
+/** A queue this big is worth a backup file. The other way in is any watched
+ * history: a handful of titles you have already seen is still something you
+ * built up. */
+export const NUDGE_MIN_TITLES = 20;
+
+/**
+ * Whether to raise the one-time "back this up" nudge (#258): this device has
+ * never downloaded a backup, and the queue holds enough that losing it would
+ * hurt. Whether it was dismissed before is the caller's (it lives in the synced
+ * hint state), and a backup that has gone stale is the amber line in Settings,
+ * not another nudge: this is a one-time prompt, not a nag.
+ */
+export function backupNudgeDue(input: {
+	items: readonly { watched_at?: string | null }[];
+	lastExport: string | null;
+}): boolean {
+	if (input.lastExport) return false;
+	return input.items.length >= NUDGE_MIN_TITLES || input.items.some((i) => Boolean(i.watched_at));
+}

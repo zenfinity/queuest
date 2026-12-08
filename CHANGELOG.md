@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.68.0] — 2026-12-08
+
+### feat: a one-time nudge to back up, once there's something worth losing (#258)
+
+1.59.0 put the "last backup" line and the "What if I lose access?" explainer in Settings, and held back the option that needed a threshold and a dismiss state. This is it: a single, dismissible reminder at the top of the queue.
+
+- **When it shows:** this device has never made a backup, and the queue has **20 or more titles, or any watched history**, whichever comes first. A queue with a few unwatched titles in it is left alone.
+- **What it says depends on whether you sync.** Without sync: your titles live only in this browser, clearing site data or losing the device would lose them, and a backup file is the only other copy. With sync: the queue is encrypted in your account, but if you lose your passphrase *and* your recovery code nobody can get it back, not even us, and a backup file depends on neither.
+- **"Back up now"** goes straight to the Export section in Settings (`/settings#export`). Making a backup is what ends it: the reason it showed is gone.
+- **Dismissing it is permanent, and follows your account.** It's kept with the other hint state (`sq:hints`), which syncs, so closing it on your phone doesn't bring it back on your laptop. No new storage key, so the key partition test is unchanged.
+- **It never stacks.** It waits behind the first-visit budget callout and the cancellation alert and takes their place once they're out of the way, and it doesn't appear until the app knows whether sync is on, so you never see the wrong wording flash.
+
+Not done: re-nudging when a backup goes stale. The amber line in Settings already says that, and a reminder that comes back is the kind that gets ignored. An older build that re-pushes your synced state can drop the dismissal; the worst case is seeing the nudge once more.
+
+Tests: the rule (under and over the threshold, watched history, a backup made, a stale backup), the `backup` hint surviving the synced-state round trip, and e2e: left alone when small, appearing with history and with the right wording with and without sync, waiting behind the budget callout, dismissal surviving a reload, and the link through to a real export that ends it.
+
 ## [1.67.0] — 2026-12-03
 
 ### feat: Undo from the activity log (#345)
