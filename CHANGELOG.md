@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.69.0] — 2026-12-08
+
+### qol: a list's title bar no longer repeats "N hidden" (#356)
+
+A list's title bar ended with `· 11 hidden`, and the open list already says the same thing with the breakdown ("9 watched hidden · 2 caught up hidden"), so the bar's copy added nothing and, on a phone, took room from the list's name (a shared list's was left a few characters wide). It's gone from the title bar of both personal and shared lists, collapsed or open. The title count and the runtime are as they were.
+
+The note inside the list is unchanged, and so is what it reveals when tapped. The queue page is untouched too: its count line has no collapsing pane, so the note there is the only place that count appears.
+
+Tests: the hidden-titles e2e now asserts the header never says "hidden", for a personal list and a shared one, while the in-pane note still appears and still shows the titles.
+
 ## [1.68.0] — 2026-12-08
 
 ### feat: a one-time nudge to back up, once there's something worth losing (#258)

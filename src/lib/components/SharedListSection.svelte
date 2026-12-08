@@ -1032,7 +1032,7 @@
 				<span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
 					{visibleItems.length} title{visibleItems.length === 1 ? '' : 's'}{visibleItems.length > 0
 						? ` · ~${hms(remainingMins)}`
-						: ''}{hiddenTotal(hiddenTitles) > 0 ? ` · ${hiddenTotal(hiddenTitles)} hidden` : ''}
+						: ''}
 				</span>
 			{/if}
 		</button>
