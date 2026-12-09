@@ -22,7 +22,7 @@ import {
 	setCollectionWatchState,
 	removeItemsFromSharedCollection,
 	markSharedInLibrary,
-	setCollectionItemNote,
+	setCollectionInLibrary,
 	renameSharedCollection,
 	setSharedCollectionColor,
 	addItemsToSharedCollection,
@@ -947,50 +947,6 @@ describe('loadCollectionItems / toggleCollectionWatched', () => {
 			).toBe(false);
 		});
 	});
-
-	it('sets the shared note and pushes it to the blob', async () => {
-		const { mock, stored } = stubViewFetch([seedItem(7)]);
-		vi.stubGlobal('fetch', mock);
-
-		const { items } = await loadCollectionItems(collection(), noop);
-		const result = await setCollectionItemNote(
-			collection(),
-			items,
-			items[0],
-			'watch after the kids are asleep',
-			noop
-		);
-
-		expect(result![0].notes).toBe('watch after the kids are asleep');
-		expect((stored()[0] as { notes: string }).notes).toBe('watch after the kids are asleep');
-	});
-
-	// Regression guard: notes falls under mergeCollectionItem's plain LWW
-	// bucket (unlike `watch`, which is merged per-account and exempt from
-	// LWW), so a note edit that doesn't advance updated_at could lose to a
-	// stale timestamp on the next merge.
-	it('advances updated_at when setting a note, unlike toggling watched', async () => {
-		const seeded = seedItem(8);
-		const { mock } = stubViewFetch([seeded]);
-		vi.stubGlobal('fetch', mock);
-
-		const { items } = await loadCollectionItems(collection(), noop);
-		const result = await setCollectionItemNote(collection(), items, items[0], 'a note', noop);
-
-		expect(result![0].updated_at).not.toBe(seeded.updated_at);
-	});
-
-	it('clears a note by passing null', async () => {
-		const seeded = seedItem(9);
-		seeded.notes = 'old note';
-		const { mock } = stubViewFetch([seeded]);
-		vi.stubGlobal('fetch', mock);
-
-		const { items } = await loadCollectionItems(collection(), noop);
-		const result = await setCollectionItemNote(collection(), items, items[0], null, noop);
-
-		expect(result![0].notes).toBeUndefined();
-	});
 });
 
 describe('renameSharedCollection', () => {
@@ -1744,12 +1700,12 @@ describe('the activity log (#344)', () => {
 		]);
 	});
 
-	it('a note or an "on my server" mark is not activity', async () => {
+	it('an "on my server" mark is not activity', async () => {
 		const stub = stubLogFetch({ items: [row(5)] });
 		vi.stubGlobal('fetch', stub.mock);
 		const { items } = await loadCollectionItems(collection(), noop);
 
-		await setCollectionItemNote(collection(), items, items[0], 'worth it', noop);
+		await setCollectionInLibrary(collection(), items, items[0], ALICE, true, noop);
 
 		expect(stub.payload().activity ?? []).toEqual([]);
 	});

@@ -7,7 +7,6 @@
 	import { trapFocus } from '$lib/focus-trap';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { NOTE_MAX_LENGTH } from '$lib/db';
 
 	// Structural subset shared by WatchlistItem (queue) and SearchResult (add) —
 	// both satisfy this without adapting, since Svelte/TS typing is structural.
@@ -32,7 +31,9 @@
 		release?: ReleaseInfo | null;
 		seasons?: SeasonSummary[];
 		watched_seasons?: number[];
-		// The episode position of a personal-queue show (#134), "S3 E4".
+		// Where you are inside a season (#134), "S3 E4": a queue show's own place,
+		// or a shared item's list-wide one, which the caller resolves for it
+		// (sharedEpisodeView) rather than this panel reading shared_episode.
 		current_season?: number | null;
 		current_episode?: number | null;
 		added_at?: string;
@@ -42,7 +43,6 @@
 		 * caller-precomputed via activeQueueTags(item), same convention as
 		 * addedByEmail/addedByColor below. */
 		activeQueueTags?: string[];
-		notes?: string;
 		in_library_at?: string | null;
 		/** Shared lists only: other members who have this on their media
 		 * server (display names, e.g. emails), so everyone on the list can
@@ -68,16 +68,15 @@
 		activeSharedCollectionIds = [],
 		sharedListColors = {},
 		onChooseLists,
-		onSetNote,
 		onSetInLibrary
 	}: {
 		item: DetailPanelItem;
 		budgetHours: number;
 		showSeasons: boolean;
 		onToggleSeason?: (seasonNumber: number) => void;
-		// Personal queue only (#134): + (watched another episode) or − (take one back) on
-		// a season. Omitted for shared-list and add-page items, whose progress is
-		// season-level, so their season rows have no stepper.
+		// #134: + (watched another episode) or − (take one back) on a season. Omitted
+		// where there is no signed-in user to step for (the add page; a shared list
+		// viewed signed out), so those season rows have no stepper.
 		onStepEpisode?: (seasonNumber: number, delta: 1 | -1) => void;
 		onClose: () => void;
 		footer: Snippet<[DetailPanelItem]>;
@@ -91,16 +90,14 @@
 		// Opens the focused Choose List dialog (ChooseListDialog.svelte) for
 		// this item — this panel only displays current membership, it
 		// doesn't mutate it directly. Rendering the List section at all is
-		// gated on this being provided — add/+page.svelte's and
-		// SharedListSection's DetailPanel usages pass neither this nor the
-		// display props, so their List section simply doesn't render, same
-		// as before (#274 PR2 / #294-drag Choose List dialog).
+		// gated on this being provided — add/+page.svelte's DetailPanel usage
+		// passes neither this nor the display props, so its List section
+		// doesn't render. The queue, the Lists page and shared lists pass them
+		// (a shared list only when it was opened with a list context)
+		// (#274 PR2 / #294-drag Choose List dialog).
 		onChooseLists?: () => void;
-		// Omitted entirely for a shared item the viewer doesn't own (#155/#236)
-		// — the note still renders, read-only, from item.notes.
-		onSetNote?: (notes: string | null) => Promise<void>;
-		// Personal queue only — marks the title as on the user's own media
-		// server. Omitted (section hidden) for shared-list and add-page items.
+		// Marks the title as on the user's own media server. Omitted (section
+		// hidden) for add-page items; a shared list passes it for a signed-in member.
 		onSetInLibrary?: (inLibrary: boolean) => Promise<void>;
 	} = $props();
 
@@ -120,8 +117,6 @@
 	let overviewExpanded = $state(false);
 	let posterExpanded = $state(false);
 	let releasePopupOpen = $state(false);
-	let noteDraft = $state('');
-	let noteBusy = $state(false);
 	let libraryBusy = $state(false);
 
 	async function toggleInLibrary(e: Event) {
@@ -179,20 +174,7 @@
 		overviewExpanded = false;
 		posterExpanded = false;
 		releasePopupOpen = false;
-		noteDraft = item.notes ?? '';
 	});
-
-	async function saveNote() {
-		if (!onSetNote) return;
-		const trimmed = noteDraft.trim();
-		if (trimmed === (item.notes ?? '')) return;
-		noteBusy = true;
-		try {
-			await onSetNote(trimmed || null);
-		} finally {
-			noteBusy = false;
-		}
-	}
 
 	function close() {
 		onClose();
@@ -432,36 +414,6 @@
 					<span aria-hidden="true">📀</span>
 					On {item.inLibraryElsewhere.join(', ')}'s media server
 				</p>
-			{/if}
-
-			<!-- Notes (#155) — editable when onSetNote is provided (personal queue,
-			     or the owner of a shared list); otherwise a read-only view of
-			     whatever note the owner already saved, if any. -->
-			{#if onSetNote || item.notes}
-				<div>
-					<span
-						class="text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400"
-					>
-						Notes
-					</span>
-					{#if onSetNote}
-						<textarea
-							bind:value={noteDraft}
-							onblur={saveNote}
-							disabled={noteBusy}
-							maxlength={NOTE_MAX_LENGTH}
-							placeholder="Add a note…"
-							rows="3"
-							class="mt-1 w-full resize-none rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs text-gray-700 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-orange-500 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200"
-						></textarea>
-					{:else if item.notes}
-						<p
-							class="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-gray-600 dark:text-gray-400"
-						>
-							{item.notes}
-						</p>
-					{/if}
-				</div>
 			{/if}
 
 			<!-- Overview -->

@@ -233,7 +233,6 @@
 		>
 			{item.media_type === 'movie' ? '🎬' : '📺'}
 		</span>
-		{#if item.notes}<span class="shrink-0 text-xs leading-none" title="Has a note">📝</span>{/if}
 		{#if item.in_library_at}<span class="shrink-0 text-xs leading-none" title={libraryTitle}
 				>📀</span
 			>{/if}

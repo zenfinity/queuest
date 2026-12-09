@@ -95,7 +95,7 @@ export interface WatchlistItem {
 	director_id?: number | null; // TMDB person id for director, for an IMDb link (#180); movies only
 	creator?: string | null; // TV show creator(s) — not linkable: a joined string of possibly several names, see #180
 	imdb_id?: string | null; // e.g. "tt0111161" — from TMDB external_ids, for a "View on IMDb" link
-	notes?: string; // free-text note (#155); on a shared item, one note for the whole list, owner-editable only (UI-enforced, see setCollectionItemNote)
+	notes?: string; // free-text note (#155). No UI reads or writes it since v1.74.0 (#366); still carried through sync, backup and shared lists so a saved note isn't lost
 	// When the user marked this title as available on their own media server
 	// (Jellyfin/Plex/etc.) — a timestamp rather than a boolean so the detail
 	// panel can say when. Manual for now; unset/null means "not marked".

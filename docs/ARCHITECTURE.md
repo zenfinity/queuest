@@ -53,7 +53,7 @@ Draw this line before designing any feature that adds a column or an endpoint.
 
 **Plaintext on the server** (D1): account email; a hash of the auth key; collection **names** (deliberately, so an invite preview can say what you're being invited to before you hold the key); who is a member of what and their role; invite hashes, expiry and claim/revoke state; each blob's version, key generation, minimum writer format and timestamps; plan/entitlement columns; the `deleted_at` of a deleted list; failure counters (class name and a daily count only, no user or list ids).
 
-**Ciphertext only**: your queue; every item in a shared list; ballots; each member's watched marks, season progress and media-server marks; notes; list membership of titles; the activity logs (your own, and each shared list's: who did what, and the titles' names). The server stores `blob` as an opaque string and checks only its size.
+**Ciphertext only**: your queue; every item in a shared list; ballots; each member's watched marks, season progress and media-server marks; notes (no screen shows or edits them since 1.74.0, #366, but the field is still carried through sync, backup and shared lists); list membership of titles; the activity logs (your own, and each shared list's: who did what, and the titles' names). The server stores `blob` as an opaque string and checks only its size.
 
 **Consequence for writes.** Because the server cannot read a blob, it cannot tell a removal from an edit. Rules like "only the owner may remove a title" are enforced by what the UI offers, not by the server. If you need a server-enforced rule, it has to be expressed in terms of plaintext columns (membership, role, version, format), the way the format guard in section 6 is.
 
