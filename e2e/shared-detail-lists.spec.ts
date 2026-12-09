@@ -34,13 +34,17 @@ test('from a shared list you can put a title that is not in your queue into one 
 	await expect(shared.getByRole('button', { name: `Toggle ${a}`, exact: true })).toBeVisible();
 
 	// Take it out of your queue entirely, so it now lives only on the shared list.
+	// Remove is scoped to where the panel is open: on the Lists page it would only
+	// take the title off its list, so this is done from the queue.
+	await page.goto('/app');
 	await page
-		.getByText('Detail Title')
+		.getByRole('button', { name: 'View details for Detail Title' })
+		.or(page.getByRole('button', { name: 'Detail Title', exact: true }))
 		.first()
-		.click({ position: { x: 4, y: 4 } });
-	await page.getByRole('button', { name: 'Delete from queue…' }).click();
-	await page.getByRole('button', { name: 'Confirm: delete from queue' }).click();
-	await expect(page.getByRole('button', { name: 'Confirm: delete from queue' })).not.toBeVisible();
+		.click();
+	await page.getByRole('button', { name: '✕ Remove' }).click();
+	await expect(page.getByText('Detail Title')).toHaveCount(0);
+	await page.goto('/lists');
 
 	// Open it from the shared list: the panel has a List section.
 	await shared.getByRole('button', { name: `Toggle ${a}`, exact: true }).click();
