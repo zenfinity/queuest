@@ -65,11 +65,15 @@ export interface WatchlistItem {
 	// meaningful while that season exists, isn't ticked, and 1 <= episode < its
 	// episode_count; anything else is read as no progress (`episodeProgress` in
 	// progress.ts), so a stale value left behind by a sync or a refreshed season list
-	// is harmless. It has no stamp of its own: it rides the row's `updated_at`, so
-	// in a sync merge the newer row's position wins (the issue's "most recent, not
-	// the maximum").
+	// is harmless.
 	current_season?: number | null;
 	current_episode?: number | null;
+	// When that position last changed, including being cleared (a season ticked,
+	// or stepped back to none), so "newest wins" can compare a queue row against a
+	// shared list's position (`shared_episode`) and one device's copy against
+	// another's. Absent on rows from before it existed and on any row an older
+	// build re-saved — absent always means "older than any stamp".
+	current_episode_at?: string;
 	updated_at?: string; // last-write-wins sync timestamp; optional for pre-v3 rows until backfilled
 	deleted_at?: string | null; // soft-delete tombstone; set by removeItem, never surfaced in getAll()
 	sort_order?: number; // custom "Rank" sort position (#216); lower sorts first, need not be contiguous
@@ -138,6 +142,12 @@ export interface WatchlistItem {
 	// the complete list of watched seasons, newest `at` wins whole, so clearing a
 	// season sticks. Read it through effectiveSharedSeasons.
 	shared_seasons?: SharedSeasonsEntry;
+	// The list-wide place inside a season (#134), "S3 E4": the same idea for the
+	// queue's `current_season` / `current_episode`. Newest `at` wins whole, and
+	// "none" is a stamped value too, so stepping back or finishing a season sticks.
+	// Read it through effectiveSharedEpisode. A shared item never carries the
+	// queue's own pair: toCollectionItem turns it into this.
+	shared_episode?: SharedEpisodeEntry;
 	// Which account originally added this title. Attribution, not edit
 	// tracking — kept stable across merges rather than following whichever
 	// side wins the field-group LWW.
@@ -159,6 +169,14 @@ export interface SharedWatchEntry {
 /** A shared item's list-wide season progress — see `shared_seasons`. */
 export interface SharedSeasonsEntry {
 	seasons: number[];
+	at: string;
+}
+
+/** A shared item's list-wide place inside a season — see `shared_episode`.
+ * `season` and `episode` are both set, or both absent for "no position". */
+export interface SharedEpisodeEntry {
+	season?: number;
+	episode?: number;
 	at: string;
 }
 

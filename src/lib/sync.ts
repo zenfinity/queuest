@@ -247,18 +247,15 @@ export async function restoreSyncState(): Promise<void> {
 // whichever side has the newer updated_at wins every field *except*
 // watched_seasons (unions — monotonic and conflict-free — until both sides
 // carry a stamp, see mergeSeasons), the watched state (its own stamp, see
-// mergeWatchedState) and queue_tags (its own per-key LWW-element-set, since
+// mergeWatchedState), the episode position (#134, its own stamp, see
+// mergeEpisode) and queue_tags (its own per-key LWW-element-set, since
 // unlike watched_seasons a list membership has to be removable — see
 // mergeQueueTags).
 //
 // (The originating issue's merge table lists per-field LWW groups —
 // watched_at/current_season/current_episode, queue_tag/title,
 // TMDB-derived — down to individual fields. Folding every other field into one
-// "newer wins" bundle is equivalent for the fields that need no more, and simpler.
-// That includes the episode position (#134): `current_season` / `current_episode`
-// ride the winning row, so the device that moved last decides where you are, and a
-// position left stale by the other side's season ticks is ignored when read, see
-// `episodeProgress`.)
+// "newer wins" bundle is equivalent for the fields that need no more, and simpler.)
 
 type LocalItem = WatchlistItem;
 type MergeCandidate = Omit<WatchlistItem, 'id'> & { id?: number };
@@ -353,6 +350,38 @@ function mergeSeasons(
 	return { watched_seasons: union, ...(at ? { watched_seasons_at: at } : {}) };
 }
 
+type EpisodeFields = Pick<
+	WatchlistItem,
+	'current_season' | 'current_episode' | 'current_episode_at'
+>;
+
+/**
+ * The episode position (#134). When both copies carry a `current_episode_at` and
+ * they differ, the newer stamp's position wins, so a step on one device isn't
+ * lost to an unrelated edit (a tag, a note) that happened to be saved later on
+ * another. Otherwise, including whenever either side has no stamp, the row's
+ * overall winner decides, as it did before the stamp existed. The stamp travels
+ * with its value, and a cleared position keeps its stamp: that is what lets
+ * "stepped back to none" win. A position left stale by the other side's season
+ * ticks needs no handling here, since it is ignored when read, see
+ * `episodeProgress`.
+ */
+function mergeEpisode(
+	local: EpisodeFields,
+	remote: EpisodeFields,
+	winner: EpisodeFields
+): EpisodeFields {
+	const l = local.current_episode_at;
+	const r = remote.current_episode_at;
+	const source = l && r && l !== r ? (r > l ? remote : local) : winner;
+	return {
+		...(source.current_season != null && source.current_episode != null
+			? { current_season: source.current_season, current_episode: source.current_episode }
+			: {}),
+		...(source.current_episode_at ? { current_episode_at: source.current_episode_at } : {})
+	};
+}
+
 function mergeOne(local: LocalItem | undefined, remote: BackupItem | undefined): MergeCandidate {
 	if (!local) return { ...(remote as BackupItem) };
 	if (!remote) return { ...local };
@@ -371,6 +400,9 @@ function mergeOne(local: LocalItem | undefined, remote: BackupItem | undefined):
 	const {
 		watched_state_at: _stateAt,
 		watched_seasons_at: _seasonsAt,
+		current_season: _season,
+		current_episode: _episode,
+		current_episode_at: _episodeAt,
 		...rest
 	} = winner as MergeCandidate;
 	return {
@@ -379,6 +411,7 @@ function mergeOne(local: LocalItem | undefined, remote: BackupItem | undefined):
 		added_at,
 		...mergeWatchedState(local, remote, winner),
 		...mergeSeasons(local, remote),
+		...mergeEpisode(local, remote, winner),
 		// Always the per-key merge below, never winner's raw value — a tag
 		// change must survive independently of which side wins everything else.
 		queue_tags: mergeQueueTags(local.queue_tags, remote.queue_tags)

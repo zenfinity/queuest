@@ -13,6 +13,7 @@ import type { SortKey, ServiceFilterKey } from './queue-controls.svelte';
 import {
 	effectiveSharedSeasons,
 	effectiveSharedWatch,
+	queueEpisodeFromShared,
 	type CollectionItem
 } from './collection-sync';
 import { isConstraintError } from './http';
@@ -219,7 +220,7 @@ let stepping: Promise<void> = Promise.resolve();
 
 /**
  * One tap of + or − on a season's episode count (#134). Setting or clearing the
- * position is a plain local edit. Reaching the last episode is not an episode
+ * position is a local edit that is then mirrored to your shared lists. Reaching the last episode is not an episode
  * edit at all but a season tick, so it goes through `toggleSeasonProgress`: that is
  * what logs it, mirrors it to your shared lists and clears the position, the same
  * as ticking the chip by hand.
@@ -256,9 +257,14 @@ async function applyEpisodeStep(
 			await toggleSeasonProgress(current, step.season, deps);
 			return;
 		}
-		if (step.kind === 'clear') await setEpisodeProgress(current.id, null, null);
-		else await setEpisodeProgress(current.id, step.season, step.episode);
+		const episode = step.kind === 'clear' ? null : { season: step.season, episode: step.episode };
+		await setEpisodeProgress(current.id, episode?.season ?? null, episode?.episode ?? null);
 		await reloadQueue(deps);
+		// The same place on every shared list that has the title (#134), as a
+		// watched change is (#337). Not awaited: network work, silent on failure.
+		void mirrorWatchedEverywhere([
+			{ tmdb_id: current.tmdb_id, media_type: current.media_type, episode }
+		]);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not update episode progress.');
 	}
@@ -802,6 +808,10 @@ export async function addCollectionItemToQueue(
 			season_watch: _seasonWatch,
 			shared_watch: _sharedWatch,
 			shared_seasons: _sharedSeasons,
+			shared_episode: _sharedEpisode,
+			current_season: _currentSeason,
+			current_episode: _currentEpisode,
+			current_episode_at: _currentEpisodeAt,
 			added_by_account_id: _addedBy,
 			queue_tags: _tags,
 			added_at: _addedAt,
@@ -813,7 +823,8 @@ export async function addCollectionItemToQueue(
 		const payload = {
 			...rest,
 			watched_seasons: seasons ? [...seasons.seasons] : [],
-			...(seasons ? { watched_seasons_at: seasons.at } : {})
+			...(seasons ? { watched_seasons_at: seasons.at } : {}),
+			...queueEpisodeFromShared(item)
 		};
 		let id: number | null = null;
 		try {

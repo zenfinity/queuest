@@ -860,6 +860,7 @@ export async function updateShowProgress(
 		if (item.current_season != null && watchedSeasons.includes(item.current_season)) {
 			delete item.current_season;
 			delete item.current_episode;
+			item.current_episode_at = at ?? now;
 		}
 	});
 }
@@ -874,19 +875,24 @@ export async function updateShowProgress(
 export async function setEpisodeProgress(
 	id: number,
 	season: number | null,
-	episode: number | null
+	episode: number | null,
+	/** When this position was set, if not now: one taken from a shared list
+	 * carries that list's stamp, so nobody re-wins by copying (#134). */
+	at?: string
 ): Promise<void> {
-	return mutateItem(id, (item) => {
+	return mutateItem(id, (item, now) => {
 		if (season == null || episode == null) {
 			// Nothing to clear: skip the write, so a no-op doesn't win a sync.
 			if (item.current_season == null && item.current_episode == null) return false;
 			delete item.current_season;
 			delete item.current_episode;
+			item.current_episode_at = at ?? now;
 			return;
 		}
 		if (item.current_season === season && item.current_episode === episode) return false;
 		item.current_season = season;
 		item.current_episode = episode;
+		item.current_episode_at = at ?? now;
 	});
 }
 

@@ -341,6 +341,31 @@ describe('stepEpisodeProgress (#134)', () => {
 		expect(setEpisodeProgress).toHaveBeenCalledWith(4, null, null);
 	});
 
+	it('a step is mirrored to the shared lists with the title, and so is stepping back to none', async () => {
+		const { deps } = makeDeps();
+		setEpisodeProgress.mockResolvedValue(undefined);
+		getAll.mockResolvedValue([show()]);
+
+		await stepEpisodeProgress(show(), 1, 1, deps);
+		expect(mirrorWatchedEverywhere).toHaveBeenLastCalledWith([
+			{ tmdb_id: 100, media_type: 'tv', episode: { season: 1, episode: 1 } }
+		]);
+
+		await stepEpisodeProgress(show({ current_season: 1, current_episode: 1 }), 1, -1, deps);
+		expect(mirrorWatchedEverywhere).toHaveBeenLastCalledWith([
+			{ tmdb_id: 100, media_type: 'tv', episode: null }
+		]);
+	});
+
+	it('a step that failed to save is not mirrored', async () => {
+		const { deps } = makeDeps();
+		setEpisodeProgress.mockRejectedValue(new Error('disk full'));
+
+		await stepEpisodeProgress(show(), 1, 1, deps);
+
+		expect(mirrorWatchedEverywhere).not.toHaveBeenCalled();
+	});
+
 	it('+ on the last episode but one ticks the season, the way tapping its chip does', async () => {
 		const { deps } = makeDeps();
 		updateShowProgress.mockResolvedValue(undefined);
@@ -1380,6 +1405,50 @@ describe('addCollectionItemToQueue', () => {
 		);
 		await addCollectionItemToQueue(makeCollectionItem(), deps);
 		expect(setWatched).not.toHaveBeenCalled();
+	});
+
+	it('seeds the new queue row from the list’s place inside a season, with its stamp (#134)', async () => {
+		const { deps } = makeDeps();
+		const collectionItem = makeCollectionItem({
+			tmdb_id: 44,
+			media_type: 'tv',
+			// A pair left on the item by an older build's share is not the list's: ignored.
+			current_season: 9,
+			current_episode: 9,
+			current_episode_at: '2026-01-01T00:00:00.000Z',
+			shared_episode: { season: 2, episode: 4, at: '2026-01-03T00:00:00.000Z' }
+		});
+		addItem.mockResolvedValue({ id: 9 });
+		getAll.mockResolvedValue([]);
+
+		await addCollectionItemToQueue(collectionItem, deps);
+
+		const passed = addItem.mock.calls[0][0];
+		expect(passed.current_season).toBe(2);
+		expect(passed.current_episode).toBe(4);
+		expect(passed.current_episode_at).toBe('2026-01-03T00:00:00.000Z');
+		expect(passed).not.toHaveProperty('shared_episode');
+	});
+
+	it('takes no place from a list that has none, not even a stale pair on the item (#134)', async () => {
+		const { deps } = makeDeps();
+		addItem.mockResolvedValue({ id: 9 });
+		getAll.mockResolvedValue([]);
+
+		await addCollectionItemToQueue(
+			makeCollectionItem({
+				media_type: 'tv',
+				current_season: 9,
+				current_episode: 9,
+				shared_episode: { at: '2026-01-03T00:00:00.000Z' }
+			}),
+			deps
+		);
+
+		const passed = addItem.mock.calls[0][0];
+		expect(passed).not.toHaveProperty('current_season');
+		expect(passed).not.toHaveProperty('current_episode');
+		expect(passed).not.toHaveProperty('current_episode_at');
 	});
 
 	it('starts from nothing when the list has no progress', async () => {

@@ -127,8 +127,10 @@ test('the same stepper is in the detail panel on the Lists page', async ({ page 
 	await plus(page, 2).click();
 	await plus(page, 2).click();
 	await expect(panel(page).getByText('E2 of 8')).toBeVisible();
-	// The card behind it follows.
+	// The card behind it follows, and so does the list's own time left in its header:
+	// 12 hours, less 2 of season 2's 8 episodes (6 hours), an hour and a half.
 	await expect(card.getByRole('button', { name: 'S2 E2' })).toBeVisible();
+	await expect(card).toContainText('~10h 30m');
 });
 
 test('your place follows you to another device', async ({ browser }) => {

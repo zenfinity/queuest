@@ -21,6 +21,7 @@
 	import {
 		effectiveSharedWatch,
 		sharedSeasonList,
+		sharedEpisodeView,
 		type CollectionItem
 	} from '$lib/collection-sync';
 	import type { SharedListContext } from '$lib/shared-list-context';
@@ -749,6 +750,9 @@
 				id: -1,
 				watched_at: watched?.watched ? watched.at : null,
 				watched_seasons: sharedSeasonList(item),
+				...sharedEpisodeView(item),
+				// With the list's stamp, so putting it on another list carries the same one.
+				...(item.shared_episode ? { current_episode_at: item.shared_episode.at } : {}),
 				in_library_at: account.id ? (item.in_library?.[account.id] ?? null) : null,
 				queue_tags: undefined
 			};

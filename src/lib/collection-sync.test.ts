@@ -17,6 +17,11 @@ import {
 	COLLECTION_FORMAT,
 	mergeSharedWatch,
 	mergeSharedSeasons,
+	mergeSharedEpisode,
+	sharedEpisodePosition,
+	sharedEpisodeView,
+	queueEpisodeFromShared,
+	clearTickedEpisode,
 	effectiveSharedWatch,
 	effectiveSharedSeasons,
 	isSharedWatched,
@@ -712,8 +717,8 @@ describe('mergeCollectionSeasonWatch (#329)', () => {
 		expect(merged.season_watch?.[BOB]?.seasons).toEqual([2]);
 	});
 
-	it('this build writes format 5, which is what makes older builds refuse the list (#345)', () => {
-		expect(COLLECTION_FORMAT).toBe(5);
+	it('this build writes format 6, which is what makes older builds refuse the list (#134)', () => {
+		expect(COLLECTION_FORMAT).toBe(6);
 	});
 });
 
@@ -1063,7 +1068,7 @@ describe('activity log (#344)', () => {
 		);
 
 		expect(server.puts).toBe(1);
-		expect(server.lastFormat).toBe('5');
+		expect(server.lastFormat).toBe('6');
 		expect(seen(written(server))).toEqual([`added:tv:5:${ALICE}`]);
 		expect(written(server)[0].title).toBe('Severance');
 	});
@@ -1256,5 +1261,120 @@ describe('activity log (#344)', () => {
 			vi.fn(async () => pulledResponse([item()], dek, 3))
 		);
 		expect((await fetchCollectionState(COLL, dek)).activity).toEqual([]);
+	});
+});
+
+describe('list-wide place inside a season (#134)', () => {
+	const T1 = '2026-08-01T00:00:00.000Z';
+	const T2 = '2026-08-02T00:00:00.000Z';
+
+	describe('mergeSharedEpisode', () => {
+		it('the newer stamp wins whole, in either direction', () => {
+			const older = { season: 1, episode: 7, at: T1 };
+			const newer = { season: 2, episode: 2, at: T2 };
+			expect(mergeSharedEpisode(older, newer)).toEqual(newer);
+			expect(mergeSharedEpisode(newer, older)).toEqual(newer);
+		});
+
+		it('"no place" is a value too: a newer one beats a stale place, so stepping back sticks', () => {
+			const place = { season: 1, episode: 7, at: T1 };
+			const cleared = { at: T2 };
+			expect(mergeSharedEpisode(place, cleared)).toEqual(cleared);
+			expect(mergeSharedEpisode(cleared, place)).toEqual(cleared);
+		});
+
+		it('on a tie, no place wins, then the earlier place, whichever side is local', () => {
+			const cleared = { at: T1 };
+			const s1e3 = { season: 1, episode: 3, at: T1 };
+			const s1e5 = { season: 1, episode: 5, at: T1 };
+			const s2e1 = { season: 2, episode: 1, at: T1 };
+			expect(mergeSharedEpisode(s1e3, cleared)).toEqual(cleared);
+			expect(mergeSharedEpisode(cleared, s1e3)).toEqual(cleared);
+			expect(mergeSharedEpisode(s1e5, s1e3)).toEqual(s1e3);
+			expect(mergeSharedEpisode(s1e3, s1e5)).toEqual(s1e3);
+			expect(mergeSharedEpisode(s2e1, s1e5)).toEqual(s1e5);
+			expect(mergeSharedEpisode(s1e5, s2e1)).toEqual(s1e5);
+		});
+
+		it('takes whichever side has one, and nothing from nothing', () => {
+			const e = { season: 1, episode: 2, at: T1 };
+			expect(mergeSharedEpisode(undefined, e)).toEqual(e);
+			expect(mergeSharedEpisode(e, undefined)).toEqual(e);
+			expect(mergeSharedEpisode(undefined, undefined)).toBeUndefined();
+		});
+	});
+
+	describe('mergeCollectionItem', () => {
+		it('merges it on its own stamp, whichever side has the newer row', () => {
+			const stepped = item({
+				media_type: 'tv',
+				updated_at: T1,
+				shared_episode: { season: 1, episode: 6, at: T2 }
+			});
+			// The other member edited the note afterwards: a newer row, an older place.
+			const edited = item({
+				media_type: 'tv',
+				updated_at: T2,
+				title: 'Renamed',
+				shared_episode: { season: 1, episode: 2, at: T1 }
+			});
+			const merged = mergeCollectionItem(stepped, edited);
+			expect(merged.title).toBe('Renamed');
+			expect(merged.shared_episode).toEqual({ season: 1, episode: 6, at: T2 });
+			expect(mergeCollectionItem(edited, stepped).shared_episode).toEqual(merged.shared_episode);
+		});
+
+		it('keeps it when only one side has it, and leaves it off when neither does', () => {
+			const withPlace = item({ shared_episode: { season: 1, episode: 2, at: T1 } });
+			expect(mergeCollectionItem(withPlace, item()).shared_episode).toEqual(
+				withPlace.shared_episode
+			);
+			expect('shared_episode' in mergeCollectionItem(item(), item())).toBe(false);
+		});
+	});
+
+	describe('readers', () => {
+		it('sharedEpisodePosition is the place, or null for none or for no entry', () => {
+			expect(sharedEpisodePosition({ shared_episode: { season: 2, episode: 4, at: T1 } })).toEqual({
+				season: 2,
+				episode: 4
+			});
+			expect(sharedEpisodePosition({ shared_episode: { at: T1 } })).toBeNull();
+			expect(sharedEpisodePosition({})).toBeNull();
+		});
+
+		it('sharedEpisodeView reads as the queue row’s pair, null for none', () => {
+			expect(sharedEpisodeView({ shared_episode: { season: 2, episode: 4, at: T1 } })).toEqual({
+				current_season: 2,
+				current_episode: 4
+			});
+			expect(sharedEpisodeView({})).toEqual({ current_season: null, current_episode: null });
+		});
+
+		it('queueEpisodeFromShared gives a new queue row the place with the list’s stamp', () => {
+			expect(queueEpisodeFromShared({ shared_episode: { season: 2, episode: 4, at: T1 } })).toEqual(
+				{ current_season: 2, current_episode: 4, current_episode_at: T1 }
+			);
+			expect(queueEpisodeFromShared({ shared_episode: { at: T1 } })).toEqual({});
+			expect(queueEpisodeFromShared({})).toEqual({});
+		});
+	});
+
+	describe('clearTickedEpisode', () => {
+		it('clears the place of a season that is ticked, stamped after the place it clears', () => {
+			const item = { shared_episode: { season: 2, episode: 4, at: T2 } };
+			// Even with an older stamp than the place: it must not lose to it.
+			const patch = clearTickedEpisode(item, [1, 2], T1);
+			expect(patch.shared_episode!.season).toBeUndefined();
+			expect(patch.shared_episode!.at > T2).toBe(true);
+		});
+
+		it('writes nothing for another season, or when there is no place', () => {
+			expect(
+				clearTickedEpisode({ shared_episode: { season: 2, episode: 4, at: T1 } }, [1], T2)
+			).toEqual({});
+			expect(clearTickedEpisode({ shared_episode: { at: T1 } }, [1, 2], T2)).toEqual({});
+			expect(clearTickedEpisode({}, [1, 2], T2)).toEqual({});
+		});
 	});
 });
