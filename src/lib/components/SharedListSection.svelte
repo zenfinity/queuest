@@ -37,7 +37,6 @@
 		setCollectionEpisode,
 		setCollectionInLibrary,
 		removeItemFromSharedCollection,
-		setCollectionItemNote,
 		setMyBallot,
 		type SharedCollection,
 		type CollectionMember
@@ -462,11 +461,6 @@
 				detailItem = result.find((i) => itemKey(i) === itemKey(item)) ?? detailItem;
 			}
 		}
-	}
-
-	async function setNoteAction(item: CollectionItem, notes: string | null) {
-		const result = await setCollectionItemNote(collection, items, item, notes, noop);
-		if (result) items = result;
 	}
 
 	// ── Ranked voting (#210) ──────────────────────────────────────────────
@@ -1144,7 +1138,6 @@
 		onToggleSeason={myUserId ? (n) => toggleSeason(di, n) : undefined}
 		onStepEpisode={myUserId ? (n, delta) => stepEpisodeAction(di, n, delta) : undefined}
 		onClose={() => (detailItem = null)}
-		onSetNote={collection.role === 'owner' ? (notes) => setNoteAction(di, notes) : undefined}
 		onSetInLibrary={myUserId ? (inLibrary) => setInLibraryAction(di, inLibrary) : undefined}
 	>
 		{#snippet footer()}

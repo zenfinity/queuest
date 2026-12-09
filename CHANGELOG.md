@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.74.0] — 2026-12-08
+
+### chore: notes come off the screen (#366)
+
+Notes on a title (added in 1.3.1, #155) can no longer be seen or edited: the Notes section in a title's detail panel and the 📝 on its card are gone, on your queue, your lists and shared lists. They went unused, and they were the one part of the panel that differed by who you were (on a shared list only the owner could edit one), which got in the way of making the panel the same everywhere.
+
+**Nothing already written is deleted.** A note you saved is still stored, still syncs between your devices, and still goes with a backup or into a shared list; the app just has no place to show or change it. Whether to bring notes back or remove them for good is tracked in #366, since dropping the field would silently erase any note that exists.
+
+Details: removed the panel section and its `onSetNote` prop, `setItemNote`, `setCollectionItemNote` and the two card badges. The field, its parse, the sync and shared-list merge, `collapseNotes`, and the note carried when a list is shared or kept as a personal list are untouched. Also corrected three comments in `DetailPanel.svelte` that 1.73.0 left stale (the stepper and the list props are no longer queue-only).
+
+Tests: the shared-note tests are removed with the function; the tests that a note survives an import, merging duplicate rows, keeping a list as a personal one and undoing a removal are kept, and are now what guards the carry-through. The "not activity" test now uses an "on my server" mark, which is what it was really about.
+
 ## [1.73.0] — 2026-12-08
 
 ### feat: episode progress on shared lists, and in step with your queue (#134)

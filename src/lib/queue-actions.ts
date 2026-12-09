@@ -29,7 +29,6 @@ import {
 	setQueueTag,
 	addQueueTag,
 	removeQueueTag,
-	setNote,
 	setInLibrary,
 	setSortOrder,
 	setTagRank,
@@ -632,22 +631,6 @@ export async function clearItemCollections(
 		await reloadQueue(deps);
 	} catch (e) {
 		deps.setError(e instanceof Error ? e.message : 'Could not clear lists.');
-	} finally {
-		deps.setBusy(item.id, false);
-	}
-}
-
-export async function setItemNote(
-	item: WatchlistItem,
-	notes: string | null,
-	deps: QueueActionDeps
-): Promise<void> {
-	deps.setBusy(item.id, true);
-	try {
-		await setNote(item.id, notes);
-		await reloadQueue(deps);
-	} catch (e) {
-		deps.setError(e instanceof Error ? e.message : 'Could not save that note.');
 	} finally {
 		deps.setBusy(item.id, false);
 	}

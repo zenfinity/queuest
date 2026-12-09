@@ -638,10 +638,13 @@ export async function getItemByTmdbId(
 	});
 }
 
-/** Character cap for a personal note (#155) — generous but bounded, same
- * enforcement point as the other free-text-ish fields (see parseBackupItem). */
+/** Character cap for a note (#155) — generous but bounded, same enforcement
+ * point as the other free-text-ish fields (see parseBackupItem). */
 export const NOTE_MAX_LENGTH = 2000;
 
+/** No screen edits a note since v1.74.0 (#366); this stays for the one code
+ * path that still carries a list's note into the queue (keepTitlesAsPersonalList)
+ * and so a note saved earlier can still be cleared or replaced programmatically. */
 export async function setNote(id: number, notes: string | null): Promise<void> {
 	return mutateItem(id, (item) => {
 		item.notes = notes ? notes.slice(0, NOTE_MAX_LENGTH) : undefined;
