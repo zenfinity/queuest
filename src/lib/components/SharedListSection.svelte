@@ -43,13 +43,14 @@
 	} from '$lib/collection-actions';
 	import {
 		MAX_BALLOT_SIZE,
-		effectiveSharedWatch,
 		isSharedWatched,
 		sharedSeasonList,
-		sharedEpisodeView,
 		type CollectionItem,
 		type BallotEntry
 	} from '$lib/collection-sync';
+	import { sharedViewId, sharedAsQueueItem } from '$lib/shared-view';
+	import DetailWatchedButton from './DetailWatchedButton.svelte';
+	import DetailRemoveButton from './DetailRemoveButton.svelte';
 	import { bordaTally } from '$lib/ranking';
 	import { memberColor } from '$lib/queue-colors';
 	import { getSyncStatus } from '$lib/sync';
@@ -145,15 +146,6 @@
 	let lastViewed: string | undefined = $state(undefined);
 	let detailItem: CollectionItem | null = $state(null);
 
-	// DetailPanel keys its internal UI state (busy, season-toggle chips, the
-	// release popup) off `item.id`, which a CollectionItem doesn't have — its
-	// identity is tmdb_id+media_type. This id only needs to be stable and
-	// collision-free against real personal-queue ids (all positive), never
-	// persisted, so a negative encoding of tmdb_id+media_type is enough.
-	function syntheticId(item: CollectionItem): number {
-		return -(item.tmdb_id * 2 + (item.media_type === 'tv' ? 1 : 0)) - 1;
-	}
-
 	const noop = { setBusy: () => {}, setError: (e: string) => (error = e) };
 
 	function memberLabel(userId: string | null): string {
@@ -191,31 +183,14 @@
 	function listSeasons(item: CollectionItem): number[] {
 		return sharedSeasonList(item);
 	}
-	function watchedAtOf(item: CollectionItem): string | null {
-		const w = effectiveSharedWatch(item);
-		return w?.watched ? w.at : null;
-	}
-	// The item as the watched helpers read a title (caught-up.ts): its details,
-	// with the list's watched state and seasons in place of a queue row's own.
+	// The item as the watched helpers read a title (caught-up.ts) and the runtime
+	// sums read a row: its details, with the list's watched state, seasons and
+	// place in place of a queue row's own (shared-view.ts).
 	function watchView(item: CollectionItem) {
-		return {
-			...item,
-			watched_at: watchedAtOf(item),
-			watched_seasons: listSeasons(item),
-			...sharedEpisodeView(item)
-		};
+		return sharedAsQueueItem(item);
 	}
-
-	// remainingRuntime is typed for the full WatchlistItem but only reads
-	// media_type/seasons/runtime_minutes/watched_seasons and the place inside a
-	// season (#134) — all present on a CollectionItem too (see the type comment on
-	// collection-sync.ts), the place as the list's own, not a queue row's.
 	function rt(item: CollectionItem): number {
-		return remainingRuntime({
-			...item,
-			watched_seasons: listSeasons(item),
-			...sharedEpisodeView(item)
-		} as unknown as Parameters<typeof remainingRuntime>[0]);
+		return remainingRuntime(sharedAsQueueItem(item));
 	}
 
 	async function load() {
@@ -368,7 +343,7 @@
 	let selectMode = $state(false);
 	let selectedViewIds = new SvelteSet<number>();
 	let bulkBusy = $state(false);
-	let selectedItems = $derived(items.filter((i) => selectedViewIds.has(syntheticId(i))));
+	let selectedItems = $derived(items.filter((i) => selectedViewIds.has(sharedViewId(i))));
 
 	function exitSelect() {
 		selectMode = false;
@@ -597,28 +572,23 @@
 	// is any member's (the 📀 reads "on a list member's media server") — and
 	// `byViewId` maps a view callback's item back to the real CollectionItem.
 	function toViewItem(item: CollectionItem): WatchlistItem {
-		return {
-			...item,
-			id: syntheticId(item),
-			watched_at: watchedAtOf(item),
-			watched_seasons: listSeasons(item),
-			...sharedEpisodeView(item),
-			in_library_at: Object.values(item.in_library ?? {})[0] ?? null
-		};
+		return sharedAsQueueItem(item, {
+			inLibraryAt: Object.values(item.in_library ?? {})[0] ?? null
+		});
 	}
 	let viewItems = $derived(visibleItems.map(toViewItem));
 	let chipsByViewId = $derived(
 		new Map<number, ItemChips>(
-			chipsFor ? visibleItems.map((item) => [syntheticId(item), chipsFor(item)]) : []
+			chipsFor ? visibleItems.map((item) => [sharedViewId(item), chipsFor(item)]) : []
 		)
 	);
-	let byViewId = $derived(new Map(items.map((i) => [syntheticId(i), i])));
+	let byViewId = $derived(new Map(items.map((i) => [sharedViewId(i), i])));
 	// Which items have an action in flight, as the views' numeric ids.
 	let busyIds = $derived(
 		new Set(
 			[togglingKey, removingKey]
 				.filter(Boolean)
-				.flatMap((k) => items.filter((i) => itemKey(i) === k).map(syntheticId))
+				.flatMap((k) => items.filter((i) => itemKey(i) === k).map(sharedViewId))
 		)
 	);
 
@@ -1116,15 +1086,12 @@
 	{@const di = items.find((i) => itemKey(i) === itemKey(opened)) ?? opened}
 	<DetailPanel
 		item={{
-			...di,
-			id: syntheticId(di),
-			watched_seasons: listSeasons(di),
-			...sharedEpisodeView(di),
+			// Mine, here: the checkbox is the viewer's own mark, unlike a card's 📀.
+			...sharedAsQueueItem(di, { inLibraryAt: inLibraryForMe(di) }),
 			addedByEmail: di.added_by_account_id
 				? (members.find((m) => m.userId === di.added_by_account_id)?.email ?? 'A member')
 				: null,
 			addedByColor: addedByColor(di),
-			in_library_at: inLibraryForMe(di),
 			inLibraryElsewhere: inLibraryElsewhere(di),
 			activeQueueTags: listContext?.membershipOf(di).personal
 		}}
@@ -1153,36 +1120,27 @@
 			>
 				{rankOf(di) ? `★ #${rankOf(di)}` : '☆ Rank'}
 			</button>
-			<button
-				class="flex-1 rounded-lg py-2 text-sm font-medium transition-colors
-					{watchStateOf(di, isWatched(di), listSeasons(di)) !== 'none'
-					? 'bg-teal-100 text-teal-700 hover:bg-teal-200 dark:bg-teal-900/40 dark:text-teal-400 dark:hover:bg-teal-900/60'
-					: 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'}"
-				disabled={togglingKey === itemKey(di)}
+			<DetailWatchedButton
+				active={watchStateOf(di, isWatched(di), listSeasons(di)) !== 'none'}
+				label={watchButtonLabel(watchView(di), 'detail')}
 				title={watchButtonTitle(watchView(di))}
+				disabled={togglingKey === itemKey(di)}
 				onclick={async () => {
 					await toggleWatched(di);
 					detailItem = items.find((i) => itemKey(i) === itemKey(di)) ?? null;
 				}}
-			>
-				{watchButtonLabel(watchView(di), 'detail')}
-			</button>
+			/>
 			{#if collection.role === 'owner'}
 				{@const key = itemKey(di)}
-				<button
-					class="rounded-lg px-4 py-2 text-sm font-medium transition-colors disabled:opacity-40 {removeArmedKey ===
-					key
-						? 'bg-red-600 text-white hover:bg-red-700'
-						: 'bg-gray-100 text-red-500 hover:bg-red-100 dark:bg-gray-800 dark:hover:bg-red-900/50'}"
+				<DetailRemoveButton
+					armed={removeArmedKey === key}
 					disabled={removingKey === key}
 					onclick={async () => {
 						const wasArmed = removeArmedKey === key;
 						await removeItemAction(di);
 						if (wasArmed) detailItem = null;
 					}}
-				>
-					{removeArmedKey === key ? 'Confirm remove' : '✕ Remove'}
-				</button>
+				/>
 			{/if}
 		{/snippet}
 	</DetailPanel>

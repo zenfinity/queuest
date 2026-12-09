@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.75.0] — 2026-12-08
+
+### feat: one details panel on your queue, your lists and shared lists
+
+The panel that opens when you tap a title was assembled separately on the queue, on the Lists page and on a shared list, and had drifted: a control added to one (the episode stepper, the media-server check) had to be remembered on the others, and **Remove** was a different button with different wording on each. It is now one panel with the same sections everywhere, and one Remove.
+
+- **Remove looks the same everywhere** (✕ Remove) and takes the title off the place you opened it: your queue, that list, or that shared list. A list is a curated subset of your queue, so leaving a list never touches the queue, and the label doesn't need to say so. A shared list is the one place that still asks first (a second tap, "Confirm remove"), since it removes the title for every member; that is still owner-only.
+- **On the Lists page, the panel's two removals are now one.** "✕ Remove from _list_" is now just ✕ Remove, and "Delete from queue…" is gone from there: to delete a title from your queue entirely, remove it from the queue. The ✕ on a card in a list is unchanged.
+- **The other buttons match too.** Watched / Unwatch / Caught up is one button, drawn the same on all three. The shared list's Rank button stays, since only a shared list ranks.
+
+Nothing about your data changes. Remove on a shared list looks a little different (grey with red on hover, like the other two, rather than red text).
+
+Details: `src/lib/shared-view.ts` is the one adapter that shows a shared item as a queue row (the id, the list's watched state, seasons and place, and the stamp for it); it replaces five inline copies in `SharedListSection` and the Lists page. `QueueDetail.svelte` is the panel for the queue and for a personal list, taking only what Remove does from the page, and `DetailWatchedButton` / `DetailRemoveButton` are the footer buttons all three share. `docs/ARCHITECTURE.md` has a checklist entry for each.
+
+Tests: `shared-view.test.ts` (the id, the list's state over a copied row's own, the stamp, the media-server mark left to the caller), and a new `e2e/detail-panel-parity.spec.ts`: the same sections on the queue, on a personal list and on a shared list (the stepper, the media-server check, Choose lists, Watched, Remove, no notes, no second removal, Rank on the shared one only), and that Remove takes a title off only the surface it is on. `shared-detail-lists.spec.ts` took a title out of the queue with the Lists page's old "Delete from queue…"; it now does it from the queue.
+
 ## [1.74.0] — 2026-12-08
 
 ### chore: notes come off the screen (#366)

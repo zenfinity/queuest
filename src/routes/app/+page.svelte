@@ -11,7 +11,6 @@
 		toggleWatched,
 		removeQueueItem,
 		toggleSeasonProgress,
-		stepEpisodeProgress,
 		listCollections,
 		sortByField,
 		filterByService,
@@ -21,7 +20,6 @@
 		clearItemCollections,
 		bulkAddToCollection,
 		bulkClearCollections,
-		setItemInLibrary,
 		reorderItems,
 		snapshotSortOrderLocally,
 		moveItemToEdge,
@@ -30,7 +28,7 @@
 		type QueueActionDeps,
 		type ItemChips
 	} from '$lib/queue-actions';
-	import { hiddenByState, watchButtonLabel, watchButtonTitle, watchState } from '$lib/caught-up';
+	import { hiddenByState, watchState } from '$lib/caught-up';
 	import { refreshCaughtUpReleases } from '$lib/release-refresh';
 	import { startDragSession, type DragAction } from '$lib/drag-session.svelte';
 	import { TMDB_IMG, formatRuntime } from '$lib/tmdb';
@@ -58,7 +56,7 @@
 	import type { SortKey, ViewKey } from '$lib/queue-controls.svelte';
 	import { readNumber, readRecord, readBoolean } from '$lib/storage';
 	import type { HintState } from '$lib/app-state';
-	import DetailPanel from '$lib/components/DetailPanel.svelte';
+	import QueueDetail from '$lib/components/QueueDetail.svelte';
 	import SeasonChips from '$lib/components/SeasonChips.svelte';
 	import ChooseListDialog from '$lib/components/ChooseListDialog.svelte';
 	import HiddenTitlesNote from '$lib/components/HiddenTitlesNote.svelte';
@@ -662,10 +660,6 @@
 	async function toggleSeason(item: WatchlistItem, seasonNum: number) {
 		await toggleSeasonProgress(item, seasonNum, actionDeps);
 	}
-
-	async function stepEpisode(item: WatchlistItem, seasonNum: number, delta: 1 | -1) {
-		await stepEpisodeProgress(item, seasonNum, delta, actionDeps);
-	}
 </script>
 
 <svelte:head><title>Queuest — My Queue</title></svelte:head>
@@ -1015,51 +1009,20 @@
 
 <!-- ── Detail panel ───────────────────────────────────────────────────────── -->
 {#if detailItem}
-	<!-- Follows the live queue rather than the copy taken when the panel opened, so a
-	     season tick or an episode step shows in the panel as it happens (#134). The
-	     opened copy is only the fallback for a title that has since left the queue. -->
-	{@const opened = detailItem}
-	{@const di = items.find((i) => i.id === opened.id) ?? opened}
-	<DetailPanel
-		item={{ ...di, activeQueueTags: activeQueueTags(di) }}
+	<QueueDetail
+		opened={detailItem}
+		{items}
+		deps={actionDeps}
+		{busy}
 		{budgetHours}
-		showSeasons={true}
-		onToggleSeason={(seasonNum) => toggleSeason(di, seasonNum)}
-		onStepEpisode={(seasonNum, delta) => stepEpisode(di, seasonNum, delta)}
-		onClose={() => (detailItem = null)}
 		{queueColors}
-		onChooseLists={() => (chooseListItem = di)}
-		onSetInLibrary={async (inLibrary) => {
-			await setItemInLibrary(di, inLibrary, actionDeps);
-			detailItem = items.find((i) => i.id === di.id) ?? null;
-		}}
 		{sharedCollections}
-		activeSharedCollectionIds={sharedMembership.get(itemKey(di))?.map((c) => c.id) ?? []}
 		{sharedListColors}
-	>
-		{#snippet footer(item)}
-			<button
-				class="flex-1 rounded-lg py-2 text-sm font-medium transition-colors
-					{watchState(item) !== 'none'
-					? 'bg-teal-100 text-teal-700 hover:bg-teal-200 dark:bg-teal-900/40 dark:text-teal-400 dark:hover:bg-teal-900/60'
-					: 'bg-gray-100 text-gray-700 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'}"
-				disabled={busy.has(item.id)}
-				title={watchButtonTitle(item)}
-				onclick={async () => {
-					await toggle(di);
-					detailItem = items.find((i) => i.id === item.id) ?? null;
-				}}>{watchButtonLabel(item, 'detail')}</button
-			>
-			<button
-				class="rounded-lg bg-gray-100 px-4 py-2 text-sm text-gray-500 transition-colors hover:bg-red-100 hover:text-red-600 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400"
-				disabled={busy.has(item.id)}
-				onclick={async () => {
-					await remove(di);
-					detailItem = null;
-				}}>✕ Remove</button
-			>
-		{/snippet}
-	</DetailPanel>
+		{sharedMembership}
+		onChooseLists={(item) => (chooseListItem = item)}
+		onRemove={(item) => remove(item)}
+		onClose={() => (detailItem = null)}
+	/>
 {/if}
 
 <!-- ── Choose List dialog (#294-drag) ────────────────────────────────────────
