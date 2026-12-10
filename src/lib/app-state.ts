@@ -551,7 +551,9 @@ function parseQueueTags(raw: unknown): WatchlistItem['queue_tags'] {
 /**
  * Validates the sq:hints map (#289): a small, fixed set of feature-discovery
  * hint ids we control ('gantt', 'suggest', 'backup') -> per-hint dismiss/re-arm/retire
- * state. Keys are allowlisted against HINT_IDS rather than reject-listed via
+ * state. 'suggest' is retired (the Suggest hint went with the Budget page, #370) but
+ * stays allowlisted: a device on an older build still writes it, and dropping it here
+ * would erase that device's dismiss record the next time this build pushes. Keys are allowlisted against HINT_IDS rather than reject-listed via
  * DANGEROUS_KEYS — unlike queue_tags' list names, hint ids are never
  * user-supplied, so a strict allowlist is both simpler and stricter here.
  * MAX_HINTS stays defensive even though HINT_IDS has only a few entries today,

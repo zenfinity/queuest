@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.76.0] — 2026-12-09
+
+### feat: the Budget page is gone; its settings live in Settings (#370)
+
+The tab strip said "Budget" next to Queue and Lists, but Budget was never a place you went to: it was two settings and a report. It is the first step of making Queue and Lists the only tabs (#369).
+
+- **Viewing Budget** (hours a week × weeks a month) and **Subscribed Services** (which services you pay for) are now sections of **Settings**, just above Cancellation Alerts, which depend on both. They work exactly as before.
+- **"What to subscribe to next" is gone, because the Gantt lanes already show it.** A lane adds up the same remaining watch time per service, draws it against the month line, and marks a service you don't pay for **Start** when its queue fits in a month. With no services set there is nothing to compare against, so the lanes now say so in one line and link to the section that sets them.
+- **The in-queue nudge toward Suggest is gone too.** The Gantt nudge stays, so the Queue shows at most the sync nudge or the Gantt one.
+- **Old links still work.** `/budget` goes to Settings' budget section and `/suggest` goes to the Queue.
+
+Nothing about your data changes. The budget and subscribed services are the same values in the same places, so a budget you set before this release is still there. A retired hint id (`suggest`) is still accepted when syncing, so a device on an older build doesn't lose its dismiss record.
+
+Details: `BudgetSettings.svelte` and `SubscribedServices.svelte` hold the two sections (the code moved out of the Budget page); `loadBudgetPrefs` now sits next to `saveBudgetPrefs` in `progress.ts`. `/budget` comes off the service worker's precache list, since a redirect can't be served as a page from the cache.
+
+Tests: `loadBudgetPrefs` and its round trip with `saveBudgetPrefs` (a missing, legacy, half-written or non-positive saved value); a new `e2e/budget-settings.spec.ts` (both redirects, no Budget tab, opening Settings saving no budget of its own (the Queue's first-visit prompt is keyed on there being none), editing it saving and surviving a reload, and the lanes note leading to Settings, then Keep once a service is set); the offline e2e no longer visits the Budget tab.
+
 ## [1.75.0] — 2026-12-08
 
 ### feat: one details panel on your queue, your lists and shared lists

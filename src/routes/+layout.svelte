@@ -31,7 +31,6 @@
 	let ogDescription = $derived(page.data?.ogDescription ?? DEFAULT_OG_DESCRIPTION);
 
 	const navLinks = [
-		{ href: '/budget', label: 'Budget', exact: false },
 		{ href: '/add', label: 'Add', exact: false },
 		{ href: '/app', label: 'Queue', exact: true },
 		{ href: '/lists', label: 'Lists', exact: true }

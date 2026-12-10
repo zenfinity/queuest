@@ -40,9 +40,9 @@ Switch the axis to group by list instead:
 Search for movies and TV shows by name. Queuest pulls metadata from TMDB — poster, runtime, cast, genres, and which streaming services carry the title in the US (via JustWatch data). Tap any result to open a detail panel with the full picture before you add it. Add anything you want to watch to your queue.
 
 ### 2. See your subscription value
-The **Gantt view** groups your queue by provider. Each bar's width represents watch time relative to your monthly viewing budget (configurable on the Budget page). If a provider's lane fits inside one bar-width, one month is all you need.
+The **Gantt view** groups your queue by provider. Each bar's width represents watch time relative to your monthly viewing budget (set in Settings). If a provider's lane fits inside one bar-width, one month is all you need. Once you've said which services you pay for (also in Settings), each lane is labelled **Keep**, **Start** or **Cancel**: a service you pay for with nothing left to watch is a Cancel, one you don't pay for whose queue fits in a month is a Start.
 
-The **Suggest** tab ranks providers by total remaining watch time across your unwatched titles — useful for deciding what to subscribe to first. Checking off seasons reduces a show's contribution automatically.
+Lanes show each service's total remaining watch time across your unwatched titles, so the biggest backlog on a service you don't pay for is easy to spot — useful for deciding what to subscribe to first. Checking off seasons reduces a show's contribution automatically.
 
 ### 3. Your data, your device
 Everything is stored locally in your browser's IndexedDB. No account is required and no one is tracked — the whole app works signed-out (the two aggregate counters that do exist are spelled out under [Data & Privacy](#data--privacy)). It also works offline: once you've opened Queuest on a device, your queue, lists, and budget load with no connection at all (searching for new titles and syncing are the parts that need one, and say so). Use **Settings → Export Watchlist** to save a passphrase-encrypted `.queuest` file you can restore on any device. The backup includes your full queue, theme, budget, sort and view preferences, queue name, and list colors — a complete restore of everything local. Shared lists aren't included, since they never touch local storage — see below.
@@ -61,8 +61,8 @@ Can't agree on what to watch? Everyone can **rank their top 5 picks**, and Queue
 ### The core idea
 
 - 📊 **Gantt view** — one lane per service, bar width = remaining watch time against your monthly budget. If a lane fits inside one bar-width, one month of that subscription clears it. Lanes can group by service or by list.
-- ⏱ **Viewing budget** — set hrs/week × weeks/month on the Budget page; every runtime in the app is framed against it.
-- 🏆 **Suggest** — services ranked by total remaining watch time in your queue, so you know what to subscribe to next.
+- ⏱ **Viewing budget** — set hrs/week × weeks/month in Settings; every runtime in the app is framed against it.
+- 🏆 **Keep / Start / Cancel** — the Gantt lanes tell you which services you pay for are worth keeping, which you could cancel, and which you don't pay for but could clear in a month.
 - 🔔 **Cancellation alerts** — a nudge when you've nearly cleared everything queued on a service.
 
 ### Sync and privacy

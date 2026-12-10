@@ -10,6 +10,7 @@
 	import { remainingRuntime, hms } from '$lib/progress';
 	import { motion } from '$lib/motion.svelte';
 	import { queueControls, UNCATEGORIZED } from '$lib/queue-controls.svelte';
+	import { resolve } from '$app/paths';
 	import { services } from '$lib/services.svelte';
 	import { watchButtonLabel, watchButtonTitle } from '$lib/caught-up';
 
@@ -348,6 +349,18 @@
 {#if lanes.length > 1}
 	<p class="pt-1 text-center text-[11px] text-gray-400 dark:text-gray-700">
 		Timeline sorted by filter selection · bar width = runtime · budget = {budgetHours}h/mo
+	</p>
+{/if}
+
+<!-- Keep / Start / Cancel (#242) compare a service against the ones you pay for, so
+     with none set there is nothing to label (see laneStatus). Say how to get them
+     (#370) — this view is where the old Budget page's suggestions now live. -->
+{#if services.ids.size === 0 && lanes.some((l) => l.providerId != null)}
+	<p class="pt-1 text-center text-[11px] text-gray-400 dark:text-gray-600" data-lanes-services-note>
+		Tell Queuest which services you pay for to see Keep, Start and Cancel here —
+		<a class="text-orange-500 hover:underline" href={resolve('/settings#services')}
+			>choose them in Settings</a
+		>.
 	</p>
 {/if}
 

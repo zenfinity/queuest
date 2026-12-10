@@ -23,14 +23,7 @@ export type RouteKind =
 /** Pages precached at install and served offline. /add is included even though
  *  searching needs the network: its shell is static, and the page itself
  *  explains that. */
-export const SHELL_PATHS: readonly string[] = [
-	'/',
-	'/app',
-	'/add',
-	'/lists',
-	'/budget',
-	'/settings'
-];
+export const SHELL_PATHS: readonly string[] = ['/', '/app', '/add', '/lists', '/settings'];
 
 export interface RouteInput {
 	method: string;

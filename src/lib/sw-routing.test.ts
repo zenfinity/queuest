@@ -54,7 +54,7 @@ describe('classify', () => {
 	});
 
 	describe('page navigations', () => {
-		it.each(['/', '/app', '/add', '/lists', '/budget', '/settings'])('%s -> shell', (path) => {
+		it.each(['/', '/app', '/add', '/lists', '/settings'])('%s -> shell', (path) => {
 			expect(classify(input(`${ORIGIN}${path}`, { mode: 'navigate' }))).toBe('shell');
 		});
 
