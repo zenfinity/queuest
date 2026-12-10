@@ -6,7 +6,9 @@ import {
 	stepEpisode,
 	totalRemainingRuntime,
 	cancelCandidates,
-	formatMonthsEquivalent
+	formatMonthsEquivalent,
+	loadBudgetPrefs,
+	saveBudgetPrefs
 } from './progress';
 import type { ReleaseInfo } from './types';
 import { makeItem } from './test-fixtures';
@@ -377,5 +379,56 @@ describe('releaseChip', () => {
 		// the resulting empty-parts case instead of returning ''.
 		const r: ReleaseInfo = { theatrical_date: '2026-01-01' };
 		expect(releaseChip(r)).toBeNull();
+	});
+});
+
+describe('loadBudgetPrefs / saveBudgetPrefs', () => {
+	// An in-memory localStorage, so each test starts empty (jsdom's here has no clear()).
+	beforeEach(() => {
+		const store = new Map<string, string>();
+		vi.stubGlobal('localStorage', {
+			getItem: (k: string) => store.get(k) ?? null,
+			setItem: (k: string, v: string) => void store.set(k, v),
+			removeItem: (k: string) => void store.delete(k)
+		});
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	it('falls back to 10 h over 4 weeks when nothing is saved', () => {
+		expect(loadBudgetPrefs()).toEqual({ hoursPerWeek: 10, weeksPerMonth: 4 });
+	});
+
+	it('reads back what saveBudgetPrefs wrote, and keeps the monthly product in step', () => {
+		saveBudgetPrefs(6, 3.5);
+		expect(loadBudgetPrefs()).toEqual({ hoursPerWeek: 6, weeksPerMonth: 3.5 });
+		expect(JSON.parse(localStorage.getItem('sq:budget')!)).toBe(21);
+	});
+
+	it('reads a budget saved as a single monthly figure as that many hours over 4 weeks', () => {
+		localStorage.setItem('sq:budget', JSON.stringify(40));
+		expect(loadBudgetPrefs()).toEqual({ hoursPerWeek: 10, weeksPerMonth: 4 });
+	});
+
+	it('prefers the weekly pair over the monthly figure when both are valid', () => {
+		localStorage.setItem('sq:budget', JSON.stringify(40));
+		localStorage.setItem('sq:budget:weekly', JSON.stringify(5));
+		localStorage.setItem('sq:budget:weeks', JSON.stringify(3));
+		expect(loadBudgetPrefs()).toEqual({ hoursPerWeek: 5, weeksPerMonth: 3 });
+	});
+
+	it('ignores a half-written or garbled pair and uses the monthly figure, then the default', () => {
+		localStorage.setItem('sq:budget:weekly', JSON.stringify(5));
+		localStorage.setItem('sq:budget:weeks', 'not json');
+		localStorage.setItem('sq:budget', JSON.stringify(28));
+		expect(loadBudgetPrefs()).toEqual({ hoursPerWeek: 7, weeksPerMonth: 4 });
+
+		localStorage.removeItem('sq:budget');
+		expect(loadBudgetPrefs()).toEqual({ hoursPerWeek: 10, weeksPerMonth: 4 });
+	});
+
+	it('rejects zero and negative values', () => {
+		localStorage.setItem('sq:budget:weekly', JSON.stringify(0));
+		localStorage.setItem('sq:budget:weeks', JSON.stringify(4));
+		expect(loadBudgetPrefs()).toEqual({ hoursPerWeek: 10, weeksPerMonth: 4 });
 	});
 });

@@ -41,6 +41,8 @@
 	} from '$lib/jellyfin';
 	import Button from '$lib/components/Button.svelte';
 	import ActivityLog from '$lib/components/ActivityLog.svelte';
+	import BudgetSettings from '$lib/components/BudgetSettings.svelte';
+	import SubscribedServices from '$lib/components/SubscribedServices.svelte';
 	import { getLastExport, markExported, describeLastBackup } from '$lib/backup-status';
 	import pkg from '../../../package.json';
 
@@ -471,7 +473,7 @@
 		// browser's native #sync anchor-scroll (from the invite CTA, #265) has
 		// nothing to jump to yet at that point. The Sync section itself doesn't
 		// wait on any async data, so it's already in the DOM by the time this
-		// runs; scroll to it explicitly, same pattern as budget's #suggest.
+		// runs; scroll to it explicitly, same pattern as the #budget and #services sections.
 		scrollToHashTarget();
 	});
 
@@ -511,6 +513,16 @@
 			</button>
 		</div>
 	</section>
+
+	<div class="divider"></div>
+
+	<!-- Viewing budget and subscribed services (#370): what the lanes view and the
+	     cancellation alerts below measure against. -->
+	<BudgetSettings />
+
+	<div class="divider"></div>
+
+	<SubscribedServices />
 
 	<div class="divider"></div>
 

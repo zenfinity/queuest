@@ -36,7 +36,6 @@
 		remainingRuntime,
 		totalRemainingRuntime,
 		cancelCandidates,
-		aggregateByProvider,
 		hms,
 		saveBudgetPrefs,
 		DEFAULT_BUDGET_HOURS
@@ -66,7 +65,6 @@
 	import QueueGridView from '$lib/components/QueueGridView.svelte';
 	import SyncHint from '$lib/components/SyncHint.svelte';
 	import GanttHint from '$lib/components/GanttHint.svelte';
-	import SuggestHint from '$lib/components/SuggestHint.svelte';
 	import BackupNudge from '$lib/components/BackupNudge.svelte';
 	import { getLastExport, backupNudgeDue } from '$lib/backup-status';
 	import Button from '$lib/components/Button.svelte';
@@ -259,15 +257,15 @@
 	});
 
 	// ── Discovery hints (#289/#291) ───────────────────────────────────────────
-	// Gantt and Suggest have no discovery path anywhere in the app today — this
-	// nudges toward each once its own value proposition is concretely true for
-	// this user's data (queue outgrowing budget; an unsubscribed provider
-	// already holding a month-plus of unwatched weight), not on a usage
-	// counter or elapsed time. Dismiss/re-arm/retire state lives in sq:hints
-	// (synced — see app-state.ts) rather than the zero-interaction shape
-	// ListHint/SyncHint use, since both of these conditions can stay true
-	// forever and a permanent nudge would just be the #242 nag problem back
-	// in in-flow clothes.
+	// The Gantt view has no discovery path anywhere in the app today — this
+	// nudges toward it once its value proposition is concretely true for this
+	// user's data (queue outgrowing budget), not on a usage counter or elapsed
+	// time. (Suggest had a hint of its own until the Budget page went away,
+	// #370: the Gantt lanes are where an unsubscribed service worth starting
+	// now shows up.) Dismiss/re-arm/retire state lives in sq:hints (synced —
+	// see app-state.ts) rather than the zero-interaction shape ListHint/SyncHint
+	// use, since this condition can stay true forever and a permanent nudge
+	// would just be the #242 nag problem back in in-flow clothes.
 	let hints = $state<Record<string, HintState>>({});
 
 	function readHints(): Record<string, HintState> {
@@ -327,28 +325,16 @@
 		budgetHours > 0 && totalRemainingMins >= budgetHours * 60 && queueControls.viewMode !== 'lanes'
 	);
 
-	let topSuggestCandidate = $derived.by(() => {
-		const candidates = aggregateByProvider(queued)
-			.filter((s) => services.ids.size === 0 || !services.ids.has(s.provider_id))
-			.sort((a, b) => b.totalMins - a.totalMins);
-		return candidates[0] ?? null;
-	});
-	let suggestHintEligible = $derived(
-		budgetHours > 0 && (topSuggestCandidate?.totalMins ?? 0) >= budgetHours * 60
-	);
-
 	let ganttHintShow = $derived(ganttHintEligible && hintAvailable('gantt'));
-	let suggestHintShow = $derived(suggestHintEligible && hintAvailable('suggest'));
 
-	// #291 — priority arbitration: at most one of these three renders at once.
-	// Sync > Suggest > Gantt: data-loss-adjacent > money-adjacent >
-	// viewing-convenience. SyncHint stays outside the sq:hints dismiss system
-	// entirely (deliberate — see #289/#291's own discussion: giving it a
-	// dismiss path would cut against it being the highest-priority one here).
-	let activeDiscoveryHint = $derived.by((): 'sync' | 'suggest' | 'gantt' | null => {
+	// #291 — priority arbitration: at most one of these renders at once.
+	// Sync > Gantt: data-loss-adjacent > viewing-convenience. SyncHint stays
+	// outside the sq:hints dismiss system entirely (deliberate — see #289/#291's
+	// own discussion: giving it a dismiss path would cut against it being the
+	// highest-priority one here).
+	let activeDiscoveryHint = $derived.by((): 'sync' | 'gantt' | null => {
 		if (!loaded) return null;
 		if (!syncEnabled && items.length > 0) return 'sync';
-		if (suggestHintShow) return 'suggest';
 		if (ganttHintShow) return 'gantt';
 		return null;
 	});
@@ -1004,7 +990,6 @@
 </div>
 
 <SyncHint show={activeDiscoveryHint === 'sync'} count={items.length} />
-<SuggestHint show={activeDiscoveryHint === 'suggest'} onDismiss={() => dismissHint('suggest')} />
 <GanttHint show={activeDiscoveryHint === 'gantt'} onDismiss={() => dismissHint('gantt')} />
 
 <!-- ── Detail panel ───────────────────────────────────────────────────────── -->

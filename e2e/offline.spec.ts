@@ -47,9 +47,6 @@ test('the queue boots and navigates with no network', async ({ page, context }) 
 	await expect(page).toHaveURL(/\/lists$/);
 	await expect(page.getByRole('heading', { name: 'Lists' }).first()).toBeVisible();
 
-	await page.getByRole('link', { name: 'Budget', exact: true }).first().click();
-	await expect(page).toHaveURL(/\/budget$/);
-
 	await page.getByRole('link', { name: 'Settings', exact: true }).first().click();
 	await expect(page).toHaveURL(/\/settings$/);
 	await expect(page.getByRole('heading', { name: 'Sync' })).toBeVisible();

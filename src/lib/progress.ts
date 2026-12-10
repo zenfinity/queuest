@@ -1,4 +1,5 @@
 import type { Provider, ReleaseInfo, WatchlistItem } from './types';
+import { readNumber } from './storage';
 
 // ── Release chip ──────────────────────────────────────────────────────────────
 
@@ -267,10 +268,28 @@ export function cancelCandidates(
 }
 
 /**
+ * Reads the saved viewing budget back as the weekly-hours/weeks-per-month pair
+ * the Settings inputs edit. The new pair wins when both values are valid; a
+ * budget saved before the pair existed is a single monthly figure, read as that
+ * many hours over four weeks; anything missing or garbled falls back to 10 h
+ * over 4 weeks.
+ */
+export function loadBudgetPrefs(): { hoursPerWeek: number; weeksPerMonth: number } {
+	const hoursPerWeek = readNumber('sq:budget:weekly', -1);
+	const weeksPerMonth = readNumber('sq:budget:weeks', -1);
+	if (hoursPerWeek > 0 && weeksPerMonth > 0) return { hoursPerWeek, weeksPerMonth };
+
+	const legacy = readNumber('sq:budget', -1);
+	if (legacy > 0) return { hoursPerWeek: Math.round(legacy / 4), weeksPerMonth: 4 };
+
+	return { hoursPerWeek: 10, weeksPerMonth: 4 };
+}
+
+/**
  * Persists the monthly viewing budget as the weekly-hours/weeks-per-month
  * pair plus their derived product — the three localStorage keys every
- * budget-editing surface (callout, /budget, backup restore) must keep
- * in sync with each other.
+ * budget-editing surface (the Queue's first-visit callout, Settings, the
+ * onboarding step on /add, backup restore) must keep in sync with each other.
  */
 export function saveBudgetPrefs(hoursPerWeek: number, weeksPerMonth: number): void {
 	try {
