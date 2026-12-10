@@ -16,8 +16,9 @@
 // `watchState(item)` the same way the queue does.
 import type { ReleaseInfo, SeasonSummary, WatchlistItem } from './types';
 
-/** What the dock's Caught up control does with caught-up titles. */
-export type CaughtUpMode = 'hide' | 'include' | 'only';
+/** What a dock control (Watched, Caught up) does with the titles in its state:
+ *  hide them, mix them in with the rest, or show nothing but them. */
+export type StateMode = 'hide' | 'include' | 'only';
 export type WatchState = 'watched' | 'caught-up' | 'none';
 
 /** The slice of a title that decides whether it can be caught up. */
@@ -138,36 +139,68 @@ export function toggledChange(item: WatchView, today?: string): WatchedChange {
 	return watchedChange(item, item.watched_seasons ?? [], watchState(item, today) === 'none', today);
 }
 
-/** The switches that decide which watch states a view shows. */
+/** The controls that decide which watch states a view shows. */
 export interface StateFilterView {
-	showWatched: boolean;
-	caughtUp: CaughtUpMode;
+	watched: StateMode;
+	caughtUp: StateMode;
 }
 
 /**
- * Which filter, if either, keeps a title with this state off screen. Only mode
- * shows nothing but caught-up titles (watched ones included in the cause: they
- * are hidden because of the mode); otherwise the Watched switch decides
- * watched titles and the Caught up control decides caught-up ones.
+ * Which filter, if either, keeps a title with this state off screen.
+ *
+ * With neither control on Only, each decides its own state: Hide keeps those
+ * titles off, Include mixes them in, and a title that is neither watched nor
+ * caught up is always shown.
+ *
+ * An Only mode narrows the view to the states whose control is on Only (both on
+ * Only: either one), so everything else is hidden — the other control's Include
+ * doesn't bring it back, and unwatched titles go too. Those titles are hidden
+ * because of the mode, so they are counted under the Only control, the watched
+ * one when both are on Only.
  */
 export function hiddenByState(
 	state: WatchState,
 	view: StateFilterView
 ): 'watched' | 'caught-up' | null {
-	if (view.caughtUp === 'only') return state === 'caught-up' ? null : 'caught-up';
-	if (state === 'watched') return view.showWatched ? null : 'watched';
+	const onlyWatched = view.watched === 'only';
+	const onlyCaughtUp = view.caughtUp === 'only';
+	if (onlyWatched || onlyCaughtUp) {
+		if (state === 'watched' && onlyWatched) return null;
+		if (state === 'caught-up' && onlyCaughtUp) return null;
+		return onlyWatched ? 'watched' : 'caught-up';
+	}
+	if (state === 'watched') return view.watched === 'include' ? null : 'watched';
 	if (state === 'caught-up') return view.caughtUp === 'include' ? null : 'caught-up';
 	return null;
 }
 
-/** The text of the dock control for each mode. */
-export const CAUGHT_UP_LABEL: Record<CaughtUpMode, string> = {
+/** The text of the dock's Caught up control for each mode. */
+export const CAUGHT_UP_LABEL: Record<StateMode, string> = {
 	hide: 'Caught up',
 	include: '✓ Caught up',
 	only: 'Only caught up'
 };
 
-export function nextCaughtUpMode(mode: CaughtUpMode): CaughtUpMode {
+/** The text of the dock's Watched control for each mode. */
+export const WATCHED_LABEL: Record<StateMode, string> = {
+	hide: 'Watched',
+	include: '✓ Watched',
+	only: 'Only watched'
+};
+
+/** What the summary line says the two controls are letting in (nothing when both
+ *  are on Hide), each part led by a middle dot so it can follow the runtime. */
+export function stateFilterSummary(view: StateFilterView): string {
+	const parts: string[] = [];
+	if (view.watched === 'include') parts.push('showing watched');
+	if (view.watched === 'only') parts.push('only watched');
+	if (view.caughtUp === 'include') parts.push('showing caught up');
+	if (view.caughtUp === 'only') parts.push('only caught up');
+	return parts.map((part) => ` · ${part}`).join('');
+}
+
+/** What tapping a dock control does: hide → include → only → hide. */
+export function nextStateMode(mode: StateMode): StateMode {
 	return mode === 'hide' ? 'include' : mode === 'include' ? 'only' : 'hide';
 }
 

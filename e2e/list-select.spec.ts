@@ -42,7 +42,7 @@ test('Select on a personal list: mark several watched, then take several off the
 	await page.getByRole('button', { name: 'Remove from list', exact: true }).click();
 	await expect(header).toContainText('0 titles');
 	await page.goto('/app');
-	await page.getByRole('switch', { name: 'Show watched items' }).click();
+	await page.getByRole('button', { name: 'Watched titles: Hidden' }).click();
 	for (const t of ['Sel One', 'Sel Two', 'Sel Three']) {
 		await expect(page.getByText(t).first()).toBeVisible();
 	}
@@ -75,7 +75,7 @@ test('Select on a shared list: copy to my queue, mark watched, and the owner can
 	await expect(shared.getByText('Shared One')).not.toBeVisible();
 
 	// Show watched titles again; the owner removes one for everyone, with a confirm.
-	await page.getByRole('switch', { name: 'Show watched items' }).click();
+	await page.getByRole('button', { name: 'Watched titles: Hidden' }).click();
 	await shared.getByRole('button', { name: 'Select', exact: true }).click();
 	await shared.getByRole('button', { name: /Select Shared Two/ }).click();
 	const remove = shared.getByRole('button', { name: 'Remove from list', exact: true });
