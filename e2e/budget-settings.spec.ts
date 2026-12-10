@@ -55,8 +55,15 @@ test('/budget and /suggest are redirects, and there is no Budget tab', async ({ 
 	await expect(page.getByRole('link', { name: 'Budget', exact: true })).toHaveCount(0);
 });
 
-test('the viewing budget is set in Settings and survives a reload', async ({ page }) => {
+test('opening Settings does not set a budget; editing it does, and it survives a reload', async ({
+	page
+}) => {
 	await page.goto('/settings');
+	await expect(page.getByLabel('Hours per week')).toHaveValue('10');
+	// Showing the default is not saving it: the Queue's first-visit budget prompt
+	// is keyed on there being no saved budget, and has to survive a look at Settings.
+	expect(await page.evaluate(() => localStorage.getItem('sq:budget:weekly'))).toBeNull();
+
 	await page.getByLabel('Hours per week').fill('8');
 	await page.getByLabel('Weeks per month').fill('3');
 	await expect(page.getByText('24 hrs/month')).toBeVisible();

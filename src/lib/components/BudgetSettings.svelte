@@ -15,8 +15,20 @@
 	let weeksPerMonth = $state(initial.weeksPerMonth);
 	let budgetHours = $derived(hoursPerWeek * weeksPerMonth);
 
+	// Saved when someone edits a number, not when the section appears: the Queue's
+	// first-visit "Set your monthly viewing budget" prompt is shown only while no
+	// budget has been saved, so writing the 10 h × 4 default on mount would make
+	// merely opening Settings (for sync, say) skip that prompt for good. The first
+	// run of the effect is that mount, so it only reads the values to track them.
+	let mounted = false;
 	$effect(() => {
-		saveBudgetPrefs(hoursPerWeek, weeksPerMonth);
+		const hours = hoursPerWeek;
+		const weeks = weeksPerMonth;
+		if (!mounted) {
+			mounted = true;
+			return;
+		}
+		saveBudgetPrefs(hours, weeks);
 	});
 </script>
 

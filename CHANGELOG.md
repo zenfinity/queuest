@@ -15,7 +15,7 @@ Nothing about your data changes. The budget and subscribed services are the same
 
 Details: `BudgetSettings.svelte` and `SubscribedServices.svelte` hold the two sections (the code moved out of the Budget page); `loadBudgetPrefs` now sits next to `saveBudgetPrefs` in `progress.ts`. `/budget` comes off the service worker's precache list, since a redirect can't be served as a page from the cache.
 
-Tests: `loadBudgetPrefs` and its round trip with `saveBudgetPrefs` (a missing, legacy, half-written or non-positive saved value); a new `e2e/budget-settings.spec.ts` (both redirects, no Budget tab, the budget surviving a reload, and the lanes note leading to Settings, then Keep once a service is set); the offline e2e no longer visits the Budget tab.
+Tests: `loadBudgetPrefs` and its round trip with `saveBudgetPrefs` (a missing, legacy, half-written or non-positive saved value); a new `e2e/budget-settings.spec.ts` (both redirects, no Budget tab, opening Settings saving no budget of its own (the Queue's first-visit prompt is keyed on there being none), editing it saving and surviving a reload, and the lanes note leading to Settings, then Keep once a service is set); the offline e2e no longer visits the Budget tab.
 
 ## [1.75.0] — 2026-12-08
 
