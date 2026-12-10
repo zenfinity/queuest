@@ -868,10 +868,6 @@
 					{/if}
 				</div>
 			</div>
-			<p class="text-xs text-gray-400 dark:text-gray-600">
-				<kbd class="rounded bg-gray-100 px-1 py-0.5 font-mono dark:bg-gray-800">Alt</kbd>
-				+ <span aria-hidden="true">← →</span> moves between tabs. Swipe on touch.
-			</p>
 		</div>
 	{/if}
 </div>

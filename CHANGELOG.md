@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.77.0] — 2026-12-09
+
+### feat: "+ Add" is a button, not a tab (#371)
+
+Add was never somewhere you go; it is something you do. It needed "+ Add" links on every list and a "Go to my queue →" banner to get you back out of it, which is how a flow behaves rather than a tab. It is now a floating **+ Add** button, and the tabs are just **Queue** and **Lists** (Settings stays at the right).
+
+- **Where it is.** Bottom-right, in the Material style of an extended floating action button: a tall pill in the app's orange with a plus and the word. On a phone it sits just above the filter dock, because the dock is a pill at the bottom centre and the two would overlap if they shared a row; from a desktop width the dock is in the top bar, so the button takes the usual bottom-right spot.
+- **Where it shows.** On the Queue and Lists pages, always, including an empty queue (where the dock is hidden and where you most need it). Not on Add itself, Settings or the landing page. Anything that opens over the page (the details panel, the filter popover, the drag bar) covers it.
+- **It is a real link** to Add, so it opens in a new tab too, and a screen reader reads it as "Add". The footer gets extra room at the bottom of these two pages so its text is never under the button.
+- **Swipe and Alt+←→ step between Queue and Lists.** With Add out of the strip there are two tabs; from Add or Settings the gesture does nothing, as it already did from Settings. The one-line tab-switching tip on Add's first-run screen is gone, since Add is no longer a tab to switch from.
+
+Nothing about your data changes. The "+ Add" links on each list and the "Go to my queue →" banner after adding are unchanged.
+
+Details: `AddFab.svelte`, shown by the layout when the dock's pages have hydrated; the tab strip's list lost its Add entry, so the swipe and keyboard order follow.
+
+Tests: a new `e2e/add-fab.spec.ts` looks at real boxes at a phone and a desktop width (in the bottom-right corner, not overlapping the dock, not over the footer text when scrolled to the end), that it shows on Queue and Lists (even empty) and nowhere else, that it opens Add, and that the strip is Queue and Lists with Alt+arrows stopping at the ends. The offline e2e now starts its "nothing from the API is cached" check from the Queue, where the button is.
+
 ## [1.76.0] — 2026-12-09
 
 ### feat: the Budget page is gone; its settings live in Settings (#370)

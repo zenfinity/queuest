@@ -100,11 +100,12 @@ test('a page that needs the network shows the offline page, not a browser error'
 });
 
 test('nothing from the API or a data request is ever cached', async ({ page, context }) => {
-	await page.goto('/settings');
+	await page.goto('/app');
 	await waitForWorker(page);
 
-	// Touch surfaces that call the API and the server-load data endpoint, then
-	// make sure none of it landed in any cache.
+	// Touch surfaces that call the API and the server-load data endpoint (the "+ Add"
+	// button is a client-side link to /add, whose load fetches its data), then make
+	// sure none of it landed in any cache.
 	await page.getByRole('link', { name: 'Add', exact: true }).first().click();
 	await expect(page).toHaveURL(/\/add$/);
 	await page.evaluate(async () => {
