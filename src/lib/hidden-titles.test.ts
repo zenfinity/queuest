@@ -14,8 +14,13 @@ describe('hidden-titles (#346)', () => {
 	});
 
 	it('words each cause so it says why the titles are hidden', () => {
-		expect(watchedHiddenLabel(3)).toBe('3 watched hidden');
+		expect(watchedHiddenLabel(3, 'hide')).toBe('3 watched hidden');
 		expect(serviceHiddenLabel(1)).toBe('1 hidden by service filter');
+	});
+
+	it('words watched titles by what the control is doing', () => {
+		expect(watchedHiddenLabel(2, 'include')).toBe('2 watched hidden');
+		expect(watchedHiddenLabel(5, 'only')).toBe('5 not watched hidden');
 	});
 
 	it('words caught-up titles by what the control is doing (#347)', () => {

@@ -460,7 +460,7 @@
 			stats[collection] = {
 				...summarizeList(visibleFor(collection)),
 				total: tagged.length,
-				// What the watched switch and the service filter are hiding in this
+				// What the Watched control and the service filter are hiding in this
 				// list (#346), so a header or a chip elsewhere isn't a mystery.
 				hidden: hiddenInScope(tagged, titleFilterView())
 			};
@@ -557,7 +557,7 @@
 	// below (and the template) share one definition.
 	function titleFilterView(): TitleFilterView {
 		return {
-			showWatched: queueControls.watchedOn,
+			watched: queueControls.watched,
 			caughtUp: queueControls.caughtUp,
 			serviceFilter: queueControls.serviceFilter,
 			subscribedIds: services.ids
