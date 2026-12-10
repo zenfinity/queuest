@@ -99,7 +99,7 @@ Can't agree on what to watch? Everyone can **rank their top 5 picks**, and Queue
 
 ### Everything else
 
-- 🚪 **Guided onboarding** for first-time visitors: one setup screen for your weekly viewing hours, the services you pay for, and a first title, plus a swipe / <kbd>Alt</kbd>+←→ tab-switching tip. Already have an account? Sign in from the landing page or the Import section and your queue downloads straight onto the new device.
+- 🚪 **Guided onboarding** for first-time visitors: one setup screen for your weekly viewing hours, the services you pay for, and a first title. Already have an account? Sign in from the landing page or the Import section and your queue downloads straight onto the new device.
 - 📱 **Installable and offline** — add Queuest to your home screen like an app. Once it's been opened on a device, your queue, lists, and budget work with no connection.
 - 🌙 **Dark / light mode**, persisted in preferences and backup file.
 - 🔄 **Refresh data** — re-fetch streaming providers, cast, release dates, and season info for every queued title in one click (**Settings → Refresh Data**).

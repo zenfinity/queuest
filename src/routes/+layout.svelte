@@ -13,6 +13,7 @@
 	import '$lib/motion.svelte';
 	import { queueControls } from '$lib/queue-controls.svelte';
 	import QueueDock from '$lib/components/QueueDock.svelte';
+	import AddFab from '$lib/components/AddFab.svelte';
 	import DragActionBar from '$lib/components/DragActionBar.svelte';
 	import UpdateBanner from '$lib/components/UpdateBanner.svelte';
 	import SessionBanner from '$lib/components/SessionBanner.svelte';
@@ -31,7 +32,6 @@
 	let ogDescription = $derived(page.data?.ogDescription ?? DEFAULT_OG_DESCRIPTION);
 
 	const navLinks = [
-		{ href: '/add', label: 'Add', exact: false },
 		{ href: '/app', label: 'Queue', exact: true },
 		{ href: '/lists', label: 'Lists', exact: true }
 	] as const;
@@ -51,6 +51,9 @@
 	// QueueDock.svelte's showLanes prop.
 	let isListsPage = $derived(page.url.pathname === '/lists');
 	let showDock = $derived(page.url.pathname === '/app' || isListsPage);
+	// "+ Add" (#371) floats on the two pages you live in — always, so an empty queue,
+	// where the dock is hidden, still has the one thing to do. Not on Add itself.
+	let showAddFab = $derived(showDock && queueControls.ready);
 
 	// Folder-tab curve: a single continuous line along the nav's bottom edge
 	// that rises into a smooth "hill" under whichever tab is active, instead
@@ -132,7 +135,7 @@
 	 * main tab, or no-op past the first/last one or off a main-tab page. */
 	function stepTab(direction: 1 | -1) {
 		const currentIndex = navLinks.findIndex((l) => isActive(l.href, l.exact));
-		if (currentIndex === -1) return; // not on a main-tab page (settings, search, landing)
+		if (currentIndex === -1) return; // not on a main-tab page (add, settings, landing)
 		const target = navLinks[currentIndex + direction];
 		if (target) void goto(resolve(target.href));
 	}
@@ -350,6 +353,10 @@
 		</div>
 	{/if}
 
+	{#if showAddFab}
+		<AddFab />
+	{/if}
+
 	<SessionBanner />
 
 	<main
@@ -363,7 +370,14 @@
 	<DragActionBar />
 	<UpdateBanner />
 
-	<footer class="mt-8 border-t border-gray-200 py-4 sm:mt-16 sm:py-6 dark:border-gray-800">
+	<!-- The extra bottom padding on the pages with the "+ Add" button keeps the footer's
+	     text out from under it when scrolled to the end (taller below lg, where it
+	     also clears the floating dock). -->
+	<footer
+		class="mt-8 border-t border-gray-200 py-4 sm:mt-16 sm:py-6 dark:border-gray-800 {showAddFab
+			? 'pb-36 sm:pb-36 lg:pb-24'
+			: ''}"
+	>
 		<div
 			class="mx-auto flex max-w-5xl flex-col items-center gap-2 px-3 sm:flex-row sm:justify-between sm:px-4"
 		>
