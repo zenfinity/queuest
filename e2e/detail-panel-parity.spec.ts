@@ -77,6 +77,8 @@ async function expectTheCommonPanel(page: Page) {
 	await expect(p.getByRole('button', { name: 'Choose lists →' })).toBeVisible();
 	await expect(p.getByRole('button', { name: '✓ Watched' })).toBeVisible();
 	await expect(p.getByRole('button', { name: '✕ Remove' })).toBeVisible();
+	// The title's ids, to copy (its TMDB one at least; a seeded title has no IMDb id).
+	await expect(p.getByRole('button', { name: /^Copy TMDB TV ID \d+$/ })).toBeVisible();
 	// Notes are gone from the screen (#366), and there is no second, wordier
 	// removal: Remove is the one way out of the surface you are on.
 	await expect(p.getByPlaceholder('Add a note…')).toHaveCount(0);

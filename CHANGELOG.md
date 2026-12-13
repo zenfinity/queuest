@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.79.0] — 2026-12-13
+
+### feat: a title's TMDB and IMDb ids, to copy
+
+The details panel now lists the ids a title goes by, so you can paste exactly the title you mean into another tool (a media manager, a spreadsheet, a bug report) instead of matching on a name and a year.
+
+- **An IDs section at the bottom of the panel**, with a **Copy** button on each row. Tapping it puts the bare id on your clipboard, with no label or link around it (`603`, `tt0133093`), and the button says **Copied ✓** for a moment. If the browser refuses the copy it says **Couldn't copy**, and the id is select-all text, so you can still take it by hand.
+- **TMDB's id names the kind**: "TMDB movie" or "TMDB TV", because TMDB numbers a movie and a show separately and one number can be both.
+- **The same on every surface that shows the panel**: your queue, a personal list, a shared list, and a search result on Add.
+- **A row is left out when the title has no such id.** A title added a while ago may not have an IMDb id yet, and TMDB has none for some; the IMDb ↗ link at the top of the panel follows the same rule.
+
+Nothing about your data changes; the ids were already stored with every title, queue and shared list alike.
+
+Details: `titleIds` (new `src/lib/title-ids.ts`) decides which ids a title has and what each is called, and `DetailPanel` takes an optional `tmdb_id` for it, since the panel's `id` is a queue row's own number (or a stand-in on a shared list) and only a search result's is TMDB's. Add passes it explicitly. Copying goes through the existing `copyText` helper, which falls back from the async clipboard API.
+
+Tests: unit tests for `titleIds` (movie and show wording, a missing or blank IMDb id, a TMDB id that is not a real one, whitespace). A new `e2e/title-ids.spec.ts` checks both ids on the queue and the clipboard contents after each Copy, a title with no IMDb id, and a shared list's panel; the detail-panel parity spec now expects the IDs on every surface.
+
 ## [1.77.0] — 2026-12-09
 
 ### feat: "+ Add" is a button, not a tab (#371)
