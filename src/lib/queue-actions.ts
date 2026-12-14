@@ -6,7 +6,7 @@ import {
 	toggledChange,
 	watchedChange,
 	watchState,
-	type CaughtUpMode,
+	type StateMode,
 	type WatchedChange
 } from './caught-up';
 import type { SortKey, ServiceFilterKey } from './queue-controls.svelte';
@@ -410,9 +410,10 @@ export function visibleInList(
 
 /** The switches that decide which titles a queue or list view shows. */
 export interface TitleFilterView {
-	showWatched: boolean;
+	/** What to do with titles you've watched. */
+	watched: StateMode;
 	/** What to do with titles you're caught up on (#347). */
-	caughtUp: CaughtUpMode;
+	caughtUp: StateMode;
 	serviceFilter: ServiceFilterKey;
 	subscribedIds: ReadonlySet<number>;
 }

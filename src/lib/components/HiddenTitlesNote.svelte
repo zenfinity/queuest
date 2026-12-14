@@ -8,7 +8,7 @@
 		type HiddenCounts
 	} from '$lib/hidden-titles';
 
-	// Says how many titles the watched switch, the caught-up control and the
+	// Says how many titles the Watched control, the Caught up control and the
 	// service filter are keeping off screen (#346, #347), and puts each one back
 	// with a tap. Inline, so a caller can drop it into a line of text or give it
 	// its own. The filters are the dock's own (global) state, so turning one off
@@ -26,10 +26,11 @@
 			<button
 				type="button"
 				class={link}
-				title="Show watched titles"
-				onclick={() => (queueControls.watchedOn = true)}
+				title={queueControls.watched === 'only' ? 'Back to your usual view' : 'Show watched titles'}
+				onclick={() =>
+					(queueControls.watched = queueControls.watched === 'only' ? 'hide' : 'include')}
 			>
-				{watchedHiddenLabel(counts.watched)}
+				{watchedHiddenLabel(counts.watched, queueControls.watched)}
 			</button>
 		{/if}
 		{#if counts.watched > 0 && (counts.caughtUp > 0 || counts.service > 0)}
