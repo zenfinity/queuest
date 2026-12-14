@@ -435,7 +435,7 @@ export function hiddenInScope(inScope: WatchlistItem[], view: TitleFilterView): 
 		else passing.push(item);
 	}
 	const shown = filterByService(passing, view.serviceFilter, view.subscribedIds);
-	return { watched, caughtUp, service: passing.length - shown.length };
+	return { requested: 0, watched, caughtUp, service: passing.length - shown.length };
 }
 
 /** Header numbers for a set of visible titles: how many, and the runtime still
@@ -792,6 +792,7 @@ export async function addCollectionItemToQueue(
 			shared_watch: _sharedWatch,
 			shared_seasons: _sharedSeasons,
 			shared_episode: _sharedEpisode,
+			removal_requests: _removalRequests,
 			current_season: _currentSeason,
 			current_episode: _currentEpisode,
 			current_episode_at: _currentEpisodeAt,

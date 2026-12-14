@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.80.0] — 2026-12-14
+
+### feat: members can ask the owner to remove a title from a shared list (#376)
+
+Remove on a shared list was the owner's alone, and nothing said so: a member opened the same details panel that has **✕ Remove** on their queue and on every other list, and found no button. It read as a bug. Now a member has the button, and it asks.
+
+- **A member's ✕ Remove** (in the details panel) confirms with "Hide this for you and ask {owner} to remove it for everyone?" and a **Hide and ask** button. It hides the title **for that member only**, records a request, and removes nothing for anyone else. The card's ✕ and the bulk "Remove from list" stay the owner's.
+- **Nothing is lost.** The title is counted in the list's hidden-titles note ("1 you asked to remove"). Tap it to show the titles you asked about, marked "Asked to remove" (or "Kept by owner"), and **↩ Bring back** in the panel takes the request back and shows the title again. Showing them is per list.
+- **The owner sees the requests** as a "Removal requests" strip on the list (who asked, with **Remove it** and **Keep it**), a "Removal requested" marker on the title, a notice with **Keep it** in its panel, and a count in the list's header ("1 removal request") that shows before the list is opened. **Remove it** removes the title for everyone, as it always has. **Keep it** clears the request and leaves the title where it is; it stays hidden for whoever asked until they bring it back. Nobody else is affected either way.
+- **Owners are unchanged.** Their Remove still removes outright, and there is no exception for titles a member added themselves.
+- **No notification yet.** The owner sees a request when they open the app. Telling them while they are away needs the server to learn something in plaintext, so it is its own decision: email is #377 and web push is #378, both related to the alerts backlog in #8.
+
+**After this deploys, older open tabs and home-screen apps must reload before editing a shared list.** A request is a new field on shared titles, so the shared-list format goes to 7 (`docs/ARCHITECTURE.md` §6); a build from before would strip it on its next write. Until it reloads it can still read the list, and its write is refused with the usual "newer version of Queuest. Reload to keep editing it" message rather than losing anything. There is no database migration and nothing to run against production.
+
+Details: a per-account `removal_requests` on shared items, `{ state: 'asked' | 'kept' | 'withdrawn', at }`, merged per account by the newer `at` (ties go to the state that hides least, so nothing is hidden by a clock accident) and stamped after the entry it replaces. One entry both hides the title for that member on every device and puts the request in front of the owner, so there is no second store to keep in step. Reading and writing it is `removal-requests.ts`; the actions are `requestRemoval`, `withdrawRemovalRequest` and `keepRequestedTitle`, which re-check against the merged list when they apply, so a Keep for a request that was withdrawn meanwhile does nothing.
+
+Tests: unit tests for the helpers, the merge (either direction, ties, a stale `asked` losing to a withdrawn request, an owner's Keep surviving a member's older copy), the parser (the three states, junk dropped, `__proto__`-style keys refused, the 50-account cap), and the actions against a stubbed blob (own entry only, nothing removed, format 7, not re-stamped on a retry, one Keep for several requesters). A new two-person `e2e/removal-requests.spec.ts` runs the whole thing: ask, hidden for the member, the owner's count and strip and marker, Keep it, the member getting the title back, asking again, and the owner removing it for everyone.
+
 ## [1.77.0] — 2026-12-09
 
 ### feat: "+ Add" is a button, not a tab (#371)

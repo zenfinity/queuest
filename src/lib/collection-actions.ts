@@ -44,7 +44,14 @@ import {
 	type CollectionItem,
 	type BallotEntry
 } from './collection-sync';
-import { itemKey, hasActiveTag, soloTagMap, type WatchlistItem } from './types';
+import {
+	itemKey,
+	hasActiveTag,
+	soloTagMap,
+	type RemovalRequestState,
+	type WatchlistItem
+} from './types';
+import { canMoveRequest, withRequestState } from './removal-requests';
 import type { WatchedChange } from './caught-up';
 import { getSyncStatus, restoreSyncState, setAccountId } from './sync';
 import { recordActivity } from './activity-log';
@@ -835,6 +842,101 @@ export async function setCollectionInLibrary(
 	return setMyInLibraryMark(collection, current, item, myAccountId, inLibrary, deps);
 }
 
+// ── Asking the owner to remove a title (#376) ─────────────────────────────
+// Only the owner may remove a title from a shared list, so a member asks: their
+// own entry in `removal_requests` goes to `asked`, which hides the title for them
+// and puts it on the owner's list of requests. The owner answers by removing it
+// (removeItemFromSharedCollection, as always) or by keeping it, which moves the
+// entry to `kept`. A member can take a request back, which shows the title again.
+//
+// Like every write here it is applied *after* the merge, on every attempt, so it
+// is checked against the entry as it is then (`canMoveRequest`): a Keep for a
+// request that was withdrawn meanwhile does nothing, and a retry after a version
+// conflict doesn't stamp the entry a second time. Nothing here touches anything
+// but the one entry, so it can't clobber another member's.
+
+/**
+ * Moves each of `accountIds`' requests on one shared item to `to`, those that can
+ * go there, in one write.
+ */
+async function moveRemovalRequests(
+	collection: SharedCollection,
+	current: CollectionItem[],
+	item: CollectionItem,
+	accountIds: string[],
+	to: RemovalRequestState,
+	deps: CollectionActionDeps
+): Promise<CollectionItem[] | null> {
+	deps.setBusy(true);
+	deps.setError('');
+	try {
+		const dekB64 = await openCollectionKey(collection.wrappedKey);
+		const dek = await importDek(dekB64, false);
+		return await syncCollectionItems(
+			collection.id,
+			dek,
+			current,
+			(merged) =>
+				merged.map((i) => {
+					if (i.tmdb_id !== item.tmdb_id || i.media_type !== item.media_type) return i;
+					let requests = i.removal_requests;
+					for (const accountId of accountIds) {
+						if (!canMoveRequest(requests?.[accountId]?.state, to)) continue;
+						requests = withRequestState({ removal_requests: requests }, accountId, to);
+					}
+					return requests === i.removal_requests ? i : { ...i, removal_requests: requests };
+				}),
+			collection.memberDekVersion
+		);
+	} catch (e) {
+		deps.setError(e instanceof Error ? e.message : 'Could not save that. Try again.');
+		return null;
+	} finally {
+		deps.setBusy(false);
+	}
+}
+
+/**
+ * A member's request that the owner remove this title: hides it for them and
+ * tells the owner, in the app, next time they open the list. Removes nothing
+ * for anyone else.
+ */
+export function requestRemoval(
+	collection: SharedCollection,
+	current: CollectionItem[],
+	item: CollectionItem,
+	myAccountId: string,
+	deps: CollectionActionDeps
+): Promise<CollectionItem[] | null> {
+	return moveRemovalRequests(collection, current, item, [myAccountId], 'asked', deps);
+}
+
+/** Takes the request back (or, after the owner kept it, just brings the title back): shows it again. */
+export function withdrawRemovalRequest(
+	collection: SharedCollection,
+	current: CollectionItem[],
+	item: CollectionItem,
+	myAccountId: string,
+	deps: CollectionActionDeps
+): Promise<CollectionItem[] | null> {
+	return moveRemovalRequests(collection, current, item, [myAccountId], 'withdrawn', deps);
+}
+
+/**
+ * The owner's "Keep it": answers the requests on a title by leaving it on the
+ * list. It stays hidden for each member who asked until they bring it back, and
+ * nothing changes for anyone else. Owner-only in the UI, like removing.
+ */
+export function keepRequestedTitle(
+	collection: SharedCollection,
+	current: CollectionItem[],
+	item: CollectionItem,
+	requesterIds: string[],
+	deps: CollectionActionDeps
+): Promise<CollectionItem[] | null> {
+	return moveRemovalRequests(collection, current, item, requesterIds, 'kept', deps);
+}
+
 /**
  * The Jellyfin library check's shared-list pass: across every shared list
  * this account belongs to, sets this account's own `in_library` entry on each
@@ -1150,6 +1252,7 @@ export async function keepTitlesAsPersonalList(
 			shared_watch: _sharedWatch,
 			shared_seasons: _sharedSeasons,
 			shared_episode: _sharedEpisode,
+			removal_requests: _removalRequests,
 			current_season: _currentSeason,
 			current_episode: _currentEpisode,
 			current_episode_at: _currentEpisodeAt,

@@ -7,20 +7,28 @@
 
 import type { CaughtUpMode } from './caught-up';
 
-/** How many titles each filter is hiding. The watch-state filters are
- *  attributed first, then the service filter, the same order the views apply
- *  them in — so a watched title that the service filter would also drop counts
- *  once, as watched. A title is watched or caught up, never both. */
+/** How many titles each filter is hiding. On a shared list, the titles you asked
+ *  the owner to remove (#376) come first, since that is something you did to a
+ *  title rather than a filter you set; then the watch-state filters, then the
+ *  service filter, the same order the views apply them in — so a watched title
+ *  that the service filter would also drop counts once, as watched. A title is
+ *  watched or caught up, never both. Always 0 outside a shared list. */
 export interface HiddenCounts {
+	requested: number;
 	watched: number;
 	caughtUp: number;
 	service: number;
 }
 
-export const NONE_HIDDEN: HiddenCounts = { watched: 0, caughtUp: 0, service: 0 };
+export const NONE_HIDDEN: HiddenCounts = { requested: 0, watched: 0, caughtUp: 0, service: 0 };
 
 export function hiddenTotal(counts: HiddenCounts): number {
-	return counts.watched + counts.caughtUp + counts.service;
+	return counts.requested + counts.watched + counts.caughtUp + counts.service;
+}
+
+/** Titles you asked the owner to remove from a shared list (#376): hidden for you. */
+export function requestedHiddenLabel(count: number): string {
+	return `${count} you asked to remove`;
 }
 
 export function watchedHiddenLabel(count: number): string {

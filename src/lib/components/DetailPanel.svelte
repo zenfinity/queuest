@@ -63,6 +63,7 @@
 		onStepEpisode,
 		onClose,
 		footer,
+		notice,
 		queueColors = {},
 		sharedCollections = [],
 		activeSharedCollectionIds = [],
@@ -80,6 +81,11 @@
 		onStepEpisode?: (seasonNumber: number, delta: 1 | -1) => void;
 		onClose: () => void;
 		footer: Snippet<[DetailPanelItem]>;
+		// A line, or a few, pinned just above the footer where a tap on a footer
+		// button needs saying what it will do (a shared list's removal request,
+		// #376). The caller supplies its own wrapper, so a snippet that has nothing
+		// to say leaves no empty strip behind.
+		notice?: Snippet<[DetailPanelItem]>;
 		/** Colors for the personal-list chips below, keyed by list name. */
 		queueColors?: Record<string, string>;
 		sharedCollections?: { id: string; name: string }[];
@@ -637,6 +643,8 @@
 			{/if}
 		</div>
 	</div>
+
+	{#if notice}{@render notice(item)}{/if}
 
 	<!-- Sticky footer actions (caller-supplied — differs per page) -->
 	<div class="shrink-0 border-t border-gray-100 px-4 py-3 dark:border-gray-800 flex gap-2">

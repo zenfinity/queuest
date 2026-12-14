@@ -83,6 +83,7 @@
 	import { queueControls, SORT_DEFAULT_DIR, setSortBy } from '$lib/queue-controls.svelte';
 	import HiddenTitlesNote from '$lib/components/HiddenTitlesNote.svelte';
 	import { NONE_HIDDEN, hiddenTotal, type HiddenCounts } from '$lib/hidden-titles';
+	import { titlesWithRequests } from '$lib/removal-requests';
 	import type { SortKey, ViewKey } from '$lib/queue-controls.svelte';
 	import SharedListSection from '$lib/components/SharedListSection.svelte';
 	import ListSelectBar from '$lib/components/ListSelectBar.svelte';
@@ -148,6 +149,9 @@
 	let revokingInviteId: string | null = $state(null);
 	let revokeError = $state('');
 	let newActivityCounts: Record<string, number> = $state({});
+	// Titles with a removal request waiting on you, per shared list you own (#376),
+	// so a list's header can say so before it is opened.
+	let removalRequestCounts: Record<string, number> = $state({});
 	// Deliberately its own map, not queueColors — that one is keyed by
 	// personal list *name* and doubles as the "which names exist" source for
 	// the Lists section (see listCollections's extraNames below). Reusing it
@@ -254,6 +258,7 @@
 	async function loadSharedMembership() {
 		const grouped: Record<string, { id: string; name: string; color: string }[]> = {};
 		const loaded: { collection: SharedCollection; items: CollectionItem[] }[] = [];
+		const requests: Record<string, number> = {};
 		for (const coll of sharedCollections) {
 			let failed = false;
 			const { items: collItems } = await loadCollectionItems(coll, {
@@ -262,7 +267,10 @@
 					if (e) failed = true;
 				}
 			});
-			if (!failed) loaded.push({ collection: coll, items: collItems });
+			if (!failed) {
+				loaded.push({ collection: coll, items: collItems });
+				if (coll.role === 'owner') requests[coll.id] = titlesWithRequests(collItems);
+			}
 			const color = sharedListColors[coll.id] ?? sharedListColor(coll);
 			for (const ci of collItems) {
 				const key = itemKey(ci);
@@ -270,6 +278,7 @@
 			}
 		}
 		sharedMembership = new Map(Object.entries(grouped));
+		removalRequestCounts = requests;
 		// Make each title's watched state and seasons agree with whichever holder,
 		// queue or list, changed them last (#337, #342); announces on
 		// WATCHED_MIRRORED_EVENT if it changed the queue.
@@ -1501,6 +1510,7 @@
 							{budgetHours}
 							onCollapse={() => collapseShared(coll)}
 							newCount={newActivityCounts[coll.id]}
+							requestCount={removalRequestCounts[coll.id]}
 							addPath={addHrefForSharedList(coll.id)}
 							initiallyOpen={revealShared === coll.id}
 						>

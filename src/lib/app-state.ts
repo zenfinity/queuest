@@ -50,7 +50,8 @@ import {
 	type Provider,
 	type SeasonSummary,
 	type CastMember,
-	type ReleaseInfo
+	type ReleaseInfo,
+	type RemovalRequestState
 } from './types';
 import {
 	getAll,
@@ -387,6 +388,9 @@ function parseBackupItem(raw: unknown): BackupItem | null {
 		...(parseSharedEpisode(item.shared_episode)
 			? { shared_episode: parseSharedEpisode(item.shared_episode) }
 			: {}),
+		...(parseRemovalRequests(item.removal_requests)
+			? { removal_requests: parseRemovalRequests(item.removal_requests) }
+			: {}),
 		...(typeof item.added_by_account_id === 'string' && ACCOUNT_ID_RE.test(item.added_by_account_id)
 			? { added_by_account_id: item.added_by_account_id }
 			: item.added_by_account_id === null
@@ -495,6 +499,31 @@ function parseSharedEpisode(
 	if (season && episode) return { season, episode, at };
 	if (entry.season == null && entry.episode == null) return { at };
 	return undefined;
+}
+
+/**
+ * Validates the per-account removal requests on a shared item (#376): account
+ * id -> `{ state, at }`. Same untrusted-input posture as parseWatch (null-prototype
+ * output, the reject-list, the 50-entry cap). An entry whose state isn't one of the
+ * three, or that has no valid `at`, couldn't be read or merged, so it is dropped.
+ */
+const REMOVAL_STATES = new Set<string>(['asked', 'kept', 'withdrawn']);
+
+function parseRemovalRequests(raw: unknown): WatchlistItem['removal_requests'] | undefined {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+	const out: NonNullable<WatchlistItem['removal_requests']> = Object.create(null);
+	let count = 0;
+	for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+		if (count >= MAX_WATCH_ENTRIES) break;
+		if (DANGEROUS_KEYS.has(key) || !ACCOUNT_ID_RE.test(key)) continue;
+		if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+		const entry = value as Record<string, unknown>;
+		const at = validateIsoDate(entry.at);
+		if (!at || typeof entry.state !== 'string' || !REMOVAL_STATES.has(entry.state)) continue;
+		out[key] = { state: entry.state as RemovalRequestState, at };
+		count++;
+	}
+	return count > 0 ? out : undefined;
 }
 
 /** Validates a list-wide watched state (#342): a boolean and the time it was set. */

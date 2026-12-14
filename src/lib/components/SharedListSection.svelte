@@ -37,6 +37,9 @@
 		setCollectionEpisode,
 		setCollectionInLibrary,
 		removeItemFromSharedCollection,
+		requestRemoval,
+		withdrawRemovalRequest,
+		keepRequestedTitle,
 		setMyBallot,
 		type SharedCollection,
 		type CollectionMember
@@ -49,6 +52,12 @@
 		type BallotEntry
 	} from '$lib/collection-sync';
 	import { sharedViewId, sharedAsQueueItem } from '$lib/shared-view';
+	import {
+		isHiddenForMe,
+		pendingRequesters,
+		removalEntryOf,
+		titlesWithRequests
+	} from '$lib/removal-requests';
 	import DetailWatchedButton from './DetailWatchedButton.svelte';
 	import DetailRemoveButton from './DetailRemoveButton.svelte';
 	import { bordaTally } from '$lib/ranking';
@@ -87,6 +96,7 @@
 		listContext,
 		onCollapse,
 		newCount,
+		requestCount,
 		addPath,
 		initiallyOpen = false
 	}: {
@@ -112,6 +122,10 @@
 		// stays visible even while collapsed rather than hiding behind
 		// footerActions like the rest of the caller's chrome.
 		newCount?: number;
+		// How many titles have a removal request waiting on the owner (#376), for the
+		// header while the list hasn't been opened yet (its titles aren't loaded until
+		// it is). Once they are, the list counts its own. Owner's lists only.
+		requestCount?: number;
 		// Called when the list is collapsed (#350), so the caller can drop whatever it
 		// had armed or open for it: a delete or leave waiting for its confirm, the
 		// Info panel. Those controls only exist while expanded, and one left armed
@@ -138,6 +152,10 @@
 	let togglingKey = $state('');
 	let removingKey = $state('');
 	let rankingBusy = $state(false);
+	// Whether this list shows the titles you asked the owner to remove (#376). They
+	// are hidden for you by default, which is the point of asking; this is how you
+	// get to one to bring it back. Per list, and only until you look away.
+	let showRequested = $state(false);
 	let showRankings = $state(false);
 	// Two-tap confirm, same "arm, then a second click removes" pattern as the
 	// bulk-remove/delete-list controls elsewhere in the app — this is
@@ -153,6 +171,16 @@
 		if (userId === myUserId) return 'You';
 		return members.find((m) => m.userId === userId)?.email ?? 'A member';
 	}
+
+	// Who asked, for the owner's list of removal requests (#376). A member who has
+	// since left the list still has their request on the title.
+	function requesterLabel(userId: string): string {
+		if (userId === myUserId) return 'You';
+		return members.find((m) => m.userId === userId)?.email ?? 'A former list member';
+	}
+	let ownerLabel = $derived(
+		members.find((m) => m.userId === collection.ownerUserId)?.email ?? 'the list owner'
+	);
 
 	// RankingHint's "Sam's stars combine with yours" copy names the real
 	// collaborator when there's exactly one other member — the common case
@@ -414,6 +442,44 @@
 		removeArmedKey = null;
 	}
 
+	// A member can't remove a title from a shared list, so the same ✕ Remove asks
+	// the owner to (#376): the first tap arms, with the sentence the panel shows,
+	// and the second hides the title for them and records the request. Nothing
+	// changes for anyone else, so unlike removing it needs no more care than that.
+	async function askToRemoveAction(item: CollectionItem) {
+		if (!myUserId) return;
+		const key = itemKey(item);
+		if (removeArmedKey !== key) {
+			removeArmedKey = key;
+			return;
+		}
+		removingKey = key;
+		const result = await requestRemoval(collection, items, item, myUserId, noop);
+		if (result) items = result;
+		// What you just asked about should disappear, not sit there because you
+		// once chose to look at an earlier request.
+		showRequested = false;
+		removingKey = '';
+		removeArmedKey = null;
+	}
+
+	// Takes a request back, or brings back a title the owner kept: it shows again.
+	async function bringBackAction(item: CollectionItem) {
+		if (!myUserId) return;
+		removingKey = itemKey(item);
+		const result = await withdrawRemovalRequest(collection, items, item, myUserId, noop);
+		if (result) items = result;
+		removingKey = '';
+	}
+
+	// The owner's "Keep it": the title stays, and stays hidden for whoever asked.
+	async function keepAction(item: CollectionItem) {
+		removingKey = itemKey(item);
+		const result = await keepRequestedTitle(collection, items, item, pendingRequesters(item), noop);
+		if (result) items = result;
+		removingKey = '';
+	}
+
 	function inLibraryForMe(item: CollectionItem): string | null {
 		return (myUserId && item.in_library?.[myUserId]) || null;
 	}
@@ -501,8 +567,14 @@
 	// the view drops. Watched and caught up (#347) go first and are attributed
 	// first, the same as in the queue and personal lists; what survives both is the
 	// same either way.
+	// What you asked the owner to remove (#376) goes before either, attributed first:
+	// it is something you did to a title, not a filter. Hidden unless you've asked
+	// to see them, which is how you get to one to bring it back.
+	let notRequested = $derived(
+		showRequested || !myUserId ? items : items.filter((i) => !isHiddenForMe(i, myUserId))
+	);
 	let notHiddenByState = $derived(
-		items.filter(
+		notRequested.filter(
 			(i) =>
 				hiddenByState(watchStateOf(i, isWatched(i), listSeasons(i)), {
 					showWatched: queueControls.watchedOn,
@@ -525,7 +597,7 @@
 	let hiddenTitles: HiddenCounts = $derived.by(() => {
 		let watched = 0;
 		let caughtUp = 0;
-		for (const i of items) {
+		for (const i of notRequested) {
 			const by = hiddenByState(watchStateOf(i, isWatched(i), listSeasons(i)), {
 				showWatched: queueControls.watchedOn,
 				caughtUp: queueControls.caughtUp
@@ -533,7 +605,12 @@
 			if (by === 'watched') watched++;
 			else if (by === 'caught-up') caughtUp++;
 		}
-		return { watched, caughtUp, service: notHiddenByState.length - filteredByService.length };
+		return {
+			requested: items.length - notRequested.length,
+			watched,
+			caughtUp,
+			service: notHiddenByState.length - filteredByService.length
+		};
 	});
 
 	let visibleItems = $derived.by(() => {
@@ -564,6 +641,32 @@
 	});
 
 	let remainingMins = $derived.by(() => visibleItems.reduce((s, i) => s + rt(i), 0));
+
+	// ── Removal requests (#376) ──────────────────────────────────────────────
+	// The owner's list of what members have asked to have removed: every title with
+	// a request waiting, whatever the filters are hiding.
+	let requestedItems = $derived(
+		collection.role === 'owner'
+			? items.filter((i) => !i.deleted_at && pendingRequesters(i).length > 0)
+			: []
+	);
+	// What the header says before the list is opened, and once it is, what is true now.
+	let requestsWaiting = $derived(
+		collection.role !== 'owner' ? 0 : loaded ? titlesWithRequests(items) : (requestCount ?? 0)
+	);
+	// Titles you asked about that are on screen because you chose to show them.
+	let shownRequested = $derived(
+		showRequested && myUserId ? items.filter((i) => isHiddenForMe(i, myUserId)).length : 0
+	);
+
+	/** The marker on a card or row: what the title's request says, to whoever it matters to. */
+	function requestChip(item: CollectionItem): string | null {
+		if (collection.role === 'owner') {
+			return pendingRequesters(item).length > 0 ? 'Removal requested' : null;
+		}
+		const state = removalEntryOf(item, myUserId)?.state;
+		return state === 'asked' ? 'Asked to remove' : state === 'kept' ? 'Kept by owner' : null;
+	}
 
 	// ── The queue's own views, fed shared items (#334) ───────────────────────
 	// QueueGridView/QueueListView key everything off a numeric `id`; a
@@ -699,6 +802,20 @@
      detail panel. -->
 {#snippet sharedBadge(qi: WatchlistItem, variant: 'grid' | 'row')}
 	{@const item = byViewId.get(qi.id)}
+	{@const chip = item ? requestChip(item) : null}
+	{#if chip}
+		{#if variant === 'grid'}
+			<span
+				class="absolute bottom-2 left-2 rounded bg-amber-900/85 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300"
+				>{chip}</span
+			>
+		{:else}
+			<span
+				class="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-semibold leading-none text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
+				>{chip}</span
+			>
+		{/if}
+	{/if}
 	{#if item && hasNewActivity(item, lastViewed)}
 		{#if variant === 'grid'}
 			<span
@@ -934,9 +1051,73 @@
 			/>
 		{/if}
 	{/if}
+	{#if loaded && !loading && !error && requestedItems.length > 0}
+		<!-- The owner's answers to make (#376). Whatever the filters are hiding, a
+		     title someone asked to have removed is here. -->
+		<section
+			aria-label="Removal requests"
+			class="mb-3 mr-3 rounded-lg border border-amber-200 bg-amber-50 p-3 dark:border-amber-900/50 dark:bg-amber-900/10"
+		>
+			<h3 class="mb-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
+				Removal requests
+			</h3>
+			<ul class="space-y-3">
+				{#each requestedItems as requested (itemKey(requested))}
+					{@const key = itemKey(requested)}
+					<!-- Stacked on a phone, so the title and who asked get the width and the
+					     two answers sit together under them. -->
+					<li class="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+						<div class="min-w-0 sm:flex-1">
+							<button
+								type="button"
+								class="block max-w-full text-left text-sm font-medium break-words text-gray-800 hover:underline dark:text-gray-200"
+								onclick={() => (detailItem = requested)}>{requested.title}</button
+							>
+							<p class="text-xs break-words text-gray-500 dark:text-gray-400">
+								{pendingRequesters(requested).map(requesterLabel).join(', ')} asked to remove it
+							</p>
+						</div>
+						<div class="flex shrink-0 gap-2">
+							<button
+								type="button"
+								class="shrink-0 rounded-md px-2 py-1 text-xs font-medium transition-colors disabled:opacity-40 {removeArmedKey ===
+								key
+									? 'bg-red-600 text-white hover:bg-red-700'
+									: 'bg-white text-red-600 hover:bg-red-100 dark:bg-gray-800 dark:text-red-400 dark:hover:bg-red-900/30'}"
+								disabled={removingKey === key}
+								onclick={() => removeItemAction(requested)}
+							>
+								{removeArmedKey === key ? 'Confirm remove' : 'Remove it'}
+							</button>
+							<button
+								type="button"
+								class="shrink-0 rounded-md bg-white px-2 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+								disabled={removingKey === key}
+								onclick={() => keepAction(requested)}
+							>
+								Keep it
+							</button>
+						</div>
+					</li>
+				{/each}
+			</ul>
+		</section>
+	{/if}
 	{#if loaded && !loading && !error && hiddenTotal(hiddenTitles) > 0}
 		<p class="mb-2 text-xs text-gray-500 dark:text-gray-400">
-			<HiddenTitlesNote counts={hiddenTitles} />
+			<HiddenTitlesNote counts={hiddenTitles} onShowRequested={() => (showRequested = true)} />
+		</p>
+	{/if}
+	{#if loaded && !loading && !error && shownRequested > 0}
+		<p class="mb-2 text-xs text-gray-500 dark:text-gray-400">
+			Showing {shownRequested} you asked to remove ·
+			<button
+				type="button"
+				class="underline decoration-dotted underline-offset-2 hover:text-gray-700 dark:hover:text-gray-200"
+				onclick={() => (showRequested = false)}
+			>
+				Hide {shownRequested === 1 ? 'it' : 'them'} again
+			</button>
 		</p>
 	{/if}
 	{#if loading}
@@ -1057,6 +1238,13 @@
 					{newCount} new
 				</span>
 			{/if}
+			{#if requestsWaiting > 0}
+				<span
+					class="shrink-0 rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white"
+				>
+					{requestsWaiting} removal request{requestsWaiting === 1 ? '' : 's'}
+				</span>
+			{/if}
 			{#if loaded}
 				<span class="shrink-0 text-xs text-gray-400 dark:text-gray-500">
 					{visibleItems.length} title{visibleItems.length === 1 ? '' : 's'}{visibleItems.length > 0
@@ -1141,6 +1329,67 @@
 						if (wasArmed) detailItem = null;
 					}}
 				/>
+			{:else if myUserId}
+				<!-- A member can't remove a title, so Remove asks the owner to (#376). The
+				     notice above says what the confirming tap does. Once they have asked, the
+				     title is hidden for them and this is how they bring it back. -->
+				{@const key = itemKey(di)}
+				{#if isHiddenForMe(di, myUserId)}
+					<button
+						class="rounded-lg bg-gray-100 px-4 py-2 text-sm text-gray-700 transition-colors hover:bg-gray-200 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+						disabled={removingKey === key}
+						onclick={() => bringBackAction(di)}>↩ Bring back</button
+					>
+				{:else}
+					<DetailRemoveButton
+						armed={removeArmedKey === key}
+						armedLabel="Hide and ask"
+						disabled={removingKey === key}
+						onclick={async () => {
+							const wasArmed = removeArmedKey === key;
+							await askToRemoveAction(di);
+							if (wasArmed) detailItem = null;
+						}}
+					/>
+				{/if}
+			{/if}
+		{/snippet}
+		{#snippet notice()}
+			{#if collection.role === 'owner'}
+				{@const asking = pendingRequesters(di)}
+				{#if asking.length > 0}
+					<div
+						class="shrink-0 border-t border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-900/20 dark:text-amber-200"
+					>
+						<p>{asking.map(requesterLabel).join(', ')} asked to remove this.</p>
+						<p class="mt-0.5 opacity-80">
+							✕ Remove takes it off the list for everyone. Keeping it leaves it there, still hidden
+							for them.
+						</p>
+						<button
+							type="button"
+							class="mt-2 rounded-md bg-white px-2 py-1 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-100 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700"
+							disabled={removingKey === itemKey(di)}
+							onclick={() => keepAction(di)}>Keep it</button
+						>
+					</div>
+				{/if}
+			{:else if myUserId}
+				{@const mine = removalEntryOf(di, myUserId)?.state}
+				{@const armed = removeArmedKey === itemKey(di) && !isHiddenForMe(di, myUserId)}
+				{#if armed || mine === 'asked' || mine === 'kept'}
+					<p
+						class="shrink-0 border-t border-gray-100 px-4 py-3 text-xs text-gray-600 dark:border-gray-800 dark:text-gray-400"
+					>
+						{#if armed}
+							Hide this for you and ask {ownerLabel} to remove it for everyone?
+						{:else if mine === 'asked'}
+							You asked {ownerLabel} to remove this. It stays hidden for you until you bring it back.
+						{:else}
+							{ownerLabel} kept this on the list. It stays hidden for you until you bring it back.
+						{/if}
+					</p>
+				{/if}
 			{/if}
 		{/snippet}
 	</DetailPanel>

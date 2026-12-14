@@ -18,6 +18,8 @@ import {
 	mergeSharedWatch,
 	mergeSharedSeasons,
 	mergeSharedEpisode,
+	mergeRemovalRequests,
+	removalRequestWins,
 	sharedEpisodePosition,
 	sharedEpisodeView,
 	queueEpisodeFromShared,
@@ -717,8 +719,8 @@ describe('mergeCollectionSeasonWatch (#329)', () => {
 		expect(merged.season_watch?.[BOB]?.seasons).toEqual([2]);
 	});
 
-	it('this build writes format 6, which is what makes older builds refuse the list (#134)', () => {
-		expect(COLLECTION_FORMAT).toBe(6);
+	it('this build writes format 7, which is what makes older builds refuse the list (#376)', () => {
+		expect(COLLECTION_FORMAT).toBe(7);
 	});
 });
 
@@ -1068,7 +1070,7 @@ describe('activity log (#344)', () => {
 		);
 
 		expect(server.puts).toBe(1);
-		expect(server.lastFormat).toBe('6');
+		expect(server.lastFormat).toBe(String(COLLECTION_FORMAT));
 		expect(seen(written(server))).toEqual([`added:tv:5:${ALICE}`]);
 		expect(written(server)[0].title).toBe('Severance');
 	});
@@ -1375,6 +1377,91 @@ describe('list-wide place inside a season (#134)', () => {
 			).toEqual({});
 			expect(clearTickedEpisode({ shared_episode: { at: T1 } }, [1, 2], T2)).toEqual({});
 			expect(clearTickedEpisode({}, [1, 2], T2)).toEqual({});
+		});
+	});
+});
+
+describe('removal requests (#376)', () => {
+	const T1 = '2026-08-01T00:00:00.000Z';
+	const T2 = '2026-08-02T00:00:00.000Z';
+	const asked = (at: string) => ({ state: 'asked' as const, at });
+	const kept = (at: string) => ({ state: 'kept' as const, at });
+	const withdrawn = (at: string) => ({ state: 'withdrawn' as const, at });
+
+	describe('mergeRemovalRequests', () => {
+		it('the newer entry wins whole, in either direction', () => {
+			expect(mergeRemovalRequests({ [ALICE]: asked(T1) }, { [ALICE]: kept(T2) })).toEqual({
+				[ALICE]: kept(T2)
+			});
+			expect(mergeRemovalRequests({ [ALICE]: kept(T2) }, { [ALICE]: asked(T1) })).toEqual({
+				[ALICE]: kept(T2)
+			});
+		});
+
+		it('a withdrawn request beats an older copy still saying asked, which is why it is stored', () => {
+			expect(mergeRemovalRequests({ [ALICE]: asked(T1) }, { [ALICE]: withdrawn(T2) })).toEqual({
+				[ALICE]: withdrawn(T2)
+			});
+			expect(mergeRemovalRequests({ [ALICE]: withdrawn(T2) }, { [ALICE]: asked(T1) })).toEqual({
+				[ALICE]: withdrawn(T2)
+			});
+		});
+
+		it('keeps every account’s entry: two members asking at once both survive', () => {
+			expect(mergeRemovalRequests({ [ALICE]: asked(T1) }, { [BOB]: asked(T2) })).toEqual({
+				[ALICE]: asked(T1),
+				[BOB]: asked(T2)
+			});
+		});
+
+		it('settles a tie the same way on both sides: the state that hides least', () => {
+			for (const [a, b, winner] of [
+				[asked(T1), kept(T1), asked(T1)],
+				[withdrawn(T1), asked(T1), withdrawn(T1)],
+				[withdrawn(T1), kept(T1), withdrawn(T1)]
+			] as const) {
+				expect(mergeRemovalRequests({ [ALICE]: a }, { [ALICE]: b })).toEqual({ [ALICE]: winner });
+				expect(mergeRemovalRequests({ [ALICE]: b }, { [ALICE]: a })).toEqual({ [ALICE]: winner });
+			}
+			expect(removalRequestWins(asked(T1), asked(T1))).toBe(false);
+		});
+
+		it('takes whichever side has any, and nothing from nothing', () => {
+			expect(mergeRemovalRequests(undefined, { [ALICE]: asked(T1) })).toEqual({
+				[ALICE]: asked(T1)
+			});
+			expect(mergeRemovalRequests({ [ALICE]: asked(T1) }, undefined)).toEqual({
+				[ALICE]: asked(T1)
+			});
+			expect(mergeRemovalRequests(undefined, undefined)).toBeUndefined();
+		});
+	});
+
+	describe('mergeCollectionItem', () => {
+		it('merges requests on their own stamps, whichever side has the newer row', () => {
+			const edited = item({ title: 'Renamed', updated_at: T2 });
+			const asking = item({ removal_requests: { [ALICE]: asked(T1) } });
+			const merged = mergeCollectionItem(edited, asking);
+			expect(merged.title).toBe('Renamed');
+			expect(merged.removal_requests).toEqual({ [ALICE]: asked(T1) });
+			expect(mergeCollectionItem(asking, edited).removal_requests).toEqual(merged.removal_requests);
+		});
+
+		it('an owner’s Keep and the member’s own hide survive each other', () => {
+			// Alice asked; the owner kept it on one device while Alice's other device
+			// (with an older copy) pushed: the answer is what everyone ends up with.
+			const answered = item({ removal_requests: { [ALICE]: kept(T2) } });
+			const stale = item({ removal_requests: { [ALICE]: asked(T1) } });
+			expect(mergeCollectionItem(answered, stale).removal_requests).toEqual({
+				[ALICE]: kept(T2)
+			});
+			expect(mergeCollectionItem(stale, answered).removal_requests).toEqual({
+				[ALICE]: kept(T2)
+			});
+		});
+
+		it('adds nothing to an item that has none', () => {
+			expect('removal_requests' in mergeCollectionItem(item(), item())).toBe(false);
 		});
 	});
 });
