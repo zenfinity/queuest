@@ -1,13 +1,13 @@
 import { test, expect } from '@playwright/test';
 import { uniqueEmail, signUp, seedItem } from './helpers';
 
-// #346: the watched switch and the service filter hide titles without a word,
+// #346: the Watched control and the service filter hide titles without a word,
 // so a chip on one list ("also in Together") could point at a list that looked
 // like it didn't have the title. Every view that hides titles now says how many
 // and why, and the note puts them back. What a unit test can't see is the page
 // agreeing with itself: the count, the header, and what's actually on screen.
 
-const WATCHED_SWITCH = { name: 'Show watched items' };
+const WATCHED_CONTROL = (mode: string) => ({ name: `Watched titles: ${mode}` });
 
 test('the queue says how many watched titles it is hiding, and shows them when asked', async ({
 	page
@@ -27,7 +27,7 @@ test('the queue says how many watched titles it is hiding, and shows them when a
 	await expect(note).toBeVisible();
 
 	await note.click();
-	await expect(page.getByRole('switch', WATCHED_SWITCH)).toBeChecked();
+	await expect(page.getByRole('button', WATCHED_CONTROL('Included'))).toBeVisible();
 	await expect(page.getByText(/watched hidden/)).toHaveCount(0);
 	await expect(page.getByText(`Alpha ${stamp}`).first()).toBeVisible();
 	await expect(page.getByText(`Beta ${stamp}`).first()).toBeVisible();

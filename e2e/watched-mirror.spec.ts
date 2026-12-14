@@ -51,8 +51,8 @@ test('watched in the queue shows on the shared list, and unwatched there shows i
 		await shared.getByRole('button', { name: `Toggle ${list}`, exact: true }).click();
 		// Turn watched items on, but never off: this runs again on each retry, and a
 		// plain click would hide them again on every second attempt.
-		const showWatched = page.getByRole('switch', { name: 'Show watched items' });
-		if ((await showWatched.getAttribute('aria-checked')) !== 'true') await showWatched.click();
+		const showWatched = page.getByRole('button', { name: 'Watched titles: Hidden' });
+		if (await showWatched.count()) await showWatched.click();
 		await expect(shared.getByRole('button', { name: 'Unwatch' }).first()).toBeVisible({
 			timeout: 8000
 		});

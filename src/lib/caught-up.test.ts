@@ -3,16 +3,19 @@ import {
 	airedSeasonNumbers,
 	canCatchUp,
 	hiddenByState,
+	stateFilterSummary,
+	CAUGHT_UP_LABEL,
+	WATCHED_LABEL,
 	isFinishedSeries,
 	isReturning,
-	nextCaughtUpMode,
+	nextStateMode,
 	toggledChange,
 	watchButtonLabel,
 	watchButtonTitle,
 	watchedChange,
 	watchState,
 	watchStateOf,
-	type CaughtUpMode,
+	type StateMode,
 	type WatchSubject
 } from './caught-up';
 import { makeItem } from './test-fixtures';
@@ -238,46 +241,97 @@ describe('toggledChange', () => {
 });
 
 describe('hiddenByState', () => {
-	const modes: CaughtUpMode[] = ['hide', 'include', 'only'];
+	const modes: StateMode[] = ['hide', 'include', 'only'];
 	const states = ['none', 'watched', 'caught-up'] as const;
 
-	it('hides watched by the Watched switch and caught up by its own control', () => {
-		expect(hiddenByState('none', { showWatched: false, caughtUp: 'hide' })).toBeNull();
-		expect(hiddenByState('watched', { showWatched: false, caughtUp: 'hide' })).toBe('watched');
-		expect(hiddenByState('watched', { showWatched: true, caughtUp: 'hide' })).toBeNull();
-		expect(hiddenByState('caught-up', { showWatched: true, caughtUp: 'hide' })).toBe('caught-up');
-		expect(hiddenByState('caught-up', { showWatched: false, caughtUp: 'include' })).toBeNull();
+	it('hides watched titles by the Watched control and caught-up ones by their own', () => {
+		expect(hiddenByState('none', { watched: 'hide', caughtUp: 'hide' })).toBeNull();
+		expect(hiddenByState('watched', { watched: 'hide', caughtUp: 'hide' })).toBe('watched');
+		expect(hiddenByState('watched', { watched: 'include', caughtUp: 'hide' })).toBeNull();
+		expect(hiddenByState('caught-up', { watched: 'include', caughtUp: 'hide' })).toBe('caught-up');
+		expect(hiddenByState('caught-up', { watched: 'hide', caughtUp: 'include' })).toBeNull();
 	});
 
-	it('keeps the two switches apart', () => {
-		// Watched on does not bring caught-up titles back, and Include does not bring watched ones.
-		expect(hiddenByState('caught-up', { showWatched: true, caughtUp: 'hide' })).toBe('caught-up');
-		expect(hiddenByState('watched', { showWatched: false, caughtUp: 'include' })).toBe('watched');
+	it('keeps the two controls apart', () => {
+		// Including watched does not bring caught-up titles back, and the reverse.
+		expect(hiddenByState('caught-up', { watched: 'include', caughtUp: 'hide' })).toBe('caught-up');
+		expect(hiddenByState('watched', { watched: 'hide', caughtUp: 'include' })).toBe('watched');
 	});
 
-	it('shows only caught-up titles in Only mode, whatever the Watched switch says', () => {
-		for (const showWatched of [false, true]) {
-			expect(hiddenByState('caught-up', { showWatched, caughtUp: 'only' })).toBeNull();
-			expect(hiddenByState('none', { showWatched, caughtUp: 'only' })).toBe('caught-up');
-			expect(hiddenByState('watched', { showWatched, caughtUp: 'only' })).toBe('caught-up');
+	it('shows only caught-up titles in Caught up Only mode, whatever Watched says', () => {
+		for (const watched of ['hide', 'include'] as const) {
+			expect(hiddenByState('caught-up', { watched, caughtUp: 'only' })).toBeNull();
+			expect(hiddenByState('none', { watched, caughtUp: 'only' })).toBe('caught-up');
+			expect(hiddenByState('watched', { watched, caughtUp: 'only' })).toBe('caught-up');
 		}
 	});
 
+	it('shows only watched titles in Watched Only mode, whatever Caught up says', () => {
+		for (const caughtUp of ['hide', 'include'] as const) {
+			expect(hiddenByState('watched', { watched: 'only', caughtUp })).toBeNull();
+			expect(hiddenByState('none', { watched: 'only', caughtUp })).toBe('watched');
+			expect(hiddenByState('caught-up', { watched: 'only', caughtUp })).toBe('watched');
+		}
+	});
+
+	it('shows watched and caught-up titles together when both are on Only', () => {
+		const both = { watched: 'only', caughtUp: 'only' } as const;
+		expect(hiddenByState('watched', both)).toBeNull();
+		expect(hiddenByState('caught-up', both)).toBeNull();
+		// What is left out is counted under Watched.
+		expect(hiddenByState('none', both)).toBe('watched');
+	});
+
+	it('always shows a title with something left to watch, unless an Only mode is on', () => {
+		for (const watched of ['hide', 'include'] as const)
+			for (const caughtUp of ['hide', 'include'] as const)
+				expect(hiddenByState('none', { watched, caughtUp })).toBeNull();
+	});
+
 	it('only ever names one cause', () => {
-		for (const mode of modes)
-			for (const state of states)
-				for (const showWatched of [false, true]) {
-					const by = hiddenByState(state, { showWatched, caughtUp: mode });
+		for (const watched of modes)
+			for (const caughtUp of modes)
+				for (const state of states) {
+					const by = hiddenByState(state, { watched, caughtUp });
 					expect([null, 'watched', 'caught-up']).toContain(by);
 				}
 	});
 });
 
-describe('nextCaughtUpMode', () => {
+describe('stateFilterSummary', () => {
+	it('is empty when both controls are on Hide', () => {
+		expect(stateFilterSummary({ watched: 'hide', caughtUp: 'hide' })).toBe('');
+	});
+
+	it('says what each control is letting in', () => {
+		expect(stateFilterSummary({ watched: 'include', caughtUp: 'hide' })).toBe(' · showing watched');
+		expect(stateFilterSummary({ watched: 'only', caughtUp: 'hide' })).toBe(' · only watched');
+		expect(stateFilterSummary({ watched: 'hide', caughtUp: 'include' })).toBe(
+			' · showing caught up'
+		);
+		expect(stateFilterSummary({ watched: 'hide', caughtUp: 'only' })).toBe(' · only caught up');
+		expect(stateFilterSummary({ watched: 'include', caughtUp: 'only' })).toBe(
+			' · showing watched · only caught up'
+		);
+	});
+});
+
+describe('the dock labels', () => {
+	it('words each mode of the two controls the same way', () => {
+		expect(CAUGHT_UP_LABEL).toEqual({
+			hide: 'Caught up',
+			include: '✓ Caught up',
+			only: 'Only caught up'
+		});
+		expect(WATCHED_LABEL).toEqual({ hide: 'Watched', include: '✓ Watched', only: 'Only watched' });
+	});
+});
+
+describe('nextStateMode', () => {
 	it('cycles hide → include → only → hide', () => {
-		expect(nextCaughtUpMode('hide')).toBe('include');
-		expect(nextCaughtUpMode('include')).toBe('only');
-		expect(nextCaughtUpMode('only')).toBe('hide');
+		expect(nextStateMode('hide')).toBe('include');
+		expect(nextStateMode('include')).toBe('only');
+		expect(nextStateMode('only')).toBe('hide');
 	});
 });
 

@@ -28,7 +28,7 @@
 		type QueueActionDeps,
 		type ItemChips
 	} from '$lib/queue-actions';
-	import { hiddenByState, watchState } from '$lib/caught-up';
+	import { hiddenByState, stateFilterSummary, watchState } from '$lib/caught-up';
 	import { refreshCaughtUpReleases } from '$lib/release-refresh';
 	import { startDragSession, type DragAction } from '$lib/drag-session.svelte';
 	import { TMDB_IMG, formatRuntime } from '$lib/tmdb';
@@ -372,14 +372,14 @@
 	// have no items tagged yet so listCollections(items) alone would miss them.
 	let existingCollections = $derived(listCollections(items, Object.keys(queueColors)));
 
-	// The Watched switch is inclusive: off hides watched titles, on mixes them in.
-	// The Caught up control (#347) does the same for titles you're caught up on, and
-	// can also narrow the queue to just them.
+	// The Watched control hides watched titles, mixes them in, or narrows the queue
+	// to just them. The Caught up control (#347) does the same for titles you're
+	// caught up on.
 	let baseItems = $derived(
 		items.filter(
 			(i) =>
 				hiddenByState(watchState(i), {
-					showWatched: queueControls.watchedOn,
+					watched: queueControls.watched,
 					caughtUp: queueControls.caughtUp
 				}) === null
 		)
@@ -391,11 +391,11 @@
 		filterByService(baseItems, queueControls.serviceFilter, services.ids)
 	);
 
-	// What the Watched switch, the Caught up control and the service filter are
+	// What the Watched control, the Caught up control and the service filter are
 	// keeping off the page, by cause, for the summary line (#346, #347).
 	let hiddenTitles = $derived(
 		hiddenInScope(items, {
-			showWatched: queueControls.watchedOn,
+			watched: queueControls.watched,
 			caughtUp: queueControls.caughtUp,
 			serviceFilter: queueControls.serviceFilter,
 			subscribedIds: services.ids
@@ -779,12 +779,9 @@
 			<p class="text-xs text-gray-500 dark:text-gray-500">
 				{visibleItems.length} title{visibleItems.length === 1 ? '' : 's'} · ~{hms(
 					visibleItems.reduce((s, i) => s + remainingRuntime(i), 0)
-				)} remaining{queueControls.watchedOn ? ' · showing watched' : ''}{queueControls.caughtUp ===
-				'include'
-					? ' · showing caught up'
-					: queueControls.caughtUp === 'only'
-						? ' · only caught up'
-						: ''}{#if hiddenTotal(hiddenTitles) > 0}&nbsp;·&nbsp;<HiddenTitlesNote
+				)} remaining{stateFilterSummary(
+					queueControls
+				)}{#if hiddenTotal(hiddenTitles) > 0}&nbsp;·&nbsp;<HiddenTitlesNote
 						counts={hiddenTitles}
 					/>{/if}
 			</p>

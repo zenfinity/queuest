@@ -710,7 +710,7 @@ describe('visibleInList / summarizeList (#331)', () => {
 	const AT = '2026-01-01T00:00:00.000Z';
 	const provider = { provider_id: 1, provider_name: 'A', logo_path: '' };
 	const view = {
-		showWatched: true,
+		watched: 'include' as const,
 		caughtUp: 'hide' as const,
 		serviceFilter: 'all' as const,
 		subscribedIds: new Set<number>()
@@ -737,9 +737,15 @@ describe('visibleInList / summarizeList (#331)', () => {
 	});
 
 	it('leaves watched titles out when they are hidden, so the header stops counting them', () => {
-		const hidden = visibleInList(items, 'Drama', { ...view, showWatched: false });
+		const hidden = visibleInList(items, 'Drama', { ...view, watched: 'hide' });
 		expect(hidden.map((i) => i.id)).toEqual([1, 4]);
 		expect(summarizeList(hidden)).toEqual({ count: 2, runtime: 130 });
+	});
+
+	it('shows nothing but the watched titles in Only mode, and the header follows', () => {
+		const only = visibleInList(items, 'Drama', { ...view, watched: 'only' });
+		expect(only.map((i) => i.id)).toEqual([2]);
+		expect(summarizeList(only)).toEqual({ count: 1, runtime: 50 });
 	});
 
 	it('applies the service filter', () => {
@@ -763,7 +769,7 @@ describe('hiddenInScope (#346)', () => {
 	const other = { provider_id: 2, provider_name: 'Other', logo_path: '' };
 	const subscribedIds = new Set([1]);
 	const view = {
-		showWatched: true,
+		watched: 'include' as const,
 		caughtUp: 'hide' as const,
 		serviceFilter: 'all' as const,
 		subscribedIds
@@ -781,7 +787,7 @@ describe('hiddenInScope (#346)', () => {
 	});
 
 	it('counts watched titles that the watched switch is hiding', () => {
-		expect(hiddenInScope(items, { ...view, showWatched: false })).toEqual({
+		expect(hiddenInScope(items, { ...view, watched: 'hide' })).toEqual({
 			watched: 2,
 			caughtUp: 0,
 			service: 0
@@ -816,7 +822,7 @@ describe('hiddenInScope (#346)', () => {
 
 		it('shows a caught-up title only when asked to', () => {
 			const ids = (caughtUpMode: 'hide' | 'include' | 'only') =>
-				visibleInList(mixed, 'Drama', { ...view, showWatched: false, caughtUp: caughtUpMode }).map(
+				visibleInList(mixed, 'Drama', { ...view, watched: 'hide', caughtUp: caughtUpMode }).map(
 					(i) => i.id
 				);
 			expect(ids('hide')).toEqual([1, 2]);
@@ -825,20 +831,39 @@ describe('hiddenInScope (#346)', () => {
 		});
 
 		it('counts it apart from watched titles, and Watched does not bring it back', () => {
-			expect(hiddenInScope(mixed, { ...view, showWatched: true })).toEqual({
+			expect(hiddenInScope(mixed, { ...view, watched: 'include' })).toEqual({
 				watched: 0,
 				caughtUp: 1,
 				service: 0
 			});
-			expect(hiddenInScope(mixed, { ...view, showWatched: false })).toEqual({
+			expect(hiddenInScope(mixed, { ...view, watched: 'hide' })).toEqual({
 				watched: 2,
 				caughtUp: 1,
 				service: 0
 			});
 		});
 
+		it('counts everything that is not watched as hidden in Watched Only mode', () => {
+			// The two watched titles stay; the two unwatched ones and the caught-up series
+			// are hidden because of the mode, so all three are counted under Watched.
+			expect(hiddenInScope(mixed, { ...view, watched: 'only' })).toEqual({
+				watched: 3,
+				caughtUp: 0,
+				service: 0
+			});
+			expect(visibleInList(mixed, 'Drama', { ...view, watched: 'only' }).map((i) => i.id)).toEqual([
+				3, 4
+			]);
+		});
+
+		it('shows watched and caught-up titles together when both are on Only', () => {
+			const both = { ...view, watched: 'only' as const, caughtUp: 'only' as const };
+			expect(visibleInList(mixed, 'Drama', both).map((i) => i.id)).toEqual([3, 4, 10]);
+			expect(hiddenInScope(mixed, both)).toEqual({ watched: 2, caughtUp: 0, service: 0 });
+		});
+
 		it('counts everything that is not caught up as hidden in Only mode', () => {
-			expect(hiddenInScope(mixed, { ...view, showWatched: true, caughtUp: 'only' })).toEqual({
+			expect(hiddenInScope(mixed, { ...view, watched: 'include', caughtUp: 'only' })).toEqual({
 				watched: 0,
 				caughtUp: 4,
 				service: 0
@@ -849,7 +874,7 @@ describe('hiddenInScope (#346)', () => {
 	it('counts a title that both filters would drop once, as watched', () => {
 		expect(
 			hiddenInScope(items, {
-				showWatched: false,
+				watched: 'hide' as const,
 				caughtUp: 'hide' as const,
 				serviceFilter: 'subscribed',
 				subscribedIds
@@ -861,7 +886,7 @@ describe('hiddenInScope (#346)', () => {
 		// "subscribed" with no subscriptions passes everything through (see filterByService).
 		expect(
 			hiddenInScope(items, {
-				showWatched: true,
+				watched: 'include' as const,
 				caughtUp: 'hide' as const,
 				serviceFilter: 'subscribed',
 				subscribedIds: new Set()
@@ -870,17 +895,19 @@ describe('hiddenInScope (#346)', () => {
 	});
 
 	it('always adds up with what visibleInList shows, whatever the filters', () => {
-		for (const showWatched of [true, false]) {
-			for (const serviceFilter of ['all', 'subscribed', 'not-subscribed'] as const) {
-				const v = { showWatched, caughtUp: 'hide' as const, serviceFilter, subscribedIds };
-				const tagged = items.filter((i) => hasActiveTag(i, 'Drama'));
-				const hidden = hiddenInScope(tagged, v);
-				expect(
-					visibleInList(items, 'Drama', v).length +
-						hidden.watched +
-						hidden.caughtUp +
-						hidden.service
-				).toBe(tagged.length);
+		for (const watched of ['include', 'hide', 'only'] as const) {
+			for (const caughtUp of ['include', 'hide', 'only'] as const) {
+				for (const serviceFilter of ['all', 'subscribed', 'not-subscribed'] as const) {
+					const v = { watched, caughtUp, serviceFilter, subscribedIds };
+					const tagged = items.filter((i) => hasActiveTag(i, 'Drama'));
+					const hidden = hiddenInScope(tagged, v);
+					expect(
+						visibleInList(items, 'Drama', v).length +
+							hidden.watched +
+							hidden.caughtUp +
+							hidden.service
+					).toBe(tagged.length);
+				}
 			}
 		}
 	});
