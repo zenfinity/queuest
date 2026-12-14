@@ -5,6 +5,8 @@
 	import { episodeProgress, releaseChip, remainingRuntime } from '$lib/progress';
 	import { providerHue } from '$lib/colors';
 	import { trapFocus } from '$lib/focus-trap';
+	import { copyText } from '$lib/clipboard';
+	import { titleIds } from '$lib/title-ids';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 
@@ -14,6 +16,10 @@
 	// each); whichever is present decides what displays as the item's year.
 	export interface DetailPanelItem {
 		id: number;
+		// TMDB's id for the title, shown (and copyable) in the IDs section. Not `id`:
+		// that is a queue row's own number, or a stand-in for a shared item, and is
+		// only TMDB's on a search result, whose caller passes it here.
+		tmdb_id?: number;
 		title: string;
 		poster_path: string | null;
 		overview: string | null;
@@ -125,6 +131,22 @@
 	let releasePopupOpen = $state(false);
 	let libraryBusy = $state(false);
 
+	// The IDs section's copy buttons: which id was just copied (or couldn't be), so
+	// its button can say so for a moment. The id itself is `select-all` text, so a
+	// copy that is refused still leaves a way to get it.
+	const ids = $derived(titleIds(item));
+	let copyResult = $state<{ key: string; ok: boolean } | null>(null);
+	let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+	async function copyId(key: string, value: string) {
+		const ok = await copyText(value);
+		copyResult = { key, ok };
+		clearTimeout(copyTimer);
+		copyTimer = setTimeout(() => (copyResult = null), 2000);
+	}
+
+	$effect(() => () => clearTimeout(copyTimer));
+
 	async function toggleInLibrary(e: Event) {
 		if (!onSetInLibrary) return;
 		const checked = (e.currentTarget as HTMLInputElement).checked;
@@ -180,6 +202,7 @@
 		overviewExpanded = false;
 		posterExpanded = false;
 		releasePopupOpen = false;
+		copyResult = null;
 	});
 
 	function close() {
@@ -640,6 +663,41 @@
 			{:else if chip}
 				<!-- Simpler release-info line for panels with no season-tracking UI -->
 				<p class="text-xs text-amber-600 dark:text-amber-400">{chip}</p>
+			{/if}
+
+			<!-- IDs — the title's TMDB and IMDb ids, to paste into another tool. The
+			     same on every surface that shows the panel; a row is left out when the
+			     title has no such id (an older title may have no IMDb one yet). -->
+			{#if ids.length}
+				<div>
+					<p class="mb-1.5 panel-label">IDs</p>
+					<dl class="space-y-1.5">
+						{#each ids as id (id.key)}
+							{@const result = copyResult?.key === id.key ? copyResult : null}
+							<div class="flex items-center gap-2 text-xs">
+								<dt class="w-20 shrink-0 text-gray-500 dark:text-gray-400">{id.label}</dt>
+								<dd
+									class="min-w-0 flex-1 truncate font-mono text-gray-700 select-all dark:text-gray-300"
+								>
+									{id.value}
+								</dd>
+								<button
+									type="button"
+									onclick={() => copyId(id.key, id.value)}
+									aria-label="Copy {id.label} ID {id.value}"
+									class="shrink-0 rounded px-2 py-1 text-[10px] font-medium transition-colors
+										{result?.ok
+										? 'bg-teal-100 text-teal-700 dark:bg-teal-900/60 dark:text-teal-400'
+										: result
+											? 'bg-red-100 text-red-600 dark:bg-red-900/40 dark:text-red-400'
+											: 'bg-gray-100 text-gray-600 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700'}"
+								>
+									{result ? (result.ok ? 'Copied ✓' : 'Couldn’t copy') : 'Copy'}
+								</button>
+							</div>
+						{/each}
+					</dl>
+				</div>
 			{/if}
 		</div>
 	</div>

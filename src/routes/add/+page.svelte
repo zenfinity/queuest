@@ -875,7 +875,13 @@
 <!-- ── Detail panel ───────────────────────────────────────────────────────── -->
 {#if detailItem}
 	{@const di = detailItem}
-	<DetailPanel item={di} {budgetHours} showSeasons={false} onClose={() => (detailItem = null)}>
+	<!-- A search result's `id` is TMDB's own, so the IDs section is told as much. -->
+	<DetailPanel
+		item={{ ...di, tmdb_id: di.id }}
+		{budgetHours}
+		showSeasons={false}
+		onClose={() => (detailItem = null)}
+	>
 		{#snippet footer(item)}
 			{@const tint = destination?.color ?? null}
 			<div class="w-full">
