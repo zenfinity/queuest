@@ -95,7 +95,7 @@ Can't agree on what to watch? Everyone can **rank their top 5 picks**, and Queue
 - 📥 **Import** an existing watchlist from a Letterboxd or IMDb CSV (uploaded file or IMDb export link), or paste a list of titles from anywhere.
 - 📺 **Streaming providers** per title (JustWatch / US), with bundle filtering and Disney+ inference (see below). Rent/Buy indicator when a title isn't on subscription, and Kanopy/Hoopla library links when it isn't streaming at all.
 - 📅 **Upcoming release dates** — theatrical windows, estimated streaming dates, and next-season/next-episode dates; mid-season episodes distinguished from premieres.
-- 🎬 **Detail panel** — poster lightbox, a wide backdrop image on desktop, full overview, cast, genres, providers, per-season progress, and IMDb links for the title, its director, and each cast member.
+- 🎬 **Detail panel** — poster lightbox, a wide backdrop image on desktop, full overview, cast, genres, providers, per-season progress, IMDb links for the title, its director, and each cast member, and the title's TMDB and IMDb ids with a Copy button each, to paste into another tool.
 
 ### Everything else
 
