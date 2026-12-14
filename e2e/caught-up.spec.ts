@@ -9,6 +9,7 @@ import { uniqueEmail, signUp, seedItem, seedReturningTvItem, addAiredSeason } fr
 // reappearing from refreshed data.
 
 const CAUGHT_UP_CONTROL = (mode: string) => ({ name: `Caught up titles: ${mode}` });
+const WATCHED_CONTROL = (mode: string) => ({ name: `Watched titles: ${mode}` });
 
 test('a returning series you mark is caught up: hidden, counted, and back when a season airs', async ({
 	page
@@ -36,10 +37,14 @@ test('a returning series you mark is caught up: hidden, counted, and back when a
 	await expect(note).toBeVisible();
 	await expect(page.getByText(/watched hidden/)).toHaveCount(0);
 
-	// The Watched switch is a different thing and does not bring it back.
-	await page.getByRole('switch', { name: 'Show watched items' }).click();
+	// The Watched control is a different thing and does not bring it back.
+	await page.getByRole('button', WATCHED_CONTROL('Hidden')).click();
+	await expect(page.getByRole('button', WATCHED_CONTROL('Included'))).toBeVisible();
 	await expect(page.getByText(show)).toHaveCount(0);
-	await page.getByRole('switch', { name: 'Show watched items' }).click();
+	// Two more taps take it round (Included, Only, Hidden) and back to where it was.
+	await page.getByRole('button', WATCHED_CONTROL('Included')).click();
+	await page.getByRole('button', WATCHED_CONTROL('Only')).click();
+	await expect(page.getByRole('button', WATCHED_CONTROL('Hidden'))).toBeVisible();
 
 	// The note puts it back, with a badge and its seasons ticked.
 	await note.click();

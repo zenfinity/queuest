@@ -577,7 +577,7 @@
 		notRequested.filter(
 			(i) =>
 				hiddenByState(watchStateOf(i, isWatched(i), listSeasons(i)), {
-					showWatched: queueControls.watchedOn,
+					watched: queueControls.watched,
 					caughtUp: queueControls.caughtUp
 				}) === null
 		)
@@ -599,7 +599,7 @@
 		let caughtUp = 0;
 		for (const i of notRequested) {
 			const by = hiddenByState(watchStateOf(i, isWatched(i), listSeasons(i)), {
-				showWatched: queueControls.watchedOn,
+				watched: queueControls.watched,
 				caughtUp: queueControls.caughtUp
 			});
 			if (by === 'watched') watched++;

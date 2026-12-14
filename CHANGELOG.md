@@ -18,6 +18,25 @@ Details: a per-account `removal_requests` on shared items, `{ state: 'asked' | '
 
 Tests: unit tests for the helpers, the merge (either direction, ties, a stale `asked` losing to a withdrawn request, an owner's Keep surviving a member's older copy), the parser (the three states, junk dropped, `__proto__`-style keys refused, the 50-account cap), and the actions against a stubbed blob (own entry only, nothing removed, format 7, not re-stamped on a retry, one Keep for several requesters). A new two-person `e2e/removal-requests.spec.ts` runs the whole thing: ask, hidden for the member, the owner's count and strip and marker, Keep it, the member getting the title back, asking again, and the owner removing it for everyone.
 
+## [1.78.0] — 2026-12-09
+
+### feat: "Only watched", the same as "Only caught up"
+
+The Caught up control already cycles through three states: hide those titles, mix them in, or show nothing but them. Watched was still a plain on/off switch. It now works the same way, so you can look at just what you have finished.
+
+- **One tap cycles it.** **Watched** (hidden, the default) → **✓ Watched** (mixed in with the rest) → **Only watched** → back to hidden. It is teal when included and orange when it is the only thing shown, like Caught up.
+- **It is a button now, not a switch.** Its accessible name is "Watched titles: Hidden / Included / Only", the same wording Caught up uses. The old "Show watched items" switch is gone.
+- **Only means only.** The queue, a personal list and a shared list all show nothing but watched titles, and the summary line says "only watched". Titles with something left to watch go too, and so do caught-up series: a series you are waiting on is not one you have finished.
+- **Both on Only** shows watched and caught-up titles together.
+- **The note says what is left out.** In Only mode the hidden-titles note reads "N not watched hidden", and tapping it goes back to the usual view. When the control is on Hide, the note still reads "N watched hidden" and tapping it mixes them in.
+- **Counts still add up.** Every title is hidden by exactly one cause, so what you see plus what the note says is always the whole list. When both controls are on Only, what is left out is counted under Watched.
+
+Nothing about your data changes, and the setting is still just for this visit, like the other filters.
+
+Details: `queueControls.watchedOn` (a boolean) is now `queueControls.watched`, the same three-way mode as `caughtUp`, and `CaughtUpMode` is renamed `StateMode` since both controls share it. `hiddenByState` takes `{ watched, caughtUp }` and a new `stateFilterSummary` builds the summary line's wording, so the queue no longer spells it out inline.
+
+Tests: unit tests cover every combination of the two controls in `hiddenByState`, the summary wording, the dock labels, the note wording, and that the hidden counts plus the visible titles add up for all nine combinations with each service filter. A new `e2e/only-watched.spec.ts` cycles the control on the queue and on a personal list, checks the summary line and note, and that the note returns to the usual view. The existing specs that used the old switch now use the button.
+
 ## [1.77.0] — 2026-12-09
 
 ### feat: "+ Add" is a button, not a tab (#371)
