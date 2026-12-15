@@ -17,7 +17,9 @@ import {
 	type SeasonWatchEntry,
 	type SharedWatchEntry,
 	type SharedSeasonsEntry,
-	type SharedEpisodeEntry
+	type SharedEpisodeEntry,
+	type RemovalRequestEntry,
+	type RemovalRequestState
 } from './types';
 import { apiFetch } from './api-fetch';
 import { parseBackupItemPublic, type BackupItem } from './app-state';
@@ -161,6 +163,35 @@ export function stampAfter(
 	return new Date(new Date(previous).getTime() + 1).toISOString();
 }
 
+// ── Removal requests (#376) ──────────────────────────────────────────────
+// Only the owner may remove a title from a shared list, so a member asks. Each
+// member's request is their own entry on the title, `{ state, at }`, merged per
+// account like a ballot: the newer `at` wins whole. The owner's "Keep it" writes
+// to the same entry (stamped after the request it answers), so the member's own
+// hide survives it. A tie settles on every client the same way, in favour of the
+// state that hides least (`withdrawn`, then `asked`, then `kept`), so nothing is
+// hidden for someone by a clock accident.
+const REMOVAL_RANK: Record<RemovalRequestState, number> = { withdrawn: 0, asked: 1, kept: 2 };
+
+export function removalRequestWins(a: RemovalRequestEntry, b: RemovalRequestEntry): boolean {
+	return a.at > b.at || (a.at === b.at && REMOVAL_RANK[a.state] < REMOVAL_RANK[b.state]);
+}
+
+export function mergeRemovalRequests(
+	local: Record<string, RemovalRequestEntry> | undefined,
+	remote: Record<string, RemovalRequestEntry> | undefined
+): Record<string, RemovalRequestEntry> | undefined {
+	if (!local) return remote;
+	if (!remote) return local;
+	const merged: Record<string, RemovalRequestEntry> = Object.create(null);
+	for (const key of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+		const l = local[key];
+		const r = remote[key];
+		merged[key] = !l ? r : !r ? l : removalRequestWins(r, l) ? r : l;
+	}
+	return merged;
+}
+
 type SharedFields = Pick<
 	WatchlistItem,
 	'shared_watch' | 'watch' | 'shared_seasons' | 'season_watch'
@@ -298,6 +329,7 @@ export function mergeCollectionItem(
 	const shared_watch = mergeSharedWatch(local.shared_watch, remote.shared_watch);
 	const shared_seasons = mergeSharedSeasons(local.shared_seasons, remote.shared_seasons);
 	const shared_episode = mergeSharedEpisode(local.shared_episode, remote.shared_episode);
+	const removal_requests = mergeRemovalRequests(local.removal_requests, remote.removal_requests);
 	const added_by_account_id = local.added_by_account_id ?? remote.added_by_account_id ?? null;
 
 	return {
@@ -310,6 +342,7 @@ export function mergeCollectionItem(
 		...(shared_watch ? { shared_watch } : {}),
 		...(shared_seasons ? { shared_seasons } : {}),
 		...(shared_episode ? { shared_episode } : {}),
+		...(removal_requests ? { removal_requests } : {}),
 		added_by_account_id
 	};
 }
@@ -433,8 +466,9 @@ interface PulledCollectionBlob {
  * 4: `activity`, the list's activity log, beside `items` and `ballots` (#344).
  * 5: `undoes` on an activity entry, naming the entry an undo reversed (#345).
  * 6: `shared_episode` on items, the list's place inside a season (#134).
+ * 7: `removal_requests` on items, members' requests to remove a title (#376).
  */
-export const COLLECTION_FORMAT = 6;
+export const COLLECTION_FORMAT = 7;
 
 /**
  * The server refused a write because the list has moved to a newer blob format

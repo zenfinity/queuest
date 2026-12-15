@@ -3,6 +3,7 @@ import {
 	NONE_HIDDEN,
 	caughtUpHiddenLabel,
 	hiddenTotal,
+	requestedHiddenLabel,
 	serviceHiddenLabel,
 	watchedHiddenLabel
 } from './hidden-titles';
@@ -10,12 +11,13 @@ import {
 describe('hidden-titles (#346)', () => {
 	it('totals the causes', () => {
 		expect(hiddenTotal(NONE_HIDDEN)).toBe(0);
-		expect(hiddenTotal({ watched: 3, caughtUp: 4, service: 2 })).toBe(9);
+		expect(hiddenTotal({ requested: 1, watched: 3, caughtUp: 4, service: 2 })).toBe(10);
 	});
 
 	it('words each cause so it says why the titles are hidden', () => {
 		expect(watchedHiddenLabel(3, 'hide')).toBe('3 watched hidden');
 		expect(serviceHiddenLabel(1)).toBe('1 hidden by service filter');
+		expect(requestedHiddenLabel(2)).toBe('2 you asked to remove');
 	});
 
 	it('words watched titles by what the control is doing', () => {

@@ -783,11 +783,17 @@ describe('hiddenInScope (#346)', () => {
 	];
 
 	it('reports nothing hidden when no filter is dropping anything', () => {
-		expect(hiddenInScope(items, view)).toEqual({ watched: 0, caughtUp: 0, service: 0 });
+		expect(hiddenInScope(items, view)).toEqual({
+			requested: 0,
+			watched: 0,
+			caughtUp: 0,
+			service: 0
+		});
 	});
 
 	it('counts watched titles that the watched switch is hiding', () => {
 		expect(hiddenInScope(items, { ...view, watched: 'hide' })).toEqual({
+			requested: 0,
 			watched: 2,
 			caughtUp: 0,
 			service: 0
@@ -796,6 +802,7 @@ describe('hiddenInScope (#346)', () => {
 
 	it('counts titles the service filter is dropping, separately from watched ones', () => {
 		expect(hiddenInScope(items, { ...view, serviceFilter: 'subscribed' })).toEqual({
+			requested: 0,
 			watched: 0,
 			caughtUp: 0,
 			service: 2
@@ -832,11 +839,13 @@ describe('hiddenInScope (#346)', () => {
 
 		it('counts it apart from watched titles, and Watched does not bring it back', () => {
 			expect(hiddenInScope(mixed, { ...view, watched: 'include' })).toEqual({
+				requested: 0,
 				watched: 0,
 				caughtUp: 1,
 				service: 0
 			});
 			expect(hiddenInScope(mixed, { ...view, watched: 'hide' })).toEqual({
+				requested: 0,
 				watched: 2,
 				caughtUp: 1,
 				service: 0
@@ -847,6 +856,7 @@ describe('hiddenInScope (#346)', () => {
 			// The two watched titles stay; the two unwatched ones and the caught-up series
 			// are hidden because of the mode, so all three are counted under Watched.
 			expect(hiddenInScope(mixed, { ...view, watched: 'only' })).toEqual({
+				requested: 0,
 				watched: 3,
 				caughtUp: 0,
 				service: 0
@@ -859,11 +869,17 @@ describe('hiddenInScope (#346)', () => {
 		it('shows watched and caught-up titles together when both are on Only', () => {
 			const both = { ...view, watched: 'only' as const, caughtUp: 'only' as const };
 			expect(visibleInList(mixed, 'Drama', both).map((i) => i.id)).toEqual([3, 4, 10]);
-			expect(hiddenInScope(mixed, both)).toEqual({ watched: 2, caughtUp: 0, service: 0 });
+			expect(hiddenInScope(mixed, both)).toEqual({
+				requested: 0,
+				watched: 2,
+				caughtUp: 0,
+				service: 0
+			});
 		});
 
 		it('counts everything that is not caught up as hidden in Only mode', () => {
 			expect(hiddenInScope(mixed, { ...view, watched: 'include', caughtUp: 'only' })).toEqual({
+				requested: 0,
 				watched: 0,
 				caughtUp: 4,
 				service: 0
@@ -879,7 +895,7 @@ describe('hiddenInScope (#346)', () => {
 				serviceFilter: 'subscribed',
 				subscribedIds
 			})
-		).toEqual({ watched: 2, caughtUp: 0, service: 1 });
+		).toEqual({ requested: 0, watched: 2, caughtUp: 0, service: 1 });
 	});
 
 	it('is not fooled by a service filter that has nothing to filter against', () => {
@@ -891,7 +907,7 @@ describe('hiddenInScope (#346)', () => {
 				serviceFilter: 'subscribed',
 				subscribedIds: new Set()
 			})
-		).toEqual({ watched: 0, caughtUp: 0, service: 0 });
+		).toEqual({ requested: 0, watched: 0, caughtUp: 0, service: 0 });
 	});
 
 	it('always adds up with what visibleInList shows, whatever the filters', () => {
@@ -1324,6 +1340,22 @@ describe('addCollectionItemToQueue', () => {
 		expect(passed).not.toHaveProperty('watched_at');
 		expect(passed).not.toHaveProperty('updated_at');
 		expect(getAll).toHaveBeenCalledOnce();
+	});
+
+	it('does not carry members’ removal requests into your queue (#376)', async () => {
+		const { deps } = makeDeps();
+		addItem.mockResolvedValue({ id: 9 });
+		getAll.mockResolvedValue([]);
+
+		await addCollectionItemToQueue(
+			makeCollectionItem({
+				tmdb_id: 45,
+				removal_requests: { acct1: { state: 'asked', at: '2026-01-02T00:00:00.000Z' } }
+			}),
+			deps
+		);
+
+		expect(addItem.mock.calls[0][0]).not.toHaveProperty('removal_requests');
 	});
 
 	it('treats a live duplicate (ConstraintError) as already satisfied, not a failure', async () => {

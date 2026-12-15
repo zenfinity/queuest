@@ -788,6 +788,73 @@ describe('shared_episode (#134 — a list’s place inside a season)', () => {
 	});
 });
 
+describe('removal_requests (#376 — members asking the owner to remove a title)', () => {
+	const AT = '2026-12-01T00:00:00.000Z';
+	const ACCOUNT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+	function parse(removal_requests: unknown) {
+		return parseBackupItemPublic({
+			tmdb_id: 1,
+			media_type: 'movie',
+			title: 'T',
+			poster_path: null,
+			overview: null,
+			providers: [],
+			runtime_minutes: 100,
+			seasons: [],
+			watched_seasons: [],
+			added_at: '2026-01-01T00:00:00Z',
+			watched_at: null,
+			removal_requests
+		})!;
+	}
+
+	it('round-trips each of the three states with its stamp', () => {
+		for (const state of ['asked', 'kept', 'withdrawn']) {
+			expect(parse({ [ACCOUNT]: { state, at: AT } }).removal_requests).toEqual({
+				[ACCOUNT]: { state, at: AT }
+			});
+		}
+	});
+
+	it('drops an entry it could not read or merge, and keeps the good ones beside it', () => {
+		const good = '11111111-1111-4111-8111-111111111111';
+		const parsed = parse({
+			[good]: { state: 'asked', at: AT },
+			[ACCOUNT]: { state: 'removed', at: AT },
+			['b'.repeat(8)]: { state: 'asked', at: 'soon' },
+			['c'.repeat(8)]: { state: 'asked' },
+			['d'.repeat(8)]: 'asked',
+			['e'.repeat(8)]: null
+		}).removal_requests;
+		expect(Object.keys(parsed ?? {})).toEqual([good]);
+	});
+
+	it('refuses keys that could reach the prototype, or that are not account ids', () => {
+		const parsed = parse(
+			JSON.parse(
+				`{"__proto__":{"state":"asked","at":"${AT}"},"constructor":{"state":"asked","at":"${AT}"},"not an id!":{"state":"asked","at":"${AT}"}}`
+			)
+		);
+		expect('removal_requests' in parsed).toBe(false);
+		expect(({} as Record<string, unknown>).state).toBeUndefined();
+	});
+
+	it('is absent when there is nothing usable, and for a malformed value', () => {
+		expect('removal_requests' in parse(undefined)).toBe(false);
+		expect('removal_requests' in parse({})).toBe(false);
+		expect('removal_requests' in parse([])).toBe(false);
+		expect('removal_requests' in parse('asked')).toBe(false);
+		expect('removal_requests' in parse(null)).toBe(false);
+	});
+
+	it('caps how many accounts one title can carry', () => {
+		const many = Object.fromEntries(
+			Array.from({ length: 80 }, (_, i) => [`acct${i}`, { state: 'asked', at: AT }])
+		);
+		expect(Object.keys(parse(many).removal_requests ?? {}).length).toBe(50);
+	});
+});
+
 describe('season_watch (#329 — per-member season progress)', () => {
 	function parse(season_watch: unknown) {
 		const result = deserializeAppState({

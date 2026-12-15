@@ -148,10 +148,29 @@ export interface WatchlistItem {
 	// Read it through effectiveSharedEpisode. A shared item never carries the
 	// queue's own pair: toCollectionItem turns it into this.
 	shared_episode?: SharedEpisodeEntry;
+	// Members' requests that the owner remove this title (#376): account id ->
+	// where that request stands. Only the owner may remove a title from a shared
+	// list, so a member asks instead: their entry hides the title for them, and
+	// while it is `asked` it is on the owner's list of requests. Per account, newer
+	// `at` wins whole (see mergeRemovalRequests); read it through removal-requests.ts.
+	removal_requests?: Record<string, RemovalRequestEntry>;
 	// Which account originally added this title. Attribution, not edit
 	// tracking — kept stable across merges rather than following whichever
 	// side wins the field-group LWW.
 	added_by_account_id?: string | null;
+}
+
+/**
+ * Where one member's request to remove a title stands (#376): `asked` (waiting
+ * on the owner), `kept` (the owner said no; still hidden for the member, who can
+ * bring it back) or `withdrawn` (they brought it back). `withdrawn` is stored,
+ * not deleted, so a stale copy still saying `asked` loses the merge.
+ */
+export type RemovalRequestState = 'asked' | 'kept' | 'withdrawn';
+
+export interface RemovalRequestEntry {
+	state: RemovalRequestState;
+	at: string;
 }
 
 /** One member's season progress on a shared item — see `season_watch`. */

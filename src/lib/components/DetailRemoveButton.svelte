@@ -9,12 +9,19 @@
 	// ✕ as well, so one title is armed in both places, and the shared list is the
 	// one surface that asks (a removal there reaches every member). The queue and a
 	// list never arm, so the first tap removes.
+	//
+	// On a shared list a member can't remove a title, only ask the owner to (#376):
+	// the button is the same, and the sentence the panel shows above it says what
+	// the confirming tap will do. `armedLabel` is only for that case, where "Confirm
+	// remove" would promise something the tap doesn't do.
 	let {
 		armed = false,
+		armedLabel = 'Confirm remove',
 		disabled = false,
 		onclick
 	}: {
 		armed?: boolean;
+		armedLabel?: string;
 		disabled?: boolean;
 		onclick: () => void | Promise<void>;
 	} = $props();
@@ -25,5 +32,5 @@
 		? 'bg-red-600 font-medium text-white hover:bg-red-700'
 		: 'bg-gray-100 text-gray-500 hover:bg-red-100 hover:text-red-600 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-red-900/50 dark:hover:text-red-400'}"
 	{disabled}
-	{onclick}>{armed ? 'Confirm remove' : '✕ Remove'}</button
+	{onclick}>{armed ? armedLabel : '✕ Remove'}</button
 >

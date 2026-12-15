@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import { generateKeypair, importPrivateKey, generateShareKey } from './crypto';
 import { setUserPrivateKey, setSyncDek, clearUserPrivateKey } from './db';
 import { importDek } from './crypto';
-import type { CollectionItem } from './collection-sync';
+import { COLLECTION_FORMAT, type CollectionItem } from './collection-sync';
 
 vi.mock('./keypair', () => ({ ensureKeypair: vi.fn() }));
 import { ensureKeypair } from './keypair';
@@ -27,6 +27,9 @@ import {
 	setSharedCollectionColor,
 	addItemsToSharedCollection,
 	removeItemFromSharedCollection,
+	requestRemoval,
+	withdrawRemovalRequest,
+	keepRequestedTitle,
 	setMyBallot,
 	listCollections,
 	leaveSharedCollection,
@@ -1627,7 +1630,7 @@ describe('the activity log (#344)', () => {
 
 		await toggleCollectionWatched(collection(), items, items[0], true, noop);
 
-		expect(stub.format()).toBe('6');
+		expect(stub.format()).toBe(String(COLLECTION_FORMAT));
 		expect(stub.payload().activity).toMatchObject([
 			{
 				kind: 'watched',
@@ -1741,5 +1744,186 @@ describe('the activity log (#344)', () => {
 			from: { name: 'Old name' },
 			to: { name: 'Renamed' }
 		});
+	});
+});
+
+// ── Asking the owner to remove a title (#376) ─────────────────────────────────
+
+describe('asking the owner to remove a title (#376)', () => {
+	type Row = Record<string, unknown>;
+	const T1 = '2026-12-01T00:00:00.000Z';
+
+	/** One shared list's blob, keeping the last write and how many there were. */
+	function stubBlob(items: Row[]) {
+		let version = 1;
+		let payload: { items: Row[] } = { items };
+		let format: string | null = null;
+		let puts = 0;
+		const mock = vi.fn(async (url: string, init?: RequestInit) => {
+			const u = String(url);
+			if (u.includes('/blob') && (!init || init.method === undefined)) {
+				const { gzip } = await import('./gzip');
+				const { encryptBytesWithDek } = await import('./crypto');
+				const dek = await importDek(collectionDek, false);
+				const compressed = await gzip(new TextEncoder().encode(JSON.stringify(payload)));
+				return new Response(await encryptBytesWithDek(compressed, dek), {
+					headers: { 'X-Sync-Version': String(version), 'X-Collection-Dek-Version': '1' }
+				});
+			}
+			if (u.includes('/blob') && init?.method === 'PUT') {
+				const { gunzip } = await import('./gzip');
+				const { decryptBytesWithDek } = await import('./crypto');
+				const dek = await importDek(collectionDek, false);
+				format = new Headers(init.headers).get('X-Collection-Format');
+				const body = await new Response(init.body as BodyInit).arrayBuffer();
+				payload = JSON.parse(
+					new TextDecoder().decode(await gunzip(await decryptBytesWithDek(body, dek)))
+				);
+				version++;
+				puts++;
+				return Response.json({ version });
+			}
+			throw new Error(`unexpected request: ${u}`);
+		});
+		return { mock, items: () => payload.items, format: () => format, puts: () => puts };
+	}
+
+	const row = (tmdb_id: number, over: Row = {}): Row => ({
+		tmdb_id,
+		media_type: 'movie',
+		title: `Title ${tmdb_id}`,
+		poster_path: null,
+		overview: null,
+		providers: [],
+		runtime_minutes: 100,
+		seasons: [],
+		watched_seasons: [],
+		added_at: '2026-08-01T00:00:00.000Z',
+		watched_at: null,
+		updated_at: '2026-08-01T00:00:00.000Z',
+		added_by_account_id: ALICE,
+		...over
+	});
+
+	async function open(rows: Row[]) {
+		const stub = stubBlob(rows);
+		vi.stubGlobal('fetch', stub.mock);
+		const member = collection({ role: 'member' });
+		const { items } = await loadCollectionItems(member, noop);
+		return { stub, member, items };
+	}
+
+	const entryOf = (stub: ReturnType<typeof stubBlob>, tmdb: number, who: string) =>
+		(stub.items().find((i) => i.tmdb_id === tmdb)?.removal_requests as Row | undefined)?.[who] as
+			{ state: string; at: string } | undefined;
+
+	it('a member’s request writes only their own entry, removes nothing, and is written at format 7', async () => {
+		const { stub, member, items } = await open([
+			row(1, { removal_requests: { [CAROL]: { state: 'asked', at: T1 } } }),
+			row(2)
+		]);
+
+		const result = await requestRemoval(member, items, items[0], BOB, noop);
+
+		expect(result).not.toBeNull();
+		expect(stub.items().map((i) => i.tmdb_id)).toEqual([1, 2]);
+		expect(entryOf(stub, 1, BOB)?.state).toBe('asked');
+		expect(entryOf(stub, 1, CAROL)).toEqual({ state: 'asked', at: T1 });
+		expect(entryOf(stub, 2, BOB)).toBeUndefined();
+		expect(stub.format()).toBe(String(COLLECTION_FORMAT));
+	});
+
+	it('asking again changes nothing: the entry is not re-stamped', async () => {
+		const { stub, member, items } = await open([row(1)]);
+		const first = await requestRemoval(member, items, items[0], BOB, noop);
+		const stamped = entryOf(stub, 1, BOB)!;
+
+		await requestRemoval(member, first!, first![0], BOB, noop);
+
+		expect(entryOf(stub, 1, BOB)).toEqual(stamped);
+	});
+
+	it('the owner’s Keep answers a request that is waiting, and stamps after it', async () => {
+		const { stub, member, items } = await open([
+			row(1, { removal_requests: { [BOB]: { state: 'asked', at: T1 } } })
+		]);
+
+		await keepRequestedTitle(collection(), items, items[0], [BOB], noop);
+
+		const kept = entryOf(stub, 1, BOB)!;
+		expect(kept.state).toBe('kept');
+		expect(kept.at > T1).toBe(true);
+		expect(member.role).toBe('member');
+		expect(stub.items().map((i) => i.tmdb_id)).toEqual([1]);
+	});
+
+	it('one Keep answers every member who asked about the title, in one write', async () => {
+		const { stub, items } = await open([
+			row(1, {
+				removal_requests: {
+					[BOB]: { state: 'asked', at: T1 },
+					[CAROL]: { state: 'asked', at: T1 }
+				}
+			})
+		]);
+
+		await keepRequestedTitle(collection(), items, items[0], [BOB, CAROL], noop);
+
+		expect(entryOf(stub, 1, BOB)?.state).toBe('kept');
+		expect(entryOf(stub, 1, CAROL)?.state).toBe('kept');
+		expect(stub.puts()).toBe(1);
+	});
+
+	it('a Keep for a request that was withdrawn meanwhile does nothing', async () => {
+		// The owner's screen still shows `asked`; by the time the write is applied
+		// on the merged list the member has taken it back.
+		const { stub, items } = await open([
+			row(1, { removal_requests: { [BOB]: { state: 'withdrawn', at: T1 } } })
+		]);
+		const stale = [
+			{
+				...items[0],
+				removal_requests: { [BOB]: { state: 'asked' as const, at: '2026-11-30T00:00:00.000Z' } }
+			}
+		];
+
+		await keepRequestedTitle(collection(), stale, stale[0], [BOB], noop);
+
+		expect(entryOf(stub, 1, BOB)).toEqual({ state: 'withdrawn', at: T1 });
+	});
+
+	it('a member brings a title back after a Keep, or takes a request back', async () => {
+		const { stub, member, items } = await open([
+			row(1, { removal_requests: { [BOB]: { state: 'kept', at: T1 } } }),
+			row(2, { removal_requests: { [BOB]: { state: 'asked', at: T1 } } })
+		]);
+
+		const a = await withdrawRemovalRequest(member, items, items[0], BOB, noop);
+		await withdrawRemovalRequest(member, a!, a![1], BOB, noop);
+
+		expect(entryOf(stub, 1, BOB)?.state).toBe('withdrawn');
+		expect(entryOf(stub, 2, BOB)?.state).toBe('withdrawn');
+	});
+
+	it('cannot bring back a title they never asked about', async () => {
+		const { stub, member, items } = await open([row(1)]);
+
+		await withdrawRemovalRequest(member, items, items[0], BOB, noop);
+
+		expect(entryOf(stub, 1, BOB)).toBeUndefined();
+	});
+
+	it('reports a failure instead of pretending it was sent', async () => {
+		const { member, items } = await open([row(1)]);
+		const { deps, err } = capture();
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => new Response('nope', { status: 500 }))
+		);
+
+		const result = await requestRemoval(member, items, items[0], BOB, deps);
+
+		expect(result).toBeNull();
+		expect(err()).not.toBe('');
 	});
 });

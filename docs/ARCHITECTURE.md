@@ -55,7 +55,7 @@ Draw this line before designing any feature that adds a column or an endpoint.
 
 **Ciphertext only**: your queue; every item in a shared list; ballots; each member's watched marks, season progress and media-server marks; notes (no screen shows or edits them since 1.74.0, #366, but the field is still carried through sync, backup and shared lists); list membership of titles; the activity logs (your own, and each shared list's: who did what, and the titles' names). The server stores `blob` as an opaque string and checks only its size.
 
-**Consequence for writes.** Because the server cannot read a blob, it cannot tell a removal from an edit. Rules like "only the owner may remove a title" are enforced by what the UI offers, not by the server. If you need a server-enforced rule, it has to be expressed in terms of plaintext columns (membership, role, version, format), the way the format guard in section 6 is.
+**Consequence for writes.** Because the server cannot read a blob, it cannot tell a removal from an edit. Rules like "only the owner may remove a title" are enforced by what the UI offers, not by the server. (A member who wants a title gone asks the owner instead, §5, and nothing about the request is visible to the server either.) If you need a server-enforced rule, it has to be expressed in terms of plaintext columns (membership, role, version, format), the way the format guard in section 6 is.
 
 ## 4. Identity: three different keys for "the same title"
 
@@ -81,6 +81,7 @@ Both turn "two copies that changed independently" into one. They differ because 
 | `shared_seasons` (#342)        | `{ seasons, at }`              | newer `at` wins, whole; on a tie, the shorter list     |
 | `shared_episode` (#134)        | `{ season?, episode?, at }`    | newer `at` wins, whole; on a tie, no place, then the earlier one |
 | `in_library`                   | `{ accountId: isoTimestamp }`  | union of accounts; newer timestamp wins per account    |
+| `removal_requests` (#376)      | `{ accountId: { state, at } }` | per account, newer `at` wins whole; on a tie, `withdrawn`, then `asked`, then `kept` |
 | `watch`, `season_watch` (legacy, before #342) | per-account maps | merged as they always were, and read only until `shared_watch` / `shared_seasons` exist |
 | ballots (a sibling of `items`) | `{ accountId: { items, updatedAt } }` | newer ballot wins per account, whole             |
 | `activity` (a sibling of `items`, #344) | append-only entries, each with a unique id | union by id, then trim: see below         |
@@ -107,6 +108,15 @@ A bare timestamp can't represent "I cleared this", and a bare array has no order
 - **Who may.** Any member can undo any entry on a shared list, within what the UI lets them do by hand. It is logged under the person who undid it.
 - **Format 5** is the `undoes` field (§6), since an older build would strip it from a shared list's log.
 
+**Removal requests (#376).** Only the owner removes a title from a shared list. A member asks: the same ✕ Remove in the detail panel (not on the card, which stays the owner's) confirms with "Hide this for you and ask {owner} to remove it for everyone?", which writes **their own entry** in the title's `removal_requests`, and nothing is removed for anyone. That one entry does both jobs: while it is `asked` or `kept` the title is hidden for that member (on every device, since it is in the list's blob), and while it is `asked` it is on the owner's list of requests.
+
+- **States.** `asked` (waiting on the owner), `kept` (the owner left the title, and it stays hidden for the member until they bring it back) and `withdrawn` (they brought it back). `withdrawn` is stored, not deleted, so a stale copy still saying `asked` loses the merge. Removing the title removes its requests with it, since they live on the item.
+- **Who writes what.** A member writes only their own entry (`asked`, `withdrawn`). The owner's "Keep it" writes the *requester's* entry to `kept`, stamped after the request it answers (`stampAfter`), which is the one write to someone else's entry; it is safe because the entry is merged whole by its own stamp, like a ballot. "Remove it" is the ordinary owner removal.
+- **Applied after the merge, checked then** (`canMoveRequest`, `removal-requests.ts`): a Keep for a request that was withdrawn meanwhile does nothing, and a retry after a version conflict doesn't stamp the entry twice.
+- **Hidden is a cause in the hidden-titles note**, attributed first ("1 you asked to remove"); a tap shows them on that list only, marked, with Bring back in the panel. The owner sees a "Removal requests" strip, a marker on the title and a count in the list's header (the Lists page totals them for every list it loads, so it can say so before the list is opened).
+- **Not told, only shown.** The owner learns of a request when they open the app. Telling them while they are away needs a plaintext signal the server doesn't have (#377 email, #378 web push, both related to #8).
+- **Format 7** (§6): an older build would strip the field on its next write and drop everyone's requests.
+
 The shared engine keeps **no local cache**: every change pulls the latest blob, merges, applies the change on top of the merged result, and pushes, retrying on a version conflict. Applying the change _after_ merging, on every attempt, is what makes a retry safe, which means the function you pass in must be idempotent.
 
 ## 6. Shared blob format and rolling upgrades
@@ -119,7 +129,7 @@ The guard is server-enforced, because a client-side check can't protect builds t
 - The server keeps `collection_blobs.min_format`. A write below it gets **426** and nothing is stored; a write at or above it succeeds and raises the minimum in the same statement. Reads are never affected.
 - 426, not 409: today's builds retry a 409 until they give up, but stop at any other status with the write refused and nothing lost.
 
-**Rule: bump `COLLECTION_FORMAT` only for a change an older build would strip** (a new field on shared items), not for every release, since each bump makes older members reload before they can edit again. A new shared field therefore needs: an entry in the `parseBackupItem` allowlist (validated like any untrusted input), a merge rule in `mergeCollectionItem`, and a format bump in the same release. (Format 3 is `shared_watch` / `shared_seasons`, #342; format 4 is the list's `activity` log, #344; format 5 is `undoes` on an activity entry, #345; format 6 is `shared_episode`, #134.) After the first format-3 write, a member still on an older build can read the list but not edit it, and sees the old per-member marks, which stop moving, until they reload.
+**Rule: bump `COLLECTION_FORMAT` only for a change an older build would strip** (a new field on shared items), not for every release, since each bump makes older members reload before they can edit again. A new shared field therefore needs: an entry in the `parseBackupItem` allowlist (validated like any untrusted input), a merge rule in `mergeCollectionItem`, and a format bump in the same release. (Format 3 is `shared_watch` / `shared_seasons`, #342; format 4 is the list's `activity` log, #344; format 5 is `undoes` on an activity entry, #345; format 6 is `shared_episode`, #134; format 7 is `removal_requests`, #376.) After the first format-3 write, a member still on an older build can read the list but not edit it, and sees the old per-member marks, which stop moving, until they reload.
 
 **Deploy order for a database change** (e.g. migration `0007_collection_min_format.sql`): apply the migration to production _before_ the code that uses it deploys. Migrations are additive and defaulted so the old code keeps working against the new schema. See `CLAUDE.md`: production migrations are run by a person, not by an agent.
 
