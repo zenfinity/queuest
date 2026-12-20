@@ -118,6 +118,7 @@ function kvEnv(db: unknown) {
 
 function getEvent(db: unknown, userId?: string, id = COLL): GetEvent {
 	return {
+		request: new Request('https://queuest.example/api/x'),
 		params: { id },
 		locals: { user: userId ? { id: userId, email: 'a@b.c' } : null },
 		platform: { env: kvEnv(db) }

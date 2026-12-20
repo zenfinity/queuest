@@ -1,6 +1,6 @@
 import type { RequestHandler } from './$types';
-import { apiError, checkSameOrigin } from '$lib/server/api';
-import { checkRateLimit } from '$lib/server/rate-limit';
+import { apiError } from '$lib/server/api';
+import { requireAccount } from '$lib/server/guards';
 import { isEntitled } from '$lib/server/collections';
 
 const MAX_NAME_LEN = 100;
@@ -30,19 +30,13 @@ interface CollectionListRow {
  * criterion — membership is the only filter, so there is no way to enumerate
  * collections belonging to anyone else.
  */
-export const GET: RequestHandler = async ({ platform, locals }) => {
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Collections unavailable');
-
-	const allowed = await checkRateLimit(
-		`coll-list:${user.id}`,
-		LIST_LIMIT.max,
-		LIST_LIMIT.windowSeconds
+export const GET: RequestHandler = async ({ platform, locals, request }) => {
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Collections unavailable', rate: { name: 'coll-list', ...LIST_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	// Reads are not entitlement-gated, matching api/sync/blob's GET: a lapsed
 	// subscription must never look indistinguishable from data loss.
@@ -92,21 +86,12 @@ export const GET: RequestHandler = async ({ platform, locals }) => {
  * server never sees an unwrapped key, here or anywhere else.
  */
 export const POST: RequestHandler = async ({ request, platform, locals }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Collections unavailable');
-
-	const allowed = await checkRateLimit(
-		`coll-create:${user.id}`,
-		CREATE_LIMIT.max,
-		CREATE_LIMIT.windowSeconds
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Collections unavailable', rate: { name: 'coll-create', ...CREATE_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	if (!(await isEntitled(db, user.id))) {
 		return apiError(402, 'Collections require an active subscription');

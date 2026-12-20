@@ -1,6 +1,6 @@
 import type { RequestHandler } from './$types';
-import { apiError, checkSameOrigin } from '$lib/server/api';
-import { checkRateLimit } from '$lib/server/rate-limit';
+import { apiError } from '$lib/server/api';
+import { requireAccount } from '$lib/server/guards';
 import {
 	requireMembership,
 	isEntitled,
@@ -25,19 +25,13 @@ interface OutstandingInviteRow {
 }
 
 /** Outstanding (unclaimed, unrevoked, unexpired) invites, for the revoke UI. */
-export const GET: RequestHandler = async ({ params, platform, locals }) => {
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Collections unavailable');
-
-	const allowed = await checkRateLimit(
-		`coll-inv-list:${user.id}`,
-		LIST_LIMIT.max,
-		LIST_LIMIT.windowSeconds
+export const GET: RequestHandler = async ({ params, platform, locals, request }) => {
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Collections unavailable', rate: { name: 'coll-inv-list', ...LIST_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	const membership = await requireMembership(db, params.id, user.id);
 	if (!membership) return apiError(404, 'Not found');
@@ -73,21 +67,12 @@ export const GET: RequestHandler = async ({ params, platform, locals }) => {
 
 /** Mints an invite. The returned token is shown once and never stored raw. */
 export const POST: RequestHandler = async ({ request, params, platform, locals }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Collections unavailable');
-
-	const allowed = await checkRateLimit(
-		`coll-inv-create:${user.id}`,
-		CREATE_LIMIT.max,
-		CREATE_LIMIT.windowSeconds
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Collections unavailable', rate: { name: 'coll-inv-create', ...CREATE_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	// Membership before entitlement, so a non-member never receives a 402 that
 	// would confirm the collection exists.
@@ -120,21 +105,12 @@ export const POST: RequestHandler = async ({ request, params, platform, locals }
 
 /** Revokes an outstanding invite. */
 export const DELETE: RequestHandler = async ({ request, params, url, platform, locals }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Collections unavailable');
-
-	const allowed = await checkRateLimit(
-		`coll-inv-revoke:${user.id}`,
-		REVOKE_LIMIT.max,
-		REVOKE_LIMIT.windowSeconds
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Collections unavailable', rate: { name: 'coll-inv-revoke', ...REVOKE_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	const membership = await requireMembership(db, params.id, user.id);
 	if (!membership) return apiError(404, 'Not found');
