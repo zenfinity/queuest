@@ -642,6 +642,26 @@
 					class="mb-4 flex h-[46px] w-[46px] items-center justify-center rounded-[13px]"
 					style="background:color-mix(in srgb,#f97316 12%,transparent)"
 				>
+					<div class="flex items-center">
+						<span class="h-[18px] w-[18px] rounded-full border-[2.5px] border-orange-500"></span>
+						<span class="-ml-2 h-[18px] w-[18px] rounded-full bg-orange-500 opacity-70"></span>
+					</div>
+				</div>
+				<h3 class="mb-2 text-lg font-bold tracking-[-0.3px]">Watch together</h3>
+				<p class="text-sm leading-relaxed text-gray-600 dark:text-gray-400">
+					Turn any list into a shared one. Everyone you invite adds titles, ranks their top five and
+					marks what's watched. The titles are end-to-end encrypted, so we can't read them either.
+				</p>
+			</div>
+
+			<div
+				data-reveal
+				class="rounded-[18px] border border-gray-200 bg-white p-6 dark:border-gray-800 dark:bg-gray-900"
+			>
+				<div
+					class="mb-4 flex h-[46px] w-[46px] items-center justify-center rounded-[13px]"
+					style="background:color-mix(in srgb,#f97316 12%,transparent)"
+				>
 					<div class="flex items-end gap-1">
 						<span class="h-4 w-5 rounded-[3px] border-[2.5px] border-orange-500"></span>
 						<span class="h-3 w-2.5 rounded-[2px] bg-orange-500"></span>
@@ -652,6 +672,29 @@
 					Turn on sync and your queue follows you to every device. It's encrypted on your device
 					before it leaves — we only ever store ciphertext, so we can't read your queue even if we
 					wanted to.
+				</p>
+			</div>
+
+			<div
+				data-reveal
+				class="rounded-[18px] border border-gray-200 bg-white p-6 dark:border-gray-800 dark:bg-gray-900"
+			>
+				<div
+					class="mb-4 flex h-[46px] w-[46px] items-center justify-center rounded-[13px]"
+					style="background:color-mix(in srgb,#f97316 12%,transparent)"
+				>
+					<div class="flex flex-col items-center">
+						<span class="h-3 w-[3px] rounded-sm bg-orange-500"></span>
+						<span
+							class="-mt-2 h-2.5 w-2.5 rotate-45 border-b-[3px] border-r-[3px] border-orange-500"
+						></span>
+						<span class="mt-0.5 h-1 w-5 rounded-sm bg-orange-500 opacity-60"></span>
+					</div>
+				</div>
+				<h3 class="mb-2 text-lg font-bold tracking-[-0.3px]">Bring your list, take it anywhere</h3>
+				<p class="text-sm leading-relaxed text-gray-600 dark:text-gray-400">
+					Import from Letterboxd or IMDb, or paste a list. Add Queuest to your Home Screen and your
+					queue opens even without a connection.
 				</p>
 			</div>
 
@@ -676,7 +719,7 @@
 				<h3 class="mb-2 text-lg font-bold tracking-[-0.3px]">Yours, not ours</h3>
 				<p class="text-sm leading-relaxed text-gray-600 dark:text-gray-400">
 					No account needed to start — your queue lives on your device. Export it any time as an
-					encrypted file you own, and delete everything in one click.
+					encrypted file you own, and wipe it whenever you like.
 				</p>
 			</div>
 		</div>
@@ -699,7 +742,7 @@
 					<div class="mb-3.5 text-5xl font-extrabold tracking-[-2px] text-orange-500">01</div>
 					<h3 class="mb-2 text-lg font-bold">Set your watch budget</h3>
 					<p class="text-sm leading-relaxed text-gray-600 dark:text-gray-400">
-						Tell Queuest how many hours a month you want to watch and which services you're paying
+						Tell Queuest how many hours a week you want to watch and which services you're paying
 						for. That's your baseline.
 					</p>
 				</div>
