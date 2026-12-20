@@ -78,12 +78,12 @@
 	} from '$lib/queue-actions';
 	import { startDragSession, type DragAction } from '$lib/drag-session.svelte';
 	import { DEFAULT_BUDGET_HOURS, hms } from '$lib/progress';
-	import { readNumber } from '$lib/storage';
+	import { readNumber, readString } from '$lib/storage';
 	import { services, ensureSubscribedLoaded } from '$lib/services.svelte';
 	import { queueControls, SORT_DEFAULT_DIR, setSortBy } from '$lib/queue-controls.svelte';
 	import HiddenTitlesNote from '$lib/components/HiddenTitlesNote.svelte';
 	import { NONE_HIDDEN, hiddenTotal, type HiddenCounts } from '$lib/hidden-titles';
-	import { titlesWithRequests } from '$lib/removal-requests';
+	import { loadSharedMembership as loadSharedMembershipFor } from '$lib/shared-membership';
 	import type { SortKey, ViewKey } from '$lib/queue-controls.svelte';
 	import SharedListSection from '$lib/components/SharedListSection.svelte';
 	import ListSelectBar from '$lib/components/ListSelectBar.svelte';
@@ -97,17 +97,6 @@
 	import ListSettings from '$lib/components/ListSettings.svelte';
 	import MemberLabel from '$lib/components/MemberLabel.svelte';
 	import QueueListView from '$lib/components/QueueListView.svelte';
-
-	// Mirrors app/+page.svelte's own helper — sortBy/sortDir/viewMode are
-	// shared, persisted preferences (#273), so whichever of /app or /lists is
-	// mounted needs to both hydrate and keep writing them.
-	function loadPref<T extends string>(key: string, fallback: T): T {
-		try {
-			return (localStorage.getItem(key) as T) ?? fallback;
-		} catch {
-			return fallback;
-		}
-	}
 
 	let syncEnabled = $state(false);
 
@@ -253,32 +242,16 @@
 		newActivityCounts = { ...newActivityCounts, [coll.id]: countNewActivity(items, watermark) };
 	}
 
-	// Powers DetailPanel's shared-list chips (#287) — mirrors
-	// app/+page.svelte's loadSharedMembership exactly.
+	// Powers DetailPanel's shared-list chips (#287) and the owner's count of
+	// waiting removal requests (#376); the Queue page opens the same lists the
+	// same way, and uses the chips.
 	async function loadSharedMembership() {
-		const grouped: Record<string, { id: string; name: string; color: string }[]> = {};
-		const loaded: { collection: SharedCollection; items: CollectionItem[] }[] = [];
-		const requests: Record<string, number> = {};
-		for (const coll of sharedCollections) {
-			let failed = false;
-			const { items: collItems } = await loadCollectionItems(coll, {
-				setBusy: () => {},
-				setError: (e) => {
-					if (e) failed = true;
-				}
-			});
-			if (!failed) {
-				loaded.push({ collection: coll, items: collItems });
-				if (coll.role === 'owner') requests[coll.id] = titlesWithRequests(collItems);
-			}
-			const color = sharedListColors[coll.id] ?? sharedListColor(coll);
-			for (const ci of collItems) {
-				const key = itemKey(ci);
-				(grouped[key] ??= []).push({ id: coll.id, name: coll.name, color });
-			}
-		}
-		sharedMembership = new Map(Object.entries(grouped));
-		removalRequestCounts = requests;
+		const { membership, loaded, requestCounts } = await loadSharedMembershipFor(
+			sharedCollections,
+			sharedListColors
+		);
+		sharedMembership = membership;
+		removalRequestCounts = requestCounts;
 		// Make each title's watched state and seasons agree with whichever holder,
 		// queue or list, changed them last (#337, #342); announces on
 		// WATCHED_MIRRORED_EVENT if it changed the queue.
@@ -942,12 +915,12 @@
 		// sortBy/sortDir/viewMode are shared with /app (#273) — hydrate here too
 		// so landing on /lists first (without ever visiting /app this session)
 		// still picks up the saved preference rather than resetting to defaults.
-		queueControls.sortBy = loadPref<SortKey>('sq:sort', 'added');
-		queueControls.sortDir = loadPref<'asc' | 'desc'>(
+		queueControls.sortBy = readString<SortKey>('sq:sort', 'added');
+		queueControls.sortDir = readString<'asc' | 'desc'>(
 			'sq:sortDir',
 			SORT_DEFAULT_DIR[queueControls.sortBy]
 		);
-		queueControls.viewMode = loadPref<ViewKey>('sq:view', 'grid');
+		queueControls.viewMode = readString<ViewKey>('sq:view', 'grid');
 		queueControls.ready = true;
 
 		(async () => {

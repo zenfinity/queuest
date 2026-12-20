@@ -44,16 +44,15 @@
 	import {
 		listCollections as listSharedCollections,
 		addItemsToSharedCollection,
-		loadCollectionItems,
 		type SharedCollection,
 		type CollectionActionDeps
 	} from '$lib/collection-actions';
-	import type { CollectionItem } from '$lib/collection-sync';
+	import { loadSharedMembership as loadSharedMembershipFor } from '$lib/shared-membership';
 	import { isSyncEnabled } from '$lib/sync';
 	import { services, ensureSubscribedLoaded } from '$lib/services.svelte';
 	import { queueControls, SORT_DEFAULT_DIR, setSortBy } from '$lib/queue-controls.svelte';
 	import type { SortKey, ViewKey } from '$lib/queue-controls.svelte';
-	import { readNumber, readRecord, readBoolean } from '$lib/storage';
+	import { readNumber, readRecord, readBoolean, readString } from '$lib/storage';
 	import type { HintState } from '$lib/app-state';
 	import QueueDetail from '$lib/components/QueueDetail.svelte';
 	import SeasonChips from '$lib/components/SeasonChips.svelte';
@@ -69,14 +68,6 @@
 	import { getLastExport, backupNudgeDue } from '$lib/backup-status';
 	import Button from '$lib/components/Button.svelte';
 
-	// ── Persisted prefs ───────────────────────────────────────────────────────
-	function loadPref<T extends string>(key: string, fallback: T): T {
-		try {
-			return (localStorage.getItem(key) as T) ?? fallback;
-		} catch {
-			return fallback;
-		}
-	}
 	// ── Core state ────────────────────────────────────────────────────────────
 	let items = $state<WatchlistItem[]>([]);
 	let loaded = $state(false);
@@ -519,24 +510,11 @@
 	// banner on the whole Queue page, matching lists/+page.svelte's
 	// loadActivityCount precedent.
 	async function loadSharedMembership() {
-		const grouped: Record<string, { id: string; name: string; color: string }[]> = {};
-		const loaded: { collection: SharedCollection; items: CollectionItem[] }[] = [];
-		for (const coll of sharedCollections) {
-			let failed = false;
-			const { items: collItems } = await loadCollectionItems(coll, {
-				setBusy: () => {},
-				setError: (e) => {
-					if (e) failed = true;
-				}
-			});
-			if (!failed) loaded.push({ collection: coll, items: collItems });
-			const color = sharedListColors[coll.id] ?? sharedListColor(coll);
-			for (const ci of collItems) {
-				const key = itemKey(ci);
-				(grouped[key] ??= []).push({ id: coll.id, name: coll.name, color });
-			}
-		}
-		sharedMembership = new Map(Object.entries(grouped));
+		const { membership, loaded } = await loadSharedMembershipFor(
+			sharedCollections,
+			sharedListColors
+		);
+		sharedMembership = membership;
 		// Every list is in hand: make each title's watched state and seasons agree
 		// with whichever holder, queue or list, changed them last (#337, #342). It
 		// announces on WATCHED_MIRRORED_EVENT if it changed the queue, which
@@ -545,12 +523,12 @@
 	}
 
 	onMount(() => {
-		queueControls.sortBy = loadPref<SortKey>('sq:sort', 'added');
-		queueControls.sortDir = loadPref<'asc' | 'desc'>(
+		queueControls.sortBy = readString<SortKey>('sq:sort', 'added');
+		queueControls.sortDir = readString<'asc' | 'desc'>(
 			'sq:sortDir',
 			SORT_DEFAULT_DIR[queueControls.sortBy]
 		);
-		queueControls.viewMode = loadPref<ViewKey>('sq:view', 'grid');
+		queueControls.viewMode = readString<ViewKey>('sq:view', 'grid');
 		queueControls.ready = true;
 		budgetHours = readNumber('sq:budget', DEFAULT_BUDGET_HOURS);
 		queueColors = getQueueColors();

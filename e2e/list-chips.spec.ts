@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { uniqueEmail, signUp } from './helpers';
+import { uniqueEmail, signUp, seedItem } from './helpers';
 
 // #333: queue cards show which lists a title is also in; cards inside a list
 // showed none, so you couldn't tell what else a title belonged to without
@@ -53,4 +53,36 @@ test('list cards show the other lists a title is in, personal and shared', async
 	await shared.getByRole('button', { name: `Toggle ${a}`, exact: true }).click();
 	await expect(shared.locator('span.rounded-full').filter({ hasText: a })).toHaveCount(1);
 	await expect(shared.locator('span.rounded-full').filter({ hasText: b })).toHaveCount(1);
+});
+
+// The Queue page loads the shared lists' contents to know which ones a title is
+// on (the Lists page does the same for its own cards). This is the Queue's half:
+// until the shared list exists a title in one personal list shows one chip, and
+// once that list is shared it shows two, the personal one and the shared one.
+test('queue cards show the shared lists a title is on, beside its personal ones', async ({
+	page
+}) => {
+	const a = `E2E Queue Chips ${Date.now()}`;
+	await signUp(page, uniqueEmail());
+	await seedItem(page, 'Queue Chip Title', a);
+
+	await page.goto('/app');
+	const chips = page.locator('span.rounded-full').filter({ hasText: a });
+	await expect(page.getByText('Queue Chip Title').first()).toBeVisible();
+	await expect(chips).toHaveCount(1);
+
+	await page.goto('/lists');
+	await page.getByRole('button', { name: `Toggle ${a}`, exact: true }).click();
+	await page.getByRole('button', { name: 'Info', exact: true }).click();
+	await page.getByRole('button', { name: 'Share', exact: true }).click();
+	await page.getByRole('button', { name: 'Share it' }).click();
+	await expect(
+		page
+			.locator('section', { has: page.getByRole('heading', { name: 'Shared Lists' }) })
+			.getByRole('button', { name: `Toggle ${a}`, exact: true })
+	).toBeVisible();
+
+	await page.goto('/app');
+	await expect(page.getByText('Queue Chip Title').first()).toBeVisible();
+	await expect(chips).toHaveCount(2);
 });
