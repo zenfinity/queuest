@@ -43,6 +43,7 @@
 	import ActivityLog from '$lib/components/ActivityLog.svelte';
 	import BudgetSettings from '$lib/components/BudgetSettings.svelte';
 	import SubscribedServices from '$lib/components/SubscribedServices.svelte';
+	import NotificationSettings from '$lib/components/NotificationSettings.svelte';
 	import { getLastExport, markExported, describeLastBackup } from '$lib/backup-status';
 	import pkg from '../../../package.json';
 
@@ -873,6 +874,13 @@
 	</section>
 
 	<div class="divider"></div>
+
+	<!-- Push alerts (#378): a device's subscription belongs to an account, so only once signed in. -->
+	{#if syncView === 'status'}
+		<NotificationSettings />
+
+		<div class="divider"></div>
+	{/if}
 
 	<!-- Activity (#344) -->
 	<ActivityLog {syncEnabled} />

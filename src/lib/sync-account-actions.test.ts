@@ -13,6 +13,15 @@ import {
 	signOut,
 	deleteAccount
 } from './sync-account-actions';
+import { disableThisDevice } from './push';
+
+// Only the two calls the sign-out and delete paths make into push (#378); the
+// push module's own behaviour is tested in push.test.ts.
+vi.mock('./push', async (importOriginal) => ({
+	...(await importOriginal<typeof import('./push')>()),
+	browserPushEnv: () => ({}),
+	disableThisDevice: vi.fn(async () => {})
+}));
 
 function makeDeps() {
 	let busy = false;
@@ -51,6 +60,7 @@ beforeEach(async () => {
 	await db.setServices([]);
 	await disableSync();
 	vi.restoreAllMocks();
+	vi.mocked(disableThisDevice).mockClear();
 });
 
 describe('signUp', () => {
@@ -208,6 +218,40 @@ describe('recoverAccount + finishRecovery', () => {
 });
 
 describe('signOut', () => {
+	it('drops this device’s push subscription first, while the session can still authorize it', async () => {
+		const dek = await generateShareKey();
+		await enableSyncWithDek(dek, 'user@example.com');
+		const order: string[] = [];
+		vi.mocked(disableThisDevice).mockImplementationOnce(async () => {
+			order.push('push');
+		});
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => {
+				order.push('signout');
+				return new Response(null, { status: 204 });
+			})
+		);
+
+		await signOut(makeDeps().deps);
+
+		expect(order).toEqual(['push', 'signout']);
+		expect(disableThisDevice).toHaveBeenCalledWith(expect.anything());
+	});
+
+	it('still signs out if dropping the push subscription fails', async () => {
+		const dek = await generateShareKey();
+		await enableSyncWithDek(dek, 'user@example.com');
+		vi.mocked(disableThisDevice).mockRejectedValueOnce(new Error('no worker'));
+		const fetchSpy = vi.fn(async () => new Response(null, { status: 204 }));
+		vi.stubGlobal('fetch', fetchSpy);
+
+		await signOut(makeDeps().deps);
+
+		expect(fetchSpy).toHaveBeenCalled();
+		expect(await isSyncEnabled()).toBe(false);
+	});
+
 	it('calls the signout endpoint and disables sync locally', async () => {
 		const dek = await generateShareKey();
 		await enableSyncWithDek(dek, 'user@example.com');
@@ -245,6 +289,32 @@ describe('signOut', () => {
 });
 
 describe('deleteAccount', () => {
+	it('drops this device’s own push subscription once the account is gone, without a request to a server that no longer knows it', async () => {
+		const dek = await generateShareKey();
+		await enableSyncWithDek(dek, 'user@example.com');
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => new Response(null, { status: 204 }))
+		);
+
+		await deleteAccount(makeDeps().deps);
+
+		expect(disableThisDevice).toHaveBeenCalledWith(expect.anything(), { server: false });
+	});
+
+	it('keeps the subscription when the account could not be deleted', async () => {
+		const dek = await generateShareKey();
+		await enableSyncWithDek(dek, 'user@example.com');
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => jsonResponse({ error: 'nope' }, { status: 500 }))
+		);
+
+		await deleteAccount(makeDeps().deps);
+
+		expect(disableThisDevice).not.toHaveBeenCalled();
+	});
+
 	it('deletes the account server-side and disables sync locally', async () => {
 		const dek = await generateShareKey();
 		await enableSyncWithDek(dek, 'user@example.com');

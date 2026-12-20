@@ -5,7 +5,8 @@ import { deleteSession, SESSION_COOKIE } from '$lib/server/auth';
 /**
  * Account deletion (#102). Removes every server-side row tied to the
  * account — the sync blob, both wrapped-DEK rows, the recovery credential,
- * and the user row itself — plus the current session. Deliberately does
+ * its devices' push subscriptions (#378), and the user row itself — plus the
+ * current session. Deliberately does
  * *not* touch this device's IndexedDB: deleting the account stops syncing,
  * it doesn't wipe local data. (The client is responsible for calling
  * disableSync()/clearSyncDek() alongside this; see sync-account-actions.ts.)
@@ -26,6 +27,9 @@ export const DELETE: RequestHandler = async ({ request, platform, locals, cookie
 			db.prepare('DELETE FROM sync_blobs WHERE user_id = ?').bind(user.id),
 			db.prepare('DELETE FROM wrapped_dek WHERE user_id = ?').bind(user.id),
 			db.prepare('DELETE FROM recovery_auth WHERE user_id = ?').bind(user.id),
+			// A subscription is a way to wake a device on this account's behalf, and
+			// it references the user row, so it goes first.
+			db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').bind(user.id),
 			db.prepare('DELETE FROM users WHERE id = ?').bind(user.id)
 		]);
 	} catch {

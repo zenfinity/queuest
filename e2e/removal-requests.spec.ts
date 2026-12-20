@@ -78,8 +78,17 @@ test('a member asks the owner to remove a title: hidden for them, answered by th
 	await expect(
 		panel(member).getByText(`Hide this for you and ask ${ownerEmail} to remove it for everyone?`)
 	).toBeVisible();
+	// #378: asking also signals the owner, and what crosses the wire is the kind
+	// of event, never the title or who asked (the server could not read either).
+	const signalled = member.waitForRequest(
+		(r) => r.method() === 'POST' && /\/api\/collections\/[^/]+\/notify$/.test(r.url())
+	);
 	await panel(member).getByRole('button', { name: 'Hide and ask' }).click();
 	await expect(panel(member)).toHaveCount(0);
+	const signal = await signalled;
+	expect(signal.postDataJSON()).toEqual({ kind: 'removal_request' });
+	expect(signal.postData()).not.toContain(asked);
+	expect(signal.postData()).not.toContain(memberEmail);
 
 	// Hidden for them, and said so; the other title is untouched.
 	await expect(memberShared.getByText(asked)).toHaveCount(0);

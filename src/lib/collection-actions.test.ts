@@ -1759,8 +1759,14 @@ describe('asking the owner to remove a title (#376)', () => {
 		let payload: { items: Row[] } = { items };
 		let format: string | null = null;
 		let puts = 0;
+		const notifies: { url: string; method?: string; body: string }[] = [];
+		let notifyStatus = 202;
 		const mock = vi.fn(async (url: string, init?: RequestInit) => {
 			const u = String(url);
+			if (u.endsWith('/notify')) {
+				notifies.push({ url: u, method: init?.method, body: String(init?.body) });
+				return new Response(null, { status: notifyStatus });
+			}
 			if (u.includes('/blob') && (!init || init.method === undefined)) {
 				const { gzip } = await import('./gzip');
 				const { encryptBytesWithDek } = await import('./crypto');
@@ -1785,7 +1791,14 @@ describe('asking the owner to remove a title (#376)', () => {
 			}
 			throw new Error(`unexpected request: ${u}`);
 		});
-		return { mock, items: () => payload.items, format: () => format, puts: () => puts };
+		return {
+			mock,
+			items: () => payload.items,
+			format: () => format,
+			puts: () => puts,
+			notifies,
+			failNotify: () => (notifyStatus = 500)
+		};
 	}
 
 	const row = (tmdb_id: number, over: Row = {}): Row => ({
@@ -1911,6 +1924,91 @@ describe('asking the owner to remove a title (#376)', () => {
 		await withdrawRemovalRequest(member, items, items[0], BOB, noop);
 
 		expect(entryOf(stub, 1, BOB)).toBeUndefined();
+	});
+
+	describe('signalling the owner (#378)', () => {
+		const signals = (stub: ReturnType<typeof stubBlob>) =>
+			vi.waitFor(() => expect(stub.notifies.length).toBeGreaterThan(0));
+		// A signal is sent after the request returns; give any a chance to arrive.
+		const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+		it('is sent once the request is saved, and says the kind of event and nothing else', async () => {
+			const { stub, member, items } = await open([row(1, { title: 'The Secret Title' })]);
+
+			await requestRemoval(member, items, items[0], BOB, noop);
+			await signals(stub);
+
+			expect(stub.notifies).toHaveLength(1);
+			expect(stub.notifies[0].url).toBe(`/api/collections/${member.id}/notify`);
+			expect(stub.notifies[0].method).toBe('POST');
+			expect(JSON.parse(stub.notifies[0].body)).toEqual({ kind: 'removal_request' });
+			// Not the title, not who asked, and not the list's own content.
+			expect(stub.notifies[0].body).not.toContain('Secret');
+			expect(stub.notifies[0].body).not.toContain(BOB);
+		});
+
+		it('is sent after the write, never for a request that was not saved', async () => {
+			const { stub, member, items } = await open([row(1)]);
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (url: string) => {
+					if (String(url).endsWith('/notify')) stub.notifies.push({ url, body: '' });
+					return new Response('nope', { status: 500 });
+				})
+			);
+
+			const result = await requestRemoval(member, items, items[0], BOB, capture().deps);
+			await settle();
+
+			expect(result).toBeNull();
+			expect(stub.notifies).toHaveLength(0);
+		});
+
+		it('is not sent for a request that was already waiting', async () => {
+			const { stub, member, items } = await open([
+				row(1, { removal_requests: { [BOB]: { state: 'asked', at: T1 } } })
+			]);
+
+			await requestRemoval(member, items, items[0], BOB, noop);
+			await settle();
+
+			expect(stub.notifies).toHaveLength(0);
+		});
+
+		it('is sent again for a new request after taking one back', async () => {
+			const { stub, member, items } = await open([
+				row(1, { removal_requests: { [BOB]: { state: 'withdrawn', at: T1 } } })
+			]);
+
+			await requestRemoval(member, items, items[0], BOB, noop);
+			await signals(stub);
+
+			expect(stub.notifies).toHaveLength(1);
+		});
+
+		it('is not sent for taking a request back, or for the owner answering one', async () => {
+			const { stub, member, items } = await open([
+				row(1, { removal_requests: { [BOB]: { state: 'asked', at: T1 } } }),
+				row(2, { removal_requests: { [BOB]: { state: 'asked', at: T1 } } })
+			]);
+
+			await withdrawRemovalRequest(member, items, items[0], BOB, noop);
+			await keepRequestedTitle(collection(), items, items[1], [BOB], noop);
+			await settle();
+
+			expect(stub.notifies).toHaveLength(0);
+		});
+
+		it('a signal that fails changes nothing: the request is saved and returned', async () => {
+			const { stub, member, items } = await open([row(1)]);
+			stub.failNotify();
+
+			const result = await requestRemoval(member, items, items[0], BOB, noop);
+			await signals(stub);
+
+			expect(result).not.toBeNull();
+			expect(entryOf(stub, 1, BOB)?.state).toBe('asked');
+		});
 	});
 
 	it('reports a failure instead of pretending it was sent', async () => {

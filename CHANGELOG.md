@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.81.0] — 2026-12-19
+
+### feat: an alert on your device when a member asks you to remove a title (#378)
+
+Until now the owner of a shared list learned about a removal request (#376) only by opening the app. Now a device you choose can tell you.
+
+- **Opt in per device, in Settings → Notifications.** Nothing is asked of the browser until you turn **Notify this device** on, and nothing happens on first load. The section only appears when you're signed in, since a device's subscription belongs to an account.
+- **The alert is generic.** It says "A removal request in {list}" and opens that list. It never carries the title or who asked, and the server couldn't tell it either of those: it can't read a list. The alert is encrypted to your device, so the push service that carries it (Google, Mozilla, Apple) can't read it.
+- **A burst is one alert.** Several requests on a list within ten minutes send one, and a repeat replaces the one still on your lock screen.
+- **One switch pauses everything.** **Alerts for my account** (shown once this device is on) mutes every device at once without forgetting any of them.
+- **iPhone and iPad are told what they need.** Web push reaches only an app added to the Home Screen (iOS 16.4 or later), so from a Safari tab Settings says exactly that instead of showing a switch that can't work. A browser that has blocked notifications, or has no push at all, says so too.
+- **Failing never breaks anything.** If push is off, blocked, expired or the server isn't set up for it, the request still reaches the owner in the app exactly as in 1.80.0: the strip, the marker and the count.
+- **Signing out, or deleting your account, drops the device**, so a signed-out phone isn't woken for an account it has left.
+
+**Two things the server now knows in plaintext** (`docs/ARCHITECTURE.md` §3): a device's push subscription, linked to the account that opted it in; and that a member of a list signalled the owner at a given time (not stored: seen while handling it, and counted in memory for the rate limit). Neither says what the request was about.
+
+**This needs a database migration and a Worker secret before it does anything**, both run by a person (see `CLAUDE.md`): migration `0008_web_push.sql` (a new table, and an account switch that reads "on" for everyone but changes nothing until a device subscribes), then the secret `VAPID_PRIVATE_KEY`, then the deploy. Until the secret exists Settings says "Alerts aren't set up on this server yet" and nothing is sent. The migration must be applied before the code is deployed: the new code reads the account switch and the new table, and deleting an account clears its devices, so against the old schema those would fail.
+
+Details: the client signals with `POST /api/collections/:id/notify` and a body of `{ "kind": "removal_request" }` once `requestRemoval` has saved the request: a member of the list only (404 otherwise, the same as for a list that doesn't exist), rate-limited per list and member, and always answered with the same 202 so it can't be used to learn who has push on. The sender (`$lib/server/web-push.ts`) signs with VAPID and encrypts per RFC 8291 using WebCrypto alone, with no library; its tests include the RFC's own worked example, and it was also run under the Workers runtime to be sure. A subscription may only point at a known push service, because the Worker will post to it. A device the push service reports as gone (404/410) is forgotten; any other failure keeps it. The key is one secret, a JWK made by `npm run vapid:generate`, and the public half is derived from it. The service worker gained `push` and `notificationclick` handlers, and a push it can't read still shows a generic notification, since a browser withdraws permission from a worker that shows none. The endpoint and the per-account switch are what email alerts (#377) will reuse.
+
+Tests: unit tests for the sender (the RFC example byte for byte, a receiver written separately reading every message, the VAPID token verified with its public key, which endpoints are allowed, what each push-service answer means), the notify endpoint (membership, rate limit, the burst collapsing, an owner who muted, a missing key, a deleted list, devices forgotten or kept, and that nothing but the list's name and the kind reaches a device), the device endpoints (validation, a device moving between accounts, the cap, one account unable to touch another's), the payload and what a tap may open, and the client flow (when it asks for permission, what it sends, rolling back if the server says no, sign-out). Real SQL was also run against the local database. A new `e2e/push-notifications.spec.ts` covers the Settings control end to end with the browser's push API faked, including an iPhone in a Safari tab and signing out; `e2e/removal-requests.spec.ts` now also checks that asking sends the owner's server nothing but the kind.
+
 ## [1.80.0] — 2026-12-14
 
 ### feat: members can ask the owner to remove a title from a shared list (#376)
