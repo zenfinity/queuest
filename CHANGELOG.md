@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.82.0] — 2026-12-20
+
+### feat: the landing page tells visitors about sharing, import and offline, and two claims now match the app (#392, #393)
+
+The landing page had six feature cards and never mentioned sharing, which is the largest area of 1.x work, or import, or that the app opens without a connection. Two of the things it did say were wrong. Both come from checking the page against the code and the README.
+
+- **Two new cards, eight in all.** The grid is two columns, so eight keeps it even. *Watch together* sits after Lists: turn any list into a shared one; everyone you invite adds titles, ranks their top five and marks what's watched; the titles are end-to-end encrypted. *Bring your list, take it anywhere* sits after Sync: import from Letterboxd or IMDb or paste a list; add Queuest to your Home Screen and your queue opens even without a connection. I checked each claim before writing it. Two came out narrower than the first draft in #392: it says "the titles" are encrypted, not "it", because a shared list's name is stored in the clear on purpose (so an invite can say what you're being invited to), and it says your queue *opens* without a connection, not that it "works offline", because Add's search needs one.
+- **"Set your watch budget" now says hours a week** (#393). It said a month. Onboarding asks for weekly hours (default 6) and then shows the month it comes to, so a visitor who typed a monthly number into the weekly field got four times the budget.
+- **"Yours, not ours" no longer promises "delete everything in one click"** (#393). The control is Settings → Danger Zone → Reset everything. It asks you to confirm, so it is two clicks, and it wipes the queue and preferences on this device (a synced account is deleted separately, in the same section). The card now says "wipe it whenever you like".
+- **The hero is untouched.** It matches the app's Grid, List and Gantt views. The README's landing screenshot is out of date now and is redone in the screenshots change (#390).
+
+Tests: a new `e2e/landing.spec.ts`, the page's first. The features grid has eight cards (and the two new headings); "Start a queue" goes to `/add?onboarding=1`; and the budget step names the same unit that onboarding's own field does, so the two can't drift apart again. On the old page the first and third fail (6 cards found, "a month" found), and they pass on the new one. Not tested: the wording of the other claims, which a test would only restate. Checked by eye, in the dev preview, in dark and light and at a 375px width (no sideways scroll).
+
 ## [1.81.8] — 2026-12-20
 
 ### chore: `getRuntime` says each thing once, for movies and for TV (#389)
