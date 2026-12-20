@@ -1,9 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
 	HOLD_MS,
+	KEYBOARD_WAIT_MS,
+	handOffTo,
 	holdKeyboard,
 	holdKeyboardForClick,
 	isFocusBridge,
+	keyboardIsUp,
 	releaseKeyboard
 } from './focus-bridge';
 
@@ -204,5 +207,267 @@ describe('a tap on a link to Add', () => {
 		vi.stubGlobal('matchMedia', undefined);
 		tap(link('/add').a);
 		expect(bridgeInDom()).toBeNull();
+	});
+});
+
+// What the keyboard looks like to a page: the visible area gets shorter and a resize
+// event says so (797 to 401 on an iPhone in the Home Screen app). jsdom has no
+// visualViewport, so this stands in for it.
+const SCREEN = 800;
+function fakeKeyboard() {
+	const vv = Object.assign(new EventTarget(), { height: SCREEN });
+	vi.stubGlobal('visualViewport', vv);
+	vi.stubGlobal('innerHeight', SCREEN);
+	return {
+		vv,
+		/** The keyboard comes up (or goes) and the page is told. */
+		resizeTo(height: number) {
+			vv.height = height;
+			vv.dispatchEvent(new Event('resize'));
+		}
+	};
+}
+
+/** The Add page's search field, there once the page has loaded. */
+function realField() {
+	const input = document.createElement('input');
+	input.type = 'search';
+	document.body.append(input);
+	return input;
+}
+
+/** Every focus change from now on, as `in:<what>` / `out:<what>->`, to see a gap or a bounce. */
+function recordFocus() {
+	const name = (el: EventTarget | null) =>
+		!(el instanceof HTMLInputElement) ? 'nothing' : isFocusBridge(el) ? 'bridge' : 'field';
+	const log: string[] = [];
+	const onIn = (e: Event) => log.push(`in:${name(e.target)}`);
+	const onOut = (e: Event) =>
+		log.push(`out:${name(e.target)}->${name((e as FocusEvent).relatedTarget)}`);
+	document.addEventListener('focusin', onIn, true);
+	document.addEventListener('focusout', onOut, true);
+	return {
+		log,
+		stop() {
+			document.removeEventListener('focusin', onIn, true);
+			document.removeEventListener('focusout', onOut, true);
+		}
+	};
+}
+
+describe('handing the keyboard to the real field', () => {
+	it('knows the keyboard is up when the visible area is much shorter than the window', () => {
+		const kb = fakeKeyboard();
+		expect(keyboardIsUp()).toBe(false);
+		kb.resizeTo(SCREEN - 99);
+		expect(keyboardIsUp()).toBe(false); // the thin bar a hardware keyboard leaves
+		kb.resizeTo(401);
+		expect(keyboardIsUp()).toBe(true);
+	});
+
+	it('says no where there is no visualViewport', () => {
+		vi.stubGlobal('visualViewport', undefined);
+		expect(keyboardIsUp()).toBe(false);
+	});
+
+	it('keeps the throwaway input until the keyboard is up, however long that takes', () => {
+		// The bug on an iPhone: the page was there before the keyboard had started, and
+		// moving focus then put the keyboard off for good.
+		const kb = fakeKeyboard();
+		holdKeyboard();
+		const field = realField();
+		handOffTo(field);
+
+		expect(isFocusBridge(document.activeElement)).toBe(true);
+		vi.advanceTimersByTime(KEYBOARD_WAIT_MS - 1);
+		expect(isFocusBridge(document.activeElement)).toBe(true);
+		expect(bridgeInDom()).not.toBeNull();
+		expect(field).not.toBe(document.activeElement);
+
+		kb.resizeTo(401);
+		expect(document.activeElement).toBe(field);
+	});
+
+	it('then moves straight to the field, with no moment of nothing focused', () => {
+		const kb = fakeKeyboard();
+		holdKeyboard();
+		const field = realField();
+		const focus = recordFocus();
+		handOffTo(field);
+		kb.resizeTo(401);
+		focus.stop();
+
+		expect(focus.log).toEqual(['out:bridge->field', 'in:field']);
+		expect(bridgeInDom()).toBeNull();
+	});
+
+	it('moves at once if the page arrives after the keyboard is already up (a slow connection)', () => {
+		const kb = fakeKeyboard();
+		holdKeyboard();
+		kb.resizeTo(401);
+		const field = realField();
+		handOffTo(field);
+
+		expect(document.activeElement).toBe(field);
+		expect(bridgeInDom()).toBeNull();
+	});
+
+	it('ignores a resize that is not a keyboard', () => {
+		const kb = fakeKeyboard();
+		holdKeyboard();
+		const field = realField();
+		handOffTo(field);
+		kb.resizeTo(SCREEN - 40);
+
+		expect(isFocusBridge(document.activeElement)).toBe(true);
+	});
+
+	it('moves anyway after a while if the keyboard never shows (a hardware keyboard)', () => {
+		fakeKeyboard();
+		holdKeyboard();
+		const field = realField();
+		handOffTo(field);
+		vi.advanceTimersByTime(KEYBOARD_WAIT_MS);
+
+		expect(document.activeElement).toBe(field);
+		expect(bridgeInDom()).toBeNull();
+	});
+
+	it('moves after a while where there is no visualViewport to ask', () => {
+		vi.stubGlobal('visualViewport', undefined);
+		holdKeyboard();
+		const field = realField();
+		handOffTo(field);
+		expect(isFocusBridge(document.activeElement)).toBe(true);
+		vi.advanceTimersByTime(KEYBOARD_WAIT_MS);
+
+		expect(document.activeElement).toBe(field);
+	});
+
+	it('moves once, and stops listening and waiting afterwards', () => {
+		const kb = fakeKeyboard();
+		const remove = vi.spyOn(kb.vv, 'removeEventListener');
+		holdKeyboard();
+		const field = realField();
+		handOffTo(field);
+		kb.resizeTo(401);
+		expect(remove).toHaveBeenCalledWith('resize', expect.any(Function));
+
+		// Focus has moved on from the field, so another move would be seen.
+		const other = realField();
+		other.focus();
+		kb.resizeTo(300);
+		vi.advanceTimersByTime(KEYBOARD_WAIT_MS);
+		expect(document.activeElement).toBe(other);
+	});
+
+	it('does not take focus from something the person tapped meanwhile', () => {
+		const kb = fakeKeyboard();
+		holdKeyboard();
+		const field = realField();
+		const other = realField();
+		handOffTo(field);
+		other.focus();
+		kb.resizeTo(401);
+
+		expect(document.activeElement).toBe(other);
+		expect(bridgeInDom()).toBeNull();
+	});
+
+	it('does not take focus if the person put the keyboard away meanwhile', () => {
+		const kb = fakeKeyboard();
+		holdKeyboard();
+		const field = realField();
+		handOffTo(field);
+		(document.activeElement as HTMLElement).blur();
+		kb.resizeTo(401);
+
+		expect(document.activeElement).toBe(document.body);
+		expect(bridgeInDom()).toBeNull();
+	});
+
+	it('lets go if the page is gone by the time the keyboard is up', () => {
+		const kb = fakeKeyboard();
+		holdKeyboard();
+		const field = realField();
+		handOffTo(field);
+		field.remove();
+		kb.resizeTo(401);
+
+		expect(bridgeInDom()).toBeNull();
+		expect(document.activeElement).toBe(document.body);
+	});
+
+	it('gives up quietly if the safety timeout takes the throwaway input mid-wait (a very slow page)', () => {
+		const kb = fakeKeyboard();
+		const remove = vi.spyOn(kb.vv, 'removeEventListener');
+		holdKeyboard();
+		vi.advanceTimersByTime(HOLD_MS - 500);
+		const field = realField();
+		handOffTo(field);
+		expect(remove).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(500);
+		expect(bridgeInDom()).toBeNull();
+		// Nothing left waiting for a keyboard that this move no longer has a use for.
+		expect(remove).toHaveBeenCalledWith('resize', expect.any(Function));
+		kb.resizeTo(401);
+		vi.advanceTimersByTime(KEYBOARD_WAIT_MS);
+
+		expect(document.activeElement).not.toBe(field);
+	});
+
+	it('is not undone by an older wait when a newer tap has raised the keyboard again', () => {
+		fakeKeyboard();
+		holdKeyboard();
+		handOffTo(realField());
+		holdKeyboard(); // a second tap, before the first move
+		vi.advanceTimersByTime(KEYBOARD_WAIT_MS);
+
+		expect(bridgeInDom()).not.toBeNull();
+		expect(isFocusBridge(document.activeElement)).toBe(true);
+	});
+
+	it('carries what was typed into the throwaway input over to the field, as typing', () => {
+		const kb = fakeKeyboard();
+		holdKeyboard();
+		const field = realField();
+		const onInput = vi.fn();
+		field.addEventListener('input', onInput);
+		handOffTo(field);
+		(bridgeInDom() as HTMLInputElement).value = 'arr';
+		kb.resizeTo(401);
+
+		expect(field.value).toBe('arr');
+		expect(onInput).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not overwrite what the field already holds', () => {
+		const kb = fakeKeyboard();
+		holdKeyboard();
+		const field = realField();
+		field.value = 'dune';
+		handOffTo(field);
+		(bridgeInDom() as HTMLInputElement).value = 'arr';
+		kb.resizeTo(401);
+
+		expect(field.value).toBe('dune');
+	});
+
+	describe('with no throwaway input (a desktop, or a tap that raised no keyboard)', () => {
+		it('focuses the field at once', () => {
+			fakeKeyboard();
+			const field = realField();
+			handOffTo(field);
+			expect(document.activeElement).toBe(field);
+		});
+
+		it('leaves alone something else that has focus', () => {
+			fakeKeyboard();
+			const other = realField();
+			other.focus();
+			const field = realField();
+			handOffTo(field);
+			expect(document.activeElement).toBe(other);
+		});
 	});
 });
