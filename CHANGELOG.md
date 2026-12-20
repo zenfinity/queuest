@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.81.4] — 2026-12-19
+
+### chore: every API route opens the same way, written once (#385)
+
+Nearly every route began with the same four steps typed out by hand: refuse a cross-site request, check the caller is signed in, check the database is there, apply a rate limit. Across about thirty routes that made about as many copies, with the rules (the order, the messages, which counter) living in each one, so a change meant finding all of them and a new route copied whichever it found first. Nothing was broken, and no route's behaviour changes.
+
+**What it is now**
+
+- `$lib/server/guards.ts` has three helpers. `requireAccount` is for a signed-in account: it refuses a cross-site write (403), a signed-out caller (401), a missing database (503, with the route's own message) and an account over its limit (429), in that order, and hands back the user and the database. `requireDb` is the same for a route with no account yet (sign-in, sign-up, recovery, an invite's preview). `limitByAddress` counts a request against the caller's address, for the routes anyone can call.
+- 22 routes (every one that had the opening) use them: sync, the account and its keys, passphrase and recovery code, sign-in, sign-up and recovery, collections and everything under one, invites, push, the notify signal, and the search, title, person and failure routes. `api/push` lost its own private copy of the same thing.
+
+**How it is checked**
+
+- `route-prelude.test.ts` is one table of every route's opening: for each route and method, what a cross-site request, a signed-out one, a missing database and an exhausted limit each get, with the exact message and the exact counter name and limit. It was written against the hand-written code first and passed unchanged after each family of routes moved, which is what says the helpers do what the copies did. It also lists the route files and fails by name when one has no row, so a new route can't skip the opening.
+- `guards.test.ts` pins the helpers themselves: the order, that a refused request is never counted against a limit, that each account and each name has its own counter, and that the counter is the same key a hand-written limiter would have used.
+
+**Left hand-written on purpose**
+
+- `api/collections/[id]/notify` takes the origin, sign-in and database steps from the helper but keeps its limiters where they are: they run after the id and the body are checked, so a caller can't fill the limiter's table with ids it made up (#384). Bending the helper to carry that would hide the order that matters.
+- `auth/me`, `auth/signout`, `share`, and the routes that only check the origin and a setting (`feedback`, `import-fetch`, `import-search`, `major-providers`, `refresh-providers`) have no shared opening to take.
+- The five address-limited routes (`title`, `search-more`, `search-suggestions`, `person-external-id`, `failure`) keep their own origin check and "not configured" 503, which sit between other steps; only the limit moved.
+
+**For tests:** a read handler now reads `request` (to see that it is a read), so a test that builds a fake GET event needs one. The existing ones were updated; nothing else about them changed.
+
 ## [1.81.3] — 2026-12-19
 
 ### chore: push's server side, with each rule written once (#383)
