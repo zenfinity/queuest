@@ -35,12 +35,14 @@ export const HOLD_MS = 4000;
 /** How long to wait for the keyboard before moving focus without it (a hardware keyboard shows none). */
 export const KEYBOARD_WAIT_MS = 1500;
 
-// The visible height shrinks by hundreds of pixels when the keyboard is up (797 to 401 on an
-// iPhone in the Home Screen app). The margin keeps the thin bar that a hardware keyboard
-// leaves from counting as one.
+// The visible height shrinks by hundreds of pixels when the keyboard is up. The margin keeps
+// the thin bar that a hardware keyboard leaves, and a browser's toolbars sliding in and out,
+// from counting as one.
 const KEYBOARD_MIN_PX = 100;
 
 let bridge: HTMLInputElement | null = null;
+// How tall the visible area was when the keyboard was asked for, before it was up.
+let heightAtTap = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let cancelWait: (() => void) | undefined;
 
@@ -55,6 +57,7 @@ export function holdKeyboard(): void {
 	// A move still waiting for an earlier tap would otherwise release this one.
 	cancelWait?.();
 	if (!bridge?.isConnected) {
+		heightAtTap = visibleHeight();
 		const input = document.createElement('input');
 		// The same kind of field as the real one, so the keyboard doesn't change shape when focus moves.
 		input.type = 'search';
@@ -88,12 +91,22 @@ export function releaseKeyboard(): void {
 	cancelWait?.();
 	bridge?.remove();
 	bridge = null;
+	heightAtTap = 0;
 }
 
-/** Whether the on-screen keyboard is showing: it takes the bottom of the visible area. */
+const visibleHeight = () => window.visualViewport?.height ?? window.innerHeight;
+
+/**
+ * Whether the on-screen keyboard is showing: it takes the bottom of the visible area.
+ *
+ * Measured against the taller of the window and the visible area as it was when the keyboard
+ * was asked for. The window alone is not enough: in an iPhone's Home Screen app only the
+ * visible area shrinks (797 to 401), but in a Safari tab the window shrinks with it (655 to
+ * 373), so the two never differ and the keyboard would never be seen.
+ */
 export function keyboardIsUp(): boolean {
 	const vv = window.visualViewport;
-	return !!vv && vv.height < window.innerHeight - KEYBOARD_MIN_PX;
+	return !!vv && vv.height < Math.max(window.innerHeight, heightAtTap) - KEYBOARD_MIN_PX;
 }
 
 /**

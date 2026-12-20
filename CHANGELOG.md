@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.83.4] — 2026-12-20
+
+### fix: in a Safari tab, the cursor now arrives with the keyboard, not 1.5 seconds later (follow-up to #402)
+
+1.83.3 fixed "+ Add" in the Home Screen app. In a Safari tab the keyboard did come up, but the cursor only reached the search field after a pause. Reported by hand, with a log from the phone taken from the Queue's "+ Add" and from a list's "+ Add".
+
+- **Why.** 1.83.3 moves focus to the field when the keyboard is up, which it reads as the visible part of the page being much shorter than the window. In the Home Screen app only the visible part shrinks (797 to 401 pixels), so that works. In a Safari tab the window shrinks with it (655 to 373, then 573 to 326), the two never differ, the keyboard was never seen, and focus moved only when the 1.5 second fallback ran out.
+- **The fix.** The keyboard is now measured against the taller of the window and how tall the visible part was when the keyboard was asked for (recorded once, at the tap, before the keyboard starts). A drop of 100 pixels or more from that is the keyboard, in the Home Screen app and in a Safari tab alike. In the log from the Lists page this would have moved focus about 130 ms after the tap, instead of 1.5 seconds.
+- **The page itself was not slow.** In the same log the Add page was there 31 ms after the tap on a list's "+ Add"; the wait was the fallback above. The fallback stays for a keyboard that never shows (a hardware keyboard).
+
+Tests: a Safari-tab case in `focus-bridge.test.ts` (the window and the visible part shrink together); the height is taken at the first tap and not at a second one made with the keyboard already up; and it is forgotten once the throwaway input is released. The phone-sized e2e has a Safari-tab case too, with the 1.5 second fallback pushed out of the way so that only the keyboard can move focus. Three deliberate breakages (measure against the window alone, take the height at every tap, never forget it) each fail a test aimed at them.
+
 ## [1.83.3] — 2026-12-20
 
 ### fix: on an iPhone's Home Screen app, "+ Add" now keeps the keyboard up (follow-up to #402)
