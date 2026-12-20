@@ -8,6 +8,7 @@ import { encrypt, decrypt, generateShareKey } from './crypto';
 import { b64urlEncode, b64urlDecode } from './base64url';
 import { throwIfNotOk } from './http';
 import { enableSyncWithDek, disableSync, syncNow } from './sync';
+import { browserPushEnv, disableThisDevice } from './push';
 
 export interface SyncAccountActionDeps {
 	setBusy: (busy: boolean) => void;
@@ -182,11 +183,17 @@ export async function finishRecovery(
 }
 
 /** Ends the server session and stops syncing on this device. Local
- * IndexedDB data is untouched — this only affects the cloud connection. */
+ * IndexedDB data is untouched — this only affects the cloud connection.
+ *
+ * A device that opted in to push alerts (#378) is dropped first, while the
+ * session that authorizes it still exists: a signed-out device must stop being
+ * woken for an account it is no longer signed in to. */
 export async function signOut(deps: SyncAccountActionDeps): Promise<void> {
 	deps.setBusy(true);
 	deps.setError('');
 	try {
+		// Its own guard: whatever happens to the push cleanup, the session must still end.
+		await disableThisDevice(browserPushEnv()).catch(() => {});
 		await fetch('/api/auth/signout', { method: 'POST' });
 	} catch {
 		// Best-effort — even if the network call fails, still stop syncing
@@ -210,6 +217,9 @@ export async function deleteAccount(deps: SyncAccountActionDeps): Promise<boolea
 	try {
 		const res = await fetch('/api/account', { method: 'DELETE' });
 		await throwIfNotOk(res);
+		// The server's rows went with the account; this drops the browser's own
+		// subscription so the device isn't left holding one for nobody.
+		await disableThisDevice(browserPushEnv(), { server: false }).catch(() => {});
 		await disableSync();
 		return true;
 	} catch (e) {

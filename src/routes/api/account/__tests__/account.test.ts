@@ -103,7 +103,7 @@ describe('DELETE /api/account', () => {
 		expect(res.status).toBe(401);
 	});
 
-	it('deletes every table row tied to the user, the session, and the cookie', async () => {
+	it('deletes every table row tied to the user (push subscriptions before the user row they reference), the session, and the cookie', async () => {
 		const { db, deletes } = makeFakeDb();
 		const { kv, store } = makeFakeKv();
 		const { cookies, deleted } = makeCookies();
@@ -120,6 +120,7 @@ describe('DELETE /api/account', () => {
 			'DELETE FROM sync_blobs WHERE user_id = ?',
 			'DELETE FROM wrapped_dek WHERE user_id = ?',
 			'DELETE FROM recovery_auth WHERE user_id = ?',
+			'DELETE FROM push_subscriptions WHERE user_id = ?',
 			'DELETE FROM users WHERE id = ?'
 		]);
 		for (const d of deletes) expect(d.args).toEqual(['u1']);

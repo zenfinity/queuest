@@ -73,6 +73,7 @@ Can't agree on what to watch? Everyone can **rank their top 5 picks**, and Queue
 ### Shared lists
 
 - 👥 **Turn any list into a shared one** — an ongoing, two-way collection other people add to, watch, and track alongside you. Each title has one watched state and one set of watched seasons for the whole list, so what anyone marks watched is watched for everyone (and for each member's own queue), and you see who added what. Each collaborator gets their own keypair; the list's own encryption key is wrapped individually per member, so the server only ever holds ciphertext no single party controls. Invite by link or QR code — the key travels in the URL fragment, never in a request the server logs. A small badge flags what's changed since you last looked. Removing a member rotates the key and re-encrypts the list in one step, so a removed member's access is actually revoked, not just hidden. The owner can also remove individual titles without leaving the list; a member can't, so their Remove hides the title for them and asks the owner (who sees a strip of requests to remove or keep), and they can bring it back any time. Done with a list? The owner can delete it, and every member keeps its titles as a plain list of their own, along with their own watched and media-server marks. A member can leave on their own the same way. A list's settings (name, color, delete or leave, and the members, each in their own color with their role) live in its **Info** panel.
+- 🔔 **A heads-up when a member asks to remove a title** (opt-in) — turn on **Settings → Notifications** on a device you choose and, when a member of a list you own asks you to remove something, that device gets an alert naming the list (never the title or who asked) that opens it. Nothing is asked of the browser until you switch it on, and one switch pauses every device. On iPhone and iPad this works only from the Home Screen app (iOS 16.4 or later), and Settings says so rather than offering a switch that can't work.
 - 🏆 **Ranked-choice voting** — everyone can rank up to 5 titles per shared list; picks are aggregated into a live group ranking by Borda count (5 points for a 1st choice down to 1 for 5th), shown next to your own editable ballot. Sort the list by Rank to see it in the group's order.
 - 🔗 **Read-only links** — the account-free option: a disposable, one-way snapshot of a single list as a short URL, viewable and importable by anyone, no sign-in on either side. The decryption key lives only in the URL fragment. Links expire after 30 days.
 - 🔍 **Link previews that show the actual list** — pasting an invite link into a chat app previews the real list name and who sent it, instead of generic branding.
@@ -148,6 +149,15 @@ For link previews (Open Graph images) to render, set the site's public origin:
 PUBLIC_ORIGIN=https://your-domain.example
 ```
 
+To try push alerts locally, make the one key they need and put it where `npm run preview` reads secrets (`.dev.vars`, which is git-ignored); on a deployed project it is a Worker secret instead:
+
+```bash
+npm run --silent vapid:generate    # prints one line of JSON; the public key goes to stderr
+# .dev.vars:  VAPID_PRIVATE_KEY={"kty":"EC","crv":"P-256","x":"…","y":"…","d":"…"}
+```
+
+Without it Queuest runs as usual and Settings says alerts aren't set up. Push also needs the built service worker, so it works under `npm run preview` but not `npm run dev`.
+
 Sync, sign-in, and shared lists need the local D1 database. Apply the migrations once, and again whenever a new one lands in `migrations/`:
 
 ```bash
@@ -183,6 +193,7 @@ npm run preview   # uses wrangler pages dev
   - *Page loads.* Cloudflare Web Analytics counts which pages are loaded (by path — never the query string or `#fragment`), how quickly, and roughly where from (country, browser, device type). It uses no cookies or `localStorage` and doesn't fingerprint visitors.
   - *Sync failure counts.* Only if you turn on sync: when a sync fails in one of a handful of specific ways, the app sends just the name of the failure (for example `sync_409_exhausted`) and the server adds one to that day's count for it. The count is all that's stored — no account, device, or item comes with it.
 - **Your watch data lives in your browser's IndexedDB.** It leaves your device only if you export it, create a read-only link, turn on sync, or share a list with someone — all four encrypt on your device first.
+- **Push alerts are opt-in, and generic by construction.** If you switch them on for a device, the server keeps that device's push address against your account (and deletes it when you switch off, sign out, delete the account, or the push service says it's gone), and it sees *that* a member signalled you about a list, not what about. The alert itself is encrypted to your device and says only the list's name and "a removal request". See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §3.
 - **Sync is opt-in and end-to-end encrypted.** Turning it on creates an account (email + passphrase). Your queue is encrypted client-side under a key derived from your passphrase, which is never sent to the server — the server only ever stores ciphertext it cannot read. Shared lists build on the same account and the same guarantee, extended to multiple people. See [Sync and privacy](#sync-and-privacy) and [Shared lists](#shared-lists).
 - **The optional Jellyfin library check talks only to your own server.** If you connect one under **Settings → Media Server**, your browser asks it which movies and shows it has, and nothing about your queue is sent to it. The server address and token are saved on the device and, if you use sync, in your encrypted sync data, so Queuest's servers never see them in readable form. They're never included in a `.queuest` export. On a shared list, the other members can see which titles are on your server. See [Connecting Jellyfin over Tailscale](docs/jellyfin-tailscale.md).
 - Provider data is sourced from TMDB/JustWatch and reflects US availability only. It can lag real-world changes by a few days.
@@ -199,7 +210,7 @@ Disney+ removed their catalogue from JustWatch, so TMDB's watch/providers API re
 - Provider data is US-only (JustWatch regional restriction via TMDB)
 - Bundle-only availability (e.g. Hulu + Disney+ bundle) is filtered where detected; Disney+ data is inferred rather than sourced directly — see [#5](https://github.com/zenfinity/queuest/issues/5)
 - Importing watchlists from other sources (Plex, additional Trakt-style feeds) is still open — see [#4](https://github.com/zenfinity/queuest/issues/4). Letterboxd and IMDb CSVs and pasted lists are already supported via **Add → Import**.
-- Shared lists require an account on both sides — that's the tradeoff for multi-person editing under end-to-end encryption; it isn't push/real-time, it syncs on open and after each edit. The account-free option is a read-only link, which is one-way and doesn't stay in sync with future changes.
+- Shared lists require an account on both sides — that's the tradeoff for multi-person editing under end-to-end encryption; it isn't real-time, it syncs on open and after each edit. (The one thing that pushes is the opt-in removal-request alert above.) The account-free option is a read-only link, which is one-way and doesn't stay in sync with future changes.
 
 ---
 

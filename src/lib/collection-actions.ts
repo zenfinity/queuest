@@ -52,6 +52,7 @@ import {
 	type WatchlistItem
 } from './types';
 import { canMoveRequest, withRequestState } from './removal-requests';
+import { notifyList } from './push';
 import type { WatchedChange } from './caught-up';
 import { getSyncStatus, restoreSyncState, setAccountId } from './sync';
 import { recordActivity } from './activity-log';
@@ -900,15 +901,26 @@ async function moveRemovalRequests(
  * A member's request that the owner remove this title: hides it for them and
  * tells the owner, in the app, next time they open the list. Removes nothing
  * for anyone else.
+ *
+ * Once the request is saved it also signals the owner (#378), so a device they
+ * opted in can say so without the app being open. That signal is the kind of
+ * event and nothing more: not the title, not who asked (see `notifyList`). It is
+ * sent only when this call is what made the request, not for one already
+ * waiting, and a failure of it changes nothing: the request is in the list.
  */
-export function requestRemoval(
+export async function requestRemoval(
 	collection: SharedCollection,
 	current: CollectionItem[],
 	item: CollectionItem,
 	myAccountId: string,
 	deps: CollectionActionDeps
 ): Promise<CollectionItem[] | null> {
-	return moveRemovalRequests(collection, current, item, [myAccountId], 'asked', deps);
+	const was = item.removal_requests?.[myAccountId]?.state;
+	const result = await moveRemovalRequests(collection, current, item, [myAccountId], 'asked', deps);
+	const now = result?.find((i) => i.tmdb_id === item.tmdb_id && i.media_type === item.media_type)
+		?.removal_requests?.[myAccountId]?.state;
+	if (now === 'asked' && was !== 'asked') void notifyList(collection.id, 'removal_request');
+	return result;
 }
 
 /** Takes the request back (or, after the owner kept it, just brings the title back): shows it again. */
