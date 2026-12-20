@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.81.6] — 2026-12-19
+
+### chore: the Queue and Lists pages open the shared lists with one function (#387)
+
+Both pages carried their own copy of `loadSharedMembership`, the code that opens every shared list to work out which lists each title is on (for the list chips and the detail panel). The copies had already drifted: the Lists page also counts the removal requests waiting on the owner (added in 1.80), and the Queue page did not, with no reason for the difference. Nothing was broken, and nothing on screen changes.
+
+- **`loadSharedMembership(collections, colors)`** is now in `$lib/shared-membership.ts` and returns `{ membership, loaded, requestCounts }`. Each page keeps what it uses: both take `membership` and hand `loaded` to the watched-state reconcile; Lists also takes `requestCounts`. The Queue page now computes the counts too and ignores them, which costs a count over items already in hand.
+- **`readString`** in `storage.ts` replaces `loadPref`, which both pages had word for word (the sort and view preferences). Same behaviour: the stored string, or the fallback if there is none or storage can't be read.
+
+**Tests.** The new function has its own unit tests (grouping, the colour fallback, a list that fails to open being skipped without an error, and the request counts: owner lists only, a title counted once, removed titles not counted, no count for a list that failed). The Queue page's half had no test at all, so a new end-to-end test checks that a title on a personal list shows a second chip once that list is shared; I confirmed it fails when the Queue page's loader is broken.
+
+**Left as they were**, and why: `toggleSelected` is not the same function on the two pages (the Queue's also disarms its bulk-remove), and with `toggleSeason` and `handleDndConsider` each is three or four lines over state that belongs to its own page or component, so a shared module would cost more than it saves.
+
 ## [1.81.5] — 2026-12-19
 
 ### chore: one way to send a JSON request from the client (#386)
