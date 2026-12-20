@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.81.7] — 2026-12-19
+
+### chore: `undoStatus` says each rule once for your queue and for shared lists (#388)
+
+The function that decides whether an activity entry can be undone had one `switch` for your own queue and a second, nearly identical one for a shared list. The `watched` and `seasons` cases were copied line for line, and the scopes differed only in how a title counts as gone: your queue keeps a removed title's row with a `removed` flag, a shared list simply has no row. A new rule (a new "can't be undone" condition) had to be made twice. Nothing was broken, and no answer changes.
+
+- **One `switch`.** Whether the title is there is worked out once (`row`, or nothing when it is gone, however that scope says so), and `watched`, `seasons` and `added` use it. What really differs stays in its own place, with a comment: `removed` (a title with no row at all is "can't be restored" in your queue, but in a shared list that is just what removal looks like), `added` (in a shared list only the owner removes titles), and `tagged` / `untagged` (list membership is your queue's alone).
+- **A table first.** A new test in `activity-undo.test.ts` runs `watched`, `seasons`, `added` and `removed` through both scopes with the same 25 situations, written down with both expected answers, including the order the checks run in (the entry's own validity, then whether the title is there, then whether it changed, then who is asking). It passed on the old code before the change and passes unchanged after. Breaking each rule on purpose (the owner check before the change check, the removed flag ignored, the shared list using the queue's "can't be restored", state judged before presence) made it fail.
+
 ## [1.81.6] — 2026-12-19
 
 ### chore: the Queue and Lists pages open the shared lists with one function (#387)
