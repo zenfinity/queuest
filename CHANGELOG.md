@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.81.8] — 2026-12-20
+
+### chore: `getRuntime` says each thing once, for movies and for TV (#389)
+
+`getRuntime` in `tmdb.ts` was 151 lines, most of them repeats. The 12-field result was written out three times (a failed request, a movie, a TV show), the cast mapping twice, and two long inline types for the TMDB response repeated the same `credits`, `external_ids`, `genres` and `backdrop_path`. Nothing was broken and nothing a caller sees changes.
+
+- **Split by kind.** `getRuntime` now only builds the request, returns the empty result for a failed one, and hands the response to `movieRuntime` or `tvRuntime`. Each fills in only what is its own (a movie's release dates, companies and director; a TV show's seasons, networks and creator).
+- **Said once.** `emptyRuntime()` is every field empty, used for a failed request and as the starting point each kind fills in, so a field added to the result has one place to get its empty value. `titleFields()` holds what both kinds read the same way: genres, cast (the first eight, with a `null` picture when TMDB has none), IMDb id and backdrop. The response types are named (`TmdbMovieResponse`, `TmdbTvResponse`) over one shared `TmdbTitleResponse`.
+- **Tests first.** The existing tests checked one field at a time, and nothing covered a failed request. `tmdb.test.ts` now pins the whole result for a movie, a TV show and a failed request (404 and 500), that all three have exactly the same twelve fields, the eight-person cast cap, the request URL for each kind, and the runtime fallbacks. They passed on the old code before the change and pass unchanged after. Six deliberate breakages (a shared empty object, a wrong cast cap, a kind that forgets the empty starting point, a movie without the shared fields, TV asking for release dates, a changed failure result) each failed tests.
+
 ## [1.81.7] — 2026-12-19
 
 ### chore: `undoStatus` says each rule once for your queue and for shared lists (#388)

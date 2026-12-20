@@ -586,6 +586,259 @@ describe('getRuntime — cast and director person ids (#180)', () => {
 	});
 });
 
+describe('getRuntime — the whole result, for both kinds and a failed request (#389)', () => {
+	// The tests above check one field at a time. These pin the entire object, so a
+	// field filled in for one kind and forgotten for the other, or a change to what
+	// a failed request returns, shows up here.
+	const FIELDS = [
+		'backdrop_path',
+		'cast',
+		'companyIds',
+		'creator',
+		'director',
+		'director_id',
+		'genres',
+		'imdb_id',
+		'networkIds',
+		'release',
+		'runtime_minutes',
+		'seasons'
+	];
+
+	const EMPTY = {
+		runtime_minutes: null,
+		seasons: [],
+		networkIds: [],
+		companyIds: [],
+		release: null,
+		genres: [],
+		cast: [],
+		director: null,
+		director_id: null,
+		creator: null,
+		imdb_id: null,
+		backdrop_path: null
+	};
+
+	const MOVIE = {
+		runtime: 142,
+		status: 'Released',
+		release_date: '2026-05-01',
+		backdrop_path: '/movie-backdrop.jpg',
+		genres: [
+			{ id: 18, name: 'Drama' },
+			{ id: 80, name: 'Crime' }
+		],
+		production_companies: [{ id: 420 }, { id: 3 }],
+		release_dates: {
+			results: [
+				{ iso_3166_1: 'US', release_dates: [{ type: 4, release_date: '2026-07-01T00:00:00Z' }] }
+			]
+		},
+		credits: {
+			cast: [
+				{ id: 1, name: 'First', character: 'Lead', profile_path: '/first.jpg', order: 0 },
+				{ id: 2, name: 'Second', character: 'Support', order: 1 }
+			],
+			crew: [
+				{ id: 9, name: 'Dir One', job: 'Director' },
+				{ id: 10, name: 'Dir Two', job: 'Director' },
+				{ id: 11, name: 'An Editor', job: 'Editor' }
+			]
+		},
+		external_ids: { imdb_id: 'tt0111161' }
+	};
+
+	const TV = {
+		number_of_episodes: 20,
+		episode_run_time: [40, 50],
+		last_episode_to_air: { runtime: 48, season_number: 2 },
+		next_episode_to_air: { air_date: '2026-07-01', season_number: 3 },
+		seasons: [
+			{ season_number: 0, episode_count: 2, name: 'Specials' },
+			{ season_number: 1, episode_count: 10, name: 'Season 1' },
+			{ season_number: 2, episode_count: 10, name: 'Season 2' }
+		],
+		networks: [{ id: 2739 }, { id: 49 }],
+		status: 'Returning Series',
+		backdrop_path: '/tv-backdrop.jpg',
+		genres: [{ id: 10765, name: 'Sci-Fi & Fantasy' }],
+		created_by: [{ name: 'One' }, { name: 'Two' }],
+		credits: {
+			cast: [{ id: 5, name: 'Actor', character: 'Role', profile_path: '/actor.jpg', order: 0 }]
+		},
+		external_ids: { imdb_id: 'tt7818638' }
+	};
+
+	/** Stubs fetch with one answer and hands back the mock, to look at the request. */
+	function stubTmdb(body: unknown, status = 200) {
+		const mock = vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status }));
+		vi.stubGlobal('fetch', mock);
+		return mock;
+	}
+
+	beforeEach(() => {
+		vi.setSystemTime(new Date('2026-06-01T00:00:00Z'));
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	it.each([
+		['movie', 404],
+		['movie', 500],
+		['tv', 404],
+		['tv', 500]
+	] as const)('a failed %s request (%i) returns the empty result', async (kind, status) => {
+		stubTmdb({ status_message: 'nope' }, status);
+		expect(await getRuntime(1, kind, 'key')).toEqual(EMPTY);
+	});
+
+	it('gives every failed request its own arrays, so changing one result cannot change the next', async () => {
+		stubTmdb({}, 404);
+		const a = await getRuntime(1, 'movie', 'key');
+		const b = await getRuntime(2, 'tv', 'key');
+		a.cast.push({ id: 1, name: 'x', character: 'y', profile_path: null });
+		a.seasons.push({ season_number: 1, episode_count: 1, name: 'n', runtime_minutes: 1 });
+		expect(b.cast).toEqual([]);
+		expect(b.seasons).toEqual([]);
+		expect(a.networkIds).not.toBe(b.networkIds);
+		expect(a.companyIds).not.toBe(b.companyIds);
+		expect(a.genres).not.toBe(b.genres);
+	});
+
+	it('returns every field for a movie, and the TV-only ones empty', async () => {
+		stubTmdb(MOVIE);
+		expect(await getRuntime(1, 'movie', 'key')).toEqual({
+			runtime_minutes: 142,
+			seasons: [],
+			networkIds: [],
+			companyIds: [420, 3],
+			release: { status: 'Released', digital_date: '2026-07-01' },
+			genres: ['Drama', 'Crime'],
+			cast: [
+				{ id: 1, name: 'First', character: 'Lead', profile_path: '/first.jpg' },
+				{ id: 2, name: 'Second', character: 'Support', profile_path: null }
+			],
+			director: 'Dir One', // the first Director when several are credited
+			director_id: 9,
+			creator: null,
+			imdb_id: 'tt0111161',
+			backdrop_path: '/movie-backdrop.jpg'
+		});
+	});
+
+	it('returns every field for a TV show, and the movie-only ones empty', async () => {
+		stubTmdb(TV);
+		expect(await getRuntime(1, 'tv', 'key')).toEqual({
+			runtime_minutes: 900, // 20 episodes x the 45-minute average of 40 and 50
+			seasons: [
+				{ season_number: 1, episode_count: 10, name: 'Season 1', runtime_minutes: 450 },
+				{ season_number: 2, episode_count: 10, name: 'Season 2', runtime_minutes: 450 }
+			],
+			networkIds: [2739, 49],
+			companyIds: [],
+			release: {
+				status: 'Returning Series',
+				next_season: 3,
+				next_season_date: '2026-07-01'
+			},
+			genres: ['Sci-Fi & Fantasy'],
+			cast: [{ id: 5, name: 'Actor', character: 'Role', profile_path: '/actor.jpg' }],
+			director: null,
+			director_id: null,
+			creator: 'One, Two',
+			imdb_id: 'tt7818638',
+			backdrop_path: '/tv-backdrop.jpg'
+		});
+	});
+
+	it('has exactly the same twelve fields whether it is a movie, a TV show or a failure', async () => {
+		stubTmdb(MOVIE);
+		const movie = await getRuntime(1, 'movie', 'key');
+		stubTmdb(TV);
+		const tv = await getRuntime(1, 'tv', 'key');
+		stubTmdb({}, 404);
+		const failed = await getRuntime(1, 'movie', 'key');
+		for (const result of [movie, tv, failed]) {
+			expect(Object.keys(result).sort()).toEqual(FIELDS);
+		}
+	});
+
+	it('still has all twelve fields when TMDB sends back almost nothing', async () => {
+		stubTmdb({});
+		expect(await getRuntime(1, 'movie', 'key')).toEqual(EMPTY);
+		stubTmdb({});
+		expect(await getRuntime(1, 'tv', 'key')).toEqual(EMPTY);
+	});
+
+	it.each(['movie', 'tv'] as const)('keeps the first eight cast members for a %s', async (kind) => {
+		const cast = Array.from({ length: 11 }, (_, i) => ({
+			id: i,
+			name: `Actor ${i}`,
+			character: `Role ${i}`,
+			profile_path: i % 2 ? `/p${i}.jpg` : null,
+			order: i
+		}));
+		stubTmdb({ credits: { cast, crew: [] } });
+		const result = await getRuntime(1, kind, 'key');
+		expect(result.cast.map((c) => c.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+		expect(result.cast[1]).toEqual({
+			id: 1,
+			name: 'Actor 1',
+			character: 'Role 1',
+			profile_path: '/p1.jpg'
+		});
+		expect(result.cast[0].profile_path).toBeNull();
+	});
+
+	it('asks TMDB for release dates only on a movie, and for credits and external ids on both', async () => {
+		const movieFetch = stubTmdb(MOVIE);
+		await getRuntime(7, 'movie', 'key');
+		const movieUrl = String(movieFetch.mock.calls[0][0]);
+		expect(movieUrl).toContain('/movie/7?');
+		expect(movieUrl).toContain('language=en-US');
+		expect(movieUrl).toContain('&append_to_response=release_dates,credits,external_ids');
+
+		const tvFetch = stubTmdb(TV);
+		await getRuntime(8, 'tv', 'key');
+		const tvUrl = String(tvFetch.mock.calls[0][0]);
+		expect(tvUrl).toContain('/tv/8?');
+		expect(tvUrl).toContain('language=en-US');
+		expect(tvUrl).toContain('&append_to_response=credits,external_ids');
+		expect(tvUrl).not.toContain('release_dates');
+	});
+
+	it('falls back to the last episode’s length when a show lists no episode length', async () => {
+		stubTmdb({
+			number_of_episodes: 4,
+			episode_run_time: [],
+			last_episode_to_air: { runtime: 30, season_number: 1 },
+			seasons: [{ season_number: 1, episode_count: 4, name: 'Season 1' }]
+		});
+		const result = await getRuntime(1, 'tv', 'key');
+		expect(result.runtime_minutes).toBe(120);
+		expect(result.seasons).toEqual([
+			{ season_number: 1, episode_count: 4, name: 'Season 1', runtime_minutes: 120 }
+		]);
+	});
+
+	it('has no total runtime when a show has no episodes or no known length', async () => {
+		stubTmdb({ number_of_episodes: 0, episode_run_time: [30], seasons: [] });
+		expect((await getRuntime(1, 'tv', 'key')).runtime_minutes).toBeNull();
+		stubTmdb({ number_of_episodes: 5, episode_run_time: [], seasons: [] });
+		expect((await getRuntime(1, 'tv', 'key')).runtime_minutes).toBeNull();
+	});
+
+	it('has no runtime for a movie TMDB gives none for, and no creator for a show with none', async () => {
+		stubTmdb({ status: 'Planned' });
+		expect((await getRuntime(1, 'movie', 'key')).runtime_minutes).toBeNull();
+		stubTmdb({ number_of_episodes: 2, episode_run_time: [20], created_by: [] });
+		expect((await getRuntime(1, 'tv', 'key')).creator).toBeNull();
+	});
+});
+
 describe('getPersonExternalId (#180)', () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
