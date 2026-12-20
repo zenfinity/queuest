@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types';
-import { apiError, checkSameOrigin } from '$lib/server/api';
+import { apiError } from '$lib/server/api';
+import { requireAccount } from '$lib/server/guards';
 import { deleteSession, SESSION_COOKIE } from '$lib/server/auth';
 
 /**
@@ -12,15 +13,15 @@ import { deleteSession, SESSION_COOKIE } from '$lib/server/auth';
  * disableSync()/clearSyncDek() alongside this; see sync-account-actions.ts.)
  */
 export const DELETE: RequestHandler = async ({ request, platform, locals, cookies }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Sync unavailable' }
+	);
+	if (account instanceof Response) return account;
+	const { user, db } = account;
+	// Deleting an account also clears its session, which lives in KV.
 	const kv = platform?.env?.SHARE_KV;
-	if (!db || !kv) return apiError(503, 'Sync unavailable');
+	if (!kv) return apiError(503, 'Sync unavailable');
 
 	try {
 		await db.batch([

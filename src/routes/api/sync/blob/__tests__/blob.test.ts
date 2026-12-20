@@ -117,6 +117,7 @@ describe('GET /api/sync/blob', () => {
 	it('requires auth', async () => {
 		const { kv } = makeFakeKv();
 		const res = await GET({
+			request: new Request('https://queuest.example/api/x'),
 			locals: { user: null },
 			platform: { env: { DB: makeFakeDb({ entitledUserIds: new Set(), blobs: {} }), SHARE_KV: kv } }
 		} as unknown as GetEvent);
@@ -126,6 +127,7 @@ describe('GET /api/sync/blob', () => {
 	it('returns version 0 and an empty body when the user has never synced', async () => {
 		const { kv } = makeFakeKv();
 		const res = await GET({
+			request: new Request('https://queuest.example/api/x'),
 			locals: { user: { id: 'u1', email: 'a@b.com' } },
 			platform: { env: { DB: makeFakeDb({ entitledUserIds: new Set(), blobs: {} }), SHARE_KV: kv } }
 		} as unknown as GetEvent);
@@ -142,6 +144,7 @@ describe('GET /api/sync/blob', () => {
 			blobs: { u1: { blob: b64, version: 3, updated_at: '2026-01-01' } }
 		});
 		const res = await GET({
+			request: new Request('https://queuest.example/api/x'),
 			locals: { user: { id: 'u1', email: 'a@b.com' } },
 			platform: { env: { DB: db, SHARE_KV: kv } }
 		} as unknown as GetEvent);
@@ -158,6 +161,7 @@ describe('GET /api/sync/blob', () => {
 			blobs: { u1: { blob: 'AAAA', version: 1, updated_at: 'now' } }
 		});
 		const res = await GET({
+			request: new Request('https://queuest.example/api/x'),
 			locals: { user: { id: 'u1', email: 'a@b.com' } },
 			platform: { env: { DB: db, SHARE_KV: kv } }
 		} as unknown as GetEvent);
@@ -170,6 +174,7 @@ describe('GET /api/sync/blob', () => {
 		let last;
 		for (let i = 0; i < 61; i++) {
 			last = await GET({
+				request: new Request('https://queuest.example/api/x'),
 				locals: { user: { id: 'u1', email: 'a@b.com' } },
 				platform: { env: { DB: db, SHARE_KV: kv } }
 			} as unknown as GetEvent);

@@ -1,6 +1,6 @@
 import type { RequestHandler } from './$types';
-import { apiError, checkSameOrigin } from '$lib/server/api';
-import { checkRateLimit } from '$lib/server/rate-limit';
+import { apiError } from '$lib/server/api';
+import { requireAccount } from '$lib/server/guards';
 import { b64urlEncode, b64urlDecode } from '$lib/base64url';
 
 // Same AES-GCM wire format as api/share: [iv 12B][ciphertext], and the GCM
@@ -23,19 +23,13 @@ interface EntitlementRow {
 	id: string;
 }
 
-export const GET: RequestHandler = async ({ platform, locals }) => {
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Sync unavailable');
-
-	const allowed = await checkRateLimit(
-		`sync-get:${user.id}`,
-		GET_LIMIT.max,
-		GET_LIMIT.windowSeconds
+export const GET: RequestHandler = async ({ platform, locals, request }) => {
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Sync unavailable', rate: { name: 'sync-get', ...GET_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	// Reads are never gated on entitlement — a lapsed subscription must never
 	// look indistinguishable from data loss.
@@ -63,21 +57,12 @@ export const GET: RequestHandler = async ({ platform, locals }) => {
 };
 
 export const PUT: RequestHandler = async ({ request, url, platform, locals }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Sync unavailable');
-
-	const allowed = await checkRateLimit(
-		`sync-put:${user.id}`,
-		PUT_LIMIT.max,
-		PUT_LIMIT.windowSeconds
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Sync unavailable', rate: { name: 'sync-put', ...PUT_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	// Entitlement seam: today everyone qualifies (entitled_until defaults to
 	// NULL at signup — see migrations/0001_sync_schema.sql). Billing lands

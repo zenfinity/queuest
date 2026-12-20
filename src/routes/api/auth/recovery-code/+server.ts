@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types';
-import { apiError, checkSameOrigin } from '$lib/server/api';
+import { apiError } from '$lib/server/api';
+import { requireAccount } from '$lib/server/guards';
 import { hashAuthKey } from '$lib/server/auth';
 
 const MAX_AUTH_KEY_LEN = 100;
@@ -14,14 +15,12 @@ const MAX_WRAPPED_DEK_LEN = 4096; // same headroom as signup — see that route'
  * never as a standalone credential-setting endpoint.
  */
 export const POST: RequestHandler = async ({ request, platform, locals }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Sync unavailable');
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Sync unavailable' }
+	);
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	let body: unknown;
 	try {
