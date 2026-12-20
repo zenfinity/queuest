@@ -1,11 +1,9 @@
 /**
- * Throws when the response failed. API routes return `{ error: string }`
- * JSON bodies on failure (see lib/server/api.ts) — read that message, falling
- * back to the status text for any response that isn't JSON.
+ * The message from a failed API response. API routes return `{ error: string }`
+ * JSON bodies on failure (see lib/server/api.ts); anything else (not JSON, no
+ * `error`) gets `fallback`.
  */
-export async function throwIfNotOk(res: Response): Promise<void> {
-	if (res.ok) return;
-	let message = res.statusText;
+export async function errorMessageOf(res: Response, fallback: string): Promise<string> {
 	try {
 		const data: unknown = await res.json();
 		if (
@@ -13,12 +11,18 @@ export async function throwIfNotOk(res: Response): Promise<void> {
 			typeof data === 'object' &&
 			typeof (data as { error?: unknown }).error === 'string'
 		) {
-			message = (data as { error: string }).error;
+			return (data as { error: string }).error;
 		}
 	} catch {
-		// non-JSON body — fall back to statusText
+		// non-JSON body
 	}
-	throw new Error(message);
+	return fallback;
+}
+
+/** Throws when the response failed, with the server's message (or the status text). */
+export async function throwIfNotOk(res: Response): Promise<void> {
+	if (res.ok) return;
+	throw new Error(await errorMessageOf(res, res.statusText));
 }
 
 /** True for the DOMException IndexedDB throws when a unique-index write collides with an existing row. */

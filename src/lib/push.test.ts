@@ -213,7 +213,7 @@ describe('enableThisDevice', () => {
 	it('does not even ask when there is no key to subscribe with', async () => {
 		const t = makeEnv();
 		const result = await enableThisDevice(t.env, null);
-		expect(result).toMatchObject({ ok: false });
+		expect(result).toEqual({ ok: false, reason: 'not-configured' });
 		expect(t.requestPermission).not.toHaveBeenCalled();
 		expect(t.calls).toHaveLength(0);
 	});
@@ -221,8 +221,7 @@ describe('enableThisDevice', () => {
 	it('does not ask, and says why, when notifications are already blocked', async () => {
 		const t = makeEnv({ permission: 'denied' });
 		const result = await enableThisDevice(t.env, KEY);
-		expect(result).toMatchObject({ ok: false });
-		expect((result as { error: string }).error).toMatch(/blocked/i);
+		expect(result).toEqual({ ok: false, reason: 'blocked' });
 		expect(t.requestPermission).not.toHaveBeenCalled();
 		expect(t.subscribe).not.toHaveBeenCalled();
 	});
@@ -230,13 +229,13 @@ describe('enableThisDevice', () => {
 	it('stops, and subscribes to nothing, when permission is refused or dismissed', async () => {
 		const denied = makeEnv({ answer: 'denied' });
 		const r1 = await enableThisDevice(denied.env, KEY);
-		expect((r1 as { error: string }).error).toMatch(/blocked/i);
+		expect(r1).toEqual({ ok: false, reason: 'blocked' });
 		expect(denied.subscribe).not.toHaveBeenCalled();
 		expect(denied.calls).toHaveLength(0);
 
 		const dismissed = makeEnv({ answer: 'default' });
 		const r2 = await enableThisDevice(dismissed.env, KEY);
-		expect((r2 as { error: string }).error).toMatch(/weren't allowed/i);
+		expect(r2).toEqual({ ok: false, reason: 'dismissed' });
 		expect(dismissed.subscribe).not.toHaveBeenCalled();
 	});
 
@@ -247,7 +246,7 @@ describe('enableThisDevice', () => {
 				new Response(JSON.stringify({ error: 'Push service not supported' }), { status: 400 })
 		});
 		const result = await enableThisDevice(t.env, KEY);
-		expect(result).toEqual({ ok: false, error: 'Push service not supported' });
+		expect(result).toEqual({ ok: false, reason: 'refused', message: 'Push service not supported' });
 		expect(t.created.unsubscribe).toHaveBeenCalledTimes(1);
 	});
 
@@ -281,7 +280,19 @@ describe('enableThisDevice', () => {
 	it('says so when the background worker is not there to subscribe through', async () => {
 		const t = makeEnv({ permission: 'granted', registered: false });
 		const result = await enableThisDevice(t.env, KEY);
-		expect((result as { error: string }).error).toMatch(/reload/i);
+		expect(result).toEqual({ ok: false, reason: 'no-worker' });
+	});
+
+	it('is refused without a message when the server gave none, and the caller words it', async () => {
+		const t = makeEnv({
+			permission: 'granted',
+			api: () => new Response('<html>', { status: 502 })
+		});
+		expect(await enableThisDevice(t.env, KEY)).toEqual({
+			ok: false,
+			reason: 'refused',
+			message: ''
+		});
 	});
 
 	it('turns a throw from the browser into a message, not a crash', async () => {
@@ -290,7 +301,11 @@ describe('enableThisDevice', () => {
 			subscribeError: new Error('Registration failed - push service error')
 		});
 		const result = await enableThisDevice(t.env, KEY);
-		expect(result).toEqual({ ok: false, error: 'Registration failed - push service error' });
+		expect(result).toEqual({
+			ok: false,
+			reason: 'failed',
+			message: 'Registration failed - push service error'
+		});
 	});
 });
 

@@ -4,6 +4,7 @@
 	// turned on, and nothing runs at all unless this is shown (Settings shows it
 	// only when signed in, since a device's subscription belongs to an account).
 	import { onMount } from 'svelte';
+	import Switch from './Switch.svelte';
 	import {
 		browserPushEnv,
 		browserSupportEnv,
@@ -14,15 +15,19 @@
 		pushSupport,
 		refreshThisDevice,
 		setAccountAlerts,
+		type EnableFailure,
 		type PushSettings,
 		type PushSupport
 	} from '$lib/push';
 
 	const env = browserPushEnv();
 
-	let support = $state<PushSupport | 'loading'>('loading');
+	// What this device can do and what the server says are both needed before
+	// anything is offered (#381): a switch shown on the browser's answer alone was
+	// tappable while the key it subscribes with was still on its way.
+	let load = $state<'loading' | 'failed' | 'ready'>('loading');
+	let support = $state<PushSupport>('unsupported');
 	let settings = $state<PushSettings | null>(null);
-	let loadFailed = $state(false);
 	let thisDevice = $state(false);
 	let accountOn = $state(true);
 	let busy = $state(false);
@@ -30,18 +35,28 @@
 
 	onMount(async () => {
 		support = pushSupport(browserSupportEnv());
-		settings = await loadPushSettings(env);
-		if (!settings) {
-			loadFailed = true;
+		const loaded = await loadPushSettings(env);
+		if (!loaded) {
+			load = 'failed';
 			return;
 		}
-		accountOn = settings.enabled;
-		if (support === 'ready' && settings.configured) {
+		settings = loaded;
+		accountOn = loaded.enabled;
+		if (support === 'ready' && loaded.configured) {
 			thisDevice = await hasThisDeviceSubscribed(env);
 			// Already on: say so to the server again, which mends a registration it lost.
 			if (thisDevice) void refreshThisDevice(env);
 		}
+		load = 'ready';
 	});
+
+	// What to say when turning this device on didn't happen. `blocked` has no
+	// sentence here: it swaps the control for the blocked explanation below.
+	const WHY: Record<Exclude<EnableFailure, 'blocked' | 'refused' | 'failed'>, string> = {
+		'not-configured': "Push alerts aren't set up on this server yet.",
+		dismissed: "Notifications weren't allowed, so this device won't be alerted.",
+		'no-worker': "Queuest's background worker isn't running yet. Reload the page and try again."
+	};
 
 	async function toggleDevice() {
 		if (busy) return;
@@ -58,12 +73,14 @@
 			const result = await enableThisDevice(env, settings?.publicKey ?? null);
 			if (result.ok) {
 				thisDevice = true;
+			} else if (result.reason === 'blocked') {
+				// Refusing the prompt is final for this site: show that, once, not both.
+				support = 'blocked';
+			} else if (result.reason === 'refused' || result.reason === 'failed') {
+				error = result.message || 'Could not turn on alerts for this device. Try again.';
 			} else {
-				error = result.error;
+				error = WHY[result.reason];
 			}
-			// Refusing the prompt is final for this site: show that, once, not both.
-			support = pushSupport(browserSupportEnv());
-			if (support === 'blocked') error = '';
 		} finally {
 			busy = false;
 		}
@@ -79,9 +96,6 @@
 		else error = result.error;
 		busy = false;
 	}
-
-	const track =
-		'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50';
 </script>
 
 <section id="notifications" class="space-y-3">
@@ -91,14 +105,14 @@
 		the list, never the title or who asked, and nothing is turned on until you do it here.
 	</p>
 
-	{#if support === 'loading'}
+	{#if load === 'loading'}
 		<p class="text-xs text-gray-500 dark:text-gray-400">Checking this device…</p>
-	{:else if loadFailed}
+	{:else if load === 'failed'}
 		<p class="text-xs text-gray-500 dark:text-gray-400">
 			Couldn't load your alert settings. Check your connection, or sign in again if your sign-in
 			expired.
 		</p>
-	{:else if settings && !settings.configured}
+	{:else if !settings?.configured}
 		<p class="text-xs text-gray-500 dark:text-gray-400">Alerts aren't set up on this server yet.</p>
 	{:else if support === 'ios-home-screen'}
 		<div
@@ -120,20 +134,12 @@
 	{:else}
 		<div class="flex items-center justify-between gap-3">
 			<span class="body-text">Notify this device</span>
-			<button
-				role="switch"
-				aria-checked={thisDevice}
-				aria-label="Notify this device"
+			<Switch
+				checked={thisDevice}
+				label="Notify this device"
 				disabled={busy}
 				onclick={toggleDevice}
-				class="{track} {thisDevice ? 'bg-orange-500' : 'bg-gray-200 dark:bg-gray-700'}"
-			>
-				<span
-					class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform {thisDevice
-						? 'translate-x-6'
-						: 'translate-x-1'}"
-				></span>
-			</button>
+			/>
 		</div>
 		{#if thisDevice}
 			<div class="flex items-center justify-between gap-3">
@@ -143,20 +149,12 @@
 						Turn off to pause every device at once. They stay signed up.
 					</span>
 				</span>
-				<button
-					role="switch"
-					aria-checked={accountOn}
-					aria-label="Send alerts to my devices"
+				<Switch
+					checked={accountOn}
+					label="Send alerts to my devices"
 					disabled={busy}
 					onclick={toggleAccount}
-					class="{track} {accountOn ? 'bg-orange-500' : 'bg-gray-200 dark:bg-gray-700'}"
-				>
-					<span
-						class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform {accountOn
-							? 'translate-x-6'
-							: 'translate-x-1'}"
-					></span>
-				</button>
+				/>
 			</div>
 		{/if}
 	{/if}

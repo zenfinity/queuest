@@ -18,6 +18,21 @@ Measured with the same test as before: the per-insert cost is now flat at about 
 
 Tests: the limiter's new ceiling, the spacing of its sweeps and the move-to-back rule (each checked to fail when its rule is removed), and in the route that a non-member trying 40 random list ids leaves one counter, that only real memberships start per-list counters, and that an account over its cap is refused before any database read without affecting anyone else. `docs/ARCHITECTURE.md` now says a limiter should be keyed by something the caller can't make up.
 
+## [1.81.1] — 2026-12-19
+
+### fix: the Notifications section waited for the server before it showed a switch it could use (#381), plus a tidy of the push client (#382)
+
+Settings → Notifications picked what to show from the browser alone and only then asked the server for its settings. For as long as that request was in flight, which is a second or more on a slow connection, it showed a **Notify this device** switch whose key hadn't arrived. Tapping it said "Push alerts aren't set up on this server yet", with no permission prompt, and that message stayed on screen after the settings arrived and showed the opposite. It now says **Checking this device…** until both the browser and the server have answered, and shows nothing to tap before that, so neither state can be seen.
+
+Behind it, with no other change to how push works:
+
+- **One load state** (`loading`, `failed`, `ready`) replaces three variables that had to be kept in agreement.
+- **Turning a device on reports why it didn't, not a sentence.** `enableThisDevice` returns `not-configured`, `blocked`, `dismissed`, `no-worker`, `refused` or `failed`, and the Settings control owns every sentence. That removes the reset-then-recompute that kept "blocked" from showing twice.
+- **One `Switch`** replaces three copies of the track-and-thumb markup (two in Notifications, one for cancellation alerts).
+- **One way to read a failed response's message** (`errorMessageOf` in `$lib/http`), shared by `throwIfNotOk` and the push client, and **one `registerSubscription`** for the two places that told the server about a device.
+
+Tests: a new e2e holds `GET /api/push` open and checks that the section says it is checking, offers nothing to tap and shows no error, then offers the switch once released (it failed before this change). The push client tests now check the reason for each way turning a device on can fail, and `errorMessageOf` and `throwIfNotOk` have their own tests.
+
 ## [1.81.0] — 2026-12-19
 
 ### feat: an alert on your device when a member asks you to remove a title (#378)
