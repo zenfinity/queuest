@@ -221,3 +221,14 @@ export function isAddToDestination(dest: AddDestination | null, target: AddListT
 	if ('tag' in target) return 'tag' in dest.target && dest.target.tag === target.tag;
 	return 'collection' in dest.target && dest.target.collection.id === target.collection.id;
 }
+
+/**
+ * Whether the Add page puts the cursor in its search field when it opens (#402).
+ * Yes for every ordinary arrival: the "+ Add" button, a list's own "+ Add", a typed
+ * address. No when the page opens on a search that is already in the address (the
+ * results are what to look at), and no in onboarding (the setup screen comes first).
+ */
+export function wantsSearchFocus(url: URL): boolean {
+	if (url.searchParams.has('onboarding')) return false;
+	return (url.searchParams.get('q') ?? '').trim() === '';
+}

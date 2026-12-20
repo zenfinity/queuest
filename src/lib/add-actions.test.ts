@@ -32,7 +32,8 @@ const {
 	addHrefForList,
 	addHrefForSharedList,
 	listsHrefForList,
-	listsHrefForSharedList
+	listsHrefForSharedList,
+	wantsSearchFocus
 } = await import('./add-actions');
 
 function makeResult(overrides: Partial<SearchResult> = {}): SearchResult {
@@ -439,5 +440,29 @@ describe('the activity log (#344)', () => {
 		addItem.mockRejectedValue(new Error('storage full'));
 		await addSearchResultToQueue(makeResult(), deps);
 		expect(recorded()).toEqual([]);
+	});
+});
+
+describe('wantsSearchFocus (#402)', () => {
+	const at = (path: string) => new URL(path, 'https://queuest.test');
+
+	it.each([
+		['the "+ Add" button', '/add'],
+		['a personal list’s own "+ Add"', '/add?list=Weekend%20Picks'],
+		['a shared list’s own "+ Add"', '/add?shared=abc123'],
+		['a search box left empty', '/add?q='],
+		['a search that is only spaces', '/add?q=%20%20']
+	])('puts the cursor in the field when it opens from %s', (_from, path) => {
+		expect(wantsSearchFocus(at(path))).toBe(true);
+	});
+
+	it('leaves the cursor alone when the page opens on a search', () => {
+		expect(wantsSearchFocus(at('/add?q=batman'))).toBe(false);
+		expect(wantsSearchFocus(at('/add?q=batman&list=Weekend%20Picks'))).toBe(false);
+	});
+
+	it('leaves the cursor alone in onboarding, where the setup screen comes first', () => {
+		expect(wantsSearchFocus(at('/add?onboarding=1'))).toBe(false);
+		expect(wantsSearchFocus(at('/add?onboarding'))).toBe(false);
 	});
 });
