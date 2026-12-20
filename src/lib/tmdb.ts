@@ -280,114 +280,106 @@ interface RuntimeResult {
 	backdrop_path: string | null;
 }
 
-export async function getRuntime(
-	id: number,
-	mediaType: 'movie' | 'tv',
-	apiKey: string
-): Promise<RuntimeResult> {
-	// Movies: append release_dates + credits + external_ids in one call; TV: credits + external_ids
-	const qs =
-		mediaType === 'movie'
-			? '&append_to_response=release_dates,credits,external_ids'
-			: '&append_to_response=credits,external_ids';
-	const res = await tmdbFetch(`${BASE}/${mediaType}/${id}?api_key=${apiKey}&language=en-US${qs}`);
-	if (!res.ok)
-		return {
-			runtime_minutes: null,
-			seasons: [],
-			networkIds: [],
-			companyIds: [],
-			release: null,
-			genres: [],
-			cast: [],
-			director: null,
-			director_id: null,
-			creator: null,
-			imdb_id: null,
-			backdrop_path: null
-		};
+/** Credits as TMDB appends them with `append_to_response=credits`. */
+interface TmdbCredits {
+	cast?: Array<{
+		id: number;
+		name: string;
+		character: string;
+		profile_path?: string | null;
+		order: number;
+	}>;
+	crew?: Array<{ id: number; name: string; job: string }>;
+}
 
-	if (mediaType === 'movie') {
-		const data = (await res.json()) as {
-			runtime?: number;
-			status?: string;
-			release_date?: string;
-			backdrop_path?: string | null;
-			genres?: Array<{ id: number; name: string }>;
-			production_companies?: Array<{ id: number }>;
-			release_dates?: {
-				results?: Array<{
-					iso_3166_1: string;
-					release_dates: Array<{ type: number; release_date: string }>;
-				}>;
-			};
-			credits?: {
-				cast?: Array<{
-					id: number;
-					name: string;
-					character: string;
-					profile_path?: string | null;
-					order: number;
-				}>;
-				crew?: Array<{ id: number; name: string; job: string }>;
-			};
-			external_ids?: { imdb_id?: string | null };
-		};
+/** What a /movie or /tv response has in common. */
+interface TmdbTitleResponse {
+	status?: string;
+	backdrop_path?: string | null;
+	genres?: Array<{ id: number; name: string }>;
+	credits?: TmdbCredits;
+	external_ids?: { imdb_id?: string | null };
+}
 
-		const companyIds = (data.production_companies ?? []).map((c) => c.id);
-		const release = movieReleaseInfo(
-			data.status,
-			data.release_date,
-			data.release_dates?.results,
-			companyIds
-		);
-		const cast = (data.credits?.cast ?? []).slice(0, 8).map((c) => ({
+interface TmdbMovieResponse extends TmdbTitleResponse {
+	runtime?: number;
+	release_date?: string;
+	production_companies?: Array<{ id: number }>;
+	release_dates?: {
+		results?: Array<{
+			iso_3166_1: string;
+			release_dates: Array<{ type: number; release_date: string }>;
+		}>;
+	};
+}
+
+interface TmdbTvResponse extends TmdbTitleResponse {
+	number_of_episodes?: number;
+	episode_run_time?: number[];
+	last_episode_to_air?: { runtime?: number; season_number?: number };
+	seasons?: Array<{ season_number: number; episode_count: number; name: string }>;
+	networks?: Array<{ id: number }>;
+	next_episode_to_air?: { air_date?: string; season_number?: number } | null;
+	created_by?: Array<{ name: string }>;
+}
+
+/** Every field empty: what a failed request returns, and what each kind starts from
+ * before filling in its own. A fresh object each time, so no two results share arrays. */
+function emptyRuntime(): RuntimeResult {
+	return {
+		runtime_minutes: null,
+		seasons: [],
+		networkIds: [],
+		companyIds: [],
+		release: null,
+		genres: [],
+		cast: [],
+		director: null,
+		director_id: null,
+		creator: null,
+		imdb_id: null,
+		backdrop_path: null
+	};
+}
+
+/** The fields a movie and a TV show read the same way. */
+function titleFields(
+	data: TmdbTitleResponse
+): Pick<RuntimeResult, 'genres' | 'cast' | 'imdb_id' | 'backdrop_path'> {
+	return {
+		genres: (data.genres ?? []).map((g) => g.name),
+		cast: (data.credits?.cast ?? []).slice(0, 8).map((c) => ({
 			id: c.id,
 			name: c.name,
 			character: c.character,
 			profile_path: c.profile_path ?? null
-		}));
-		const directorCredit = data.credits?.crew?.find((c) => c.job === 'Director') ?? null;
-
-		return {
-			runtime_minutes: data.runtime ?? null,
-			seasons: [],
-			networkIds: [],
-			companyIds,
-			release,
-			genres: (data.genres ?? []).map((g) => g.name),
-			cast,
-			director: directorCredit?.name ?? null,
-			director_id: directorCredit?.id ?? null,
-			creator: null,
-			imdb_id: data.external_ids?.imdb_id ?? null,
-			backdrop_path: data.backdrop_path ?? null
-		};
-	}
-
-	const data = (await res.json()) as {
-		number_of_episodes?: number;
-		episode_run_time?: number[];
-		last_episode_to_air?: { runtime?: number; season_number?: number };
-		seasons?: Array<{ season_number: number; episode_count: number; name: string }>;
-		networks?: Array<{ id: number }>;
-		status?: string;
-		backdrop_path?: string | null;
-		next_episode_to_air?: { air_date?: string; season_number?: number } | null;
-		genres?: Array<{ id: number; name: string }>;
-		created_by?: Array<{ name: string }>;
-		credits?: {
-			cast?: Array<{
-				id: number;
-				name: string;
-				character: string;
-				profile_path?: string | null;
-				order: number;
-			}>;
-		};
-		external_ids?: { imdb_id?: string | null };
+		})),
+		imdb_id: data.external_ids?.imdb_id ?? null,
+		backdrop_path: data.backdrop_path ?? null
 	};
+}
 
+function movieRuntime(data: TmdbMovieResponse): RuntimeResult {
+	const companyIds = (data.production_companies ?? []).map((c) => c.id);
+	const directorCredit = data.credits?.crew?.find((c) => c.job === 'Director') ?? null;
+
+	return {
+		...emptyRuntime(),
+		...titleFields(data),
+		runtime_minutes: data.runtime ?? null,
+		companyIds,
+		release: movieReleaseInfo(
+			data.status,
+			data.release_date,
+			data.release_dates?.results,
+			companyIds
+		),
+		director: directorCredit?.name ?? null,
+		director_id: directorCredit?.id ?? null
+	};
+}
+
+function tvRuntime(data: TmdbTvResponse): RuntimeResult {
 	const avgRuntime = data.episode_run_time?.length
 		? data.episode_run_time.reduce((a, b) => a + b, 0) / data.episode_run_time.length
 		: (data.last_episode_to_air?.runtime ?? 0);
@@ -403,37 +395,40 @@ export async function getRuntime(
 		}));
 
 	const totalEps = data.number_of_episodes ?? 0;
-	const runtime_minutes = totalEps && avgRuntime ? Math.round(totalEps * avgRuntime) : null;
-	const networkIds = (data.networks ?? []).map((n) => n.id);
-	const release = tvReleaseInfo(
-		data.status,
-		data.next_episode_to_air,
-		data.last_episode_to_air?.season_number
-	);
-	const cast = (data.credits?.cast ?? []).slice(0, 8).map((c) => ({
-		id: c.id,
-		name: c.name,
-		character: c.character,
-		profile_path: c.profile_path ?? null
-	}));
-	// created_by has no per-person id worth capturing here — creator isn't
-	// linkable anyway (see the director_id/creator note on WatchlistItem, #180).
-	const creator = (data.created_by ?? []).map((c) => c.name).join(', ') || null;
 
 	return {
-		runtime_minutes,
+		...emptyRuntime(),
+		...titleFields(data),
+		runtime_minutes: totalEps && avgRuntime ? Math.round(totalEps * avgRuntime) : null,
 		seasons,
-		networkIds,
-		companyIds: [],
-		release,
-		genres: (data.genres ?? []).map((g) => g.name),
-		cast,
-		director: null,
-		director_id: null,
-		creator,
-		imdb_id: data.external_ids?.imdb_id ?? null,
-		backdrop_path: data.backdrop_path ?? null
+		networkIds: (data.networks ?? []).map((n) => n.id),
+		release: tvReleaseInfo(
+			data.status,
+			data.next_episode_to_air,
+			data.last_episode_to_air?.season_number
+		),
+		// created_by has no per-person id worth capturing here — creator isn't
+		// linkable anyway (see the director_id/creator note on WatchlistItem, #180).
+		creator: (data.created_by ?? []).map((c) => c.name).join(', ') || null
 	};
+}
+
+export async function getRuntime(
+	id: number,
+	mediaType: 'movie' | 'tv',
+	apiKey: string
+): Promise<RuntimeResult> {
+	// Movies: append release_dates + credits + external_ids in one call; TV: credits + external_ids
+	const qs =
+		mediaType === 'movie'
+			? '&append_to_response=release_dates,credits,external_ids'
+			: '&append_to_response=credits,external_ids';
+	const res = await tmdbFetch(`${BASE}/${mediaType}/${id}?api_key=${apiKey}&language=en-US${qs}`);
+	if (!res.ok) return emptyRuntime();
+
+	return mediaType === 'movie'
+		? movieRuntime((await res.json()) as TmdbMovieResponse)
+		: tvRuntime((await res.json()) as TmdbTvResponse);
 }
 
 // ── Release info helpers ──────────────────────────────────────────────────────
