@@ -616,7 +616,7 @@ async function setMyInLibraryMark(
 			current,
 			(merged) =>
 				merged.map((i) => {
-					if (i.tmdb_id !== item.tmdb_id || i.media_type !== item.media_type) return i;
+					if (itemKey(i) !== itemKey(item)) return i;
 					const marks = { ...(i.in_library ?? {}) };
 					if (on) marks[myAccountId] = new Date().toISOString();
 					else delete marks[myAccountId];
@@ -758,7 +758,7 @@ export async function setCollectionSeasons(
 			current,
 			(merged) =>
 				merged.map((i) => {
-					if (i.tmdb_id !== item.tmdb_id || i.media_type !== item.media_type) return i;
+					if (itemKey(i) !== itemKey(item)) return i;
 					const at = stampAfter(effectiveSharedSeasons(i)?.at, now);
 					return {
 						...i,
@@ -805,7 +805,7 @@ export async function setCollectionEpisode(
 			current,
 			(merged) =>
 				merged.map((i) => {
-					if (i.tmdb_id !== item.tmdb_id || i.media_type !== item.media_type) return i;
+					if (itemKey(i) !== itemKey(item)) return i;
 					const have = sharedEpisodePosition(i);
 					const same = have
 						? position?.season === have.season && position.episode === have.episode
@@ -879,7 +879,7 @@ async function moveRemovalRequests(
 			current,
 			(merged) =>
 				merged.map((i) => {
-					if (i.tmdb_id !== item.tmdb_id || i.media_type !== item.media_type) return i;
+					if (itemKey(i) !== itemKey(item)) return i;
 					let requests = i.removal_requests;
 					for (const accountId of accountIds) {
 						if (!canMoveRequest(requests?.[accountId]?.state, to)) continue;
@@ -917,8 +917,8 @@ export async function requestRemoval(
 ): Promise<CollectionItem[] | null> {
 	const was = item.removal_requests?.[myAccountId]?.state;
 	const result = await moveRemovalRequests(collection, current, item, [myAccountId], 'asked', deps);
-	const now = result?.find((i) => i.tmdb_id === item.tmdb_id && i.media_type === item.media_type)
-		?.removal_requests?.[myAccountId]?.state;
+	const now = result?.find((i) => itemKey(i) === itemKey(item))?.removal_requests?.[myAccountId]
+		?.state;
 	if (now === 'asked' && was !== 'asked') void notifyList(collection.id, 'removal_request');
 	return result;
 }

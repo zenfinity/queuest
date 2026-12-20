@@ -69,6 +69,8 @@ describe('parsePushPayload', () => {
 			{ ...good, listId: 7 },
 			{ ...good, listId: '../../settings' },
 			{ ...good, listId: `${LIST}/../x` },
+			// a uuid, but not the kind lists have (v4): the one rule for a list id
+			{ ...good, listId: '11111111-1111-1111-8111-111111111111' },
 			{ ...good, list: undefined }
 		]) {
 			expect(parsePushPayload(bad), JSON.stringify(bad)).toBeNull();

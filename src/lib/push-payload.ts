@@ -5,6 +5,8 @@
 // else. Not a title, not who asked. The server can't read either (§3), and a
 // notification is shown on a lock screen.
 
+import { isValidCollectionId } from './collection-id';
+
 /** The kinds of event a push can be about. Each is its own kind so a later one
  *  (a title added, a member joined) can get its own wording and preference. */
 export const NOTIFY_KINDS = ['removal_request'] as const;
@@ -27,8 +29,6 @@ export interface PushPayload {
 	listId: string;
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 export function buildPushPayload(kind: NotifyKind, listName: string, listId: string): PushPayload {
 	return { v: 1, kind, list: listName.trim().slice(0, LIST_NAME_MAX), listId };
 }
@@ -41,7 +41,7 @@ export function parsePushPayload(raw: unknown): PushPayload | null {
 	const p = raw as Record<string, unknown>;
 	if (p.v !== 1 || !isNotifyKind(p.kind)) return null;
 	if (typeof p.list !== 'string' || typeof p.listId !== 'string') return null;
-	if (!UUID_RE.test(p.listId)) return null;
+	if (!isValidCollectionId(p.listId)) return null;
 	return buildPushPayload(p.kind, p.list, p.listId);
 }
 

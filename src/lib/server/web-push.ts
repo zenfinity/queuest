@@ -42,10 +42,23 @@ export interface VapidKey {
  * Reads the `VAPID_PRIVATE_KEY` secret: one P-256 key as a JWK (`{kty, crv, x,
  * y, d}`), which `scripts/generate-vapid-keys.mjs` prints. A JWK carries its own
  * public half, so the public key is derived here instead of being a second
- * setting that could drift from the first. Returns null for anything that isn't
- * one, so a bad secret means "push is off", not a 500.
+ * setting that could drift from the first. Resolves to null for anything that
+ * isn't one, so a bad secret means "push is off", not a 500.
+ *
+ * Remembers the last secret it was given: a secret doesn't change while an
+ * isolate lives, so the routes that read it (Settings and the notify signal) share
+ * one parse and import instead of repeating them on every request.
  */
-export async function parseVapidKey(raw: string | undefined): Promise<VapidKey | null> {
+export function parseVapidKey(raw: string | undefined): Promise<VapidKey | null> {
+	if (lastVapid && lastVapid.raw === raw) return lastVapid.key;
+	const key = importVapidKey(raw);
+	lastVapid = { raw, key };
+	return key;
+}
+
+let lastVapid: { raw: string | undefined; key: Promise<VapidKey | null> } | undefined;
+
+async function importVapidKey(raw: string | undefined): Promise<VapidKey | null> {
 	if (!raw) return null;
 	try {
 		const jwk = JSON.parse(raw) as Record<string, unknown>;
@@ -114,6 +127,19 @@ export interface PushKeys {
 	auth: string;
 }
 
+/** Are these the shapes the encryption needs: a 65-byte uncompressed P-256 point
+ *  (first byte 4) and a 16-byte auth secret, both base64url? Checked when a
+ *  device registers, so a bad one is refused then, and again when sending, for
+ *  any row that predates the rule. */
+export function isValidPushKeys(keys: PushKeys): boolean {
+	try {
+		const pub = b64urlDecode(keys.p256dh);
+		return pub.length === 65 && pub[0] === 4 && b64urlDecode(keys.auth).length === 16;
+	} catch {
+		return false;
+	}
+}
+
 const RECORD_SIZE = 4096;
 /** One record: the payload, a 1-byte delimiter and a 16-byte GCM tag must fit,
  *  after the 86-byte header. Anything near this is not a notification. */
@@ -147,11 +173,9 @@ export async function encryptPayload(
 	options: { ephemeral?: CryptoKeyPair; salt?: Uint8Array<ArrayBuffer> } = {}
 ): Promise<Uint8Array<ArrayBuffer>> {
 	if (plaintext.length > MAX_PAYLOAD_BYTES) throw new Error('Push payload too large');
+	if (!isValidPushKeys(keys)) throw new Error('Invalid push subscription keys');
 	const uaPublic = b64urlDecode(keys.p256dh);
 	const authSecret = b64urlDecode(keys.auth);
-	if (uaPublic.length !== 65 || uaPublic[0] !== 4 || authSecret.length !== 16) {
-		throw new Error('Invalid push subscription keys');
-	}
 
 	const sender =
 		options.ephemeral ??
@@ -202,8 +226,11 @@ const PUSH_HOSTS: readonly { host: string; subdomains: boolean }[] = [
 	{ host: 'notify.windows.com', subdomains: true } // Edge on Windows (WNS)
 ];
 
+/** The longest endpoint URL accepted, wherever one comes in. */
+export const MAX_ENDPOINT_LENGTH = 1024;
+
 export function isAllowedPushEndpoint(endpoint: unknown): endpoint is string {
-	if (typeof endpoint !== 'string' || endpoint.length > 1024) return false;
+	if (typeof endpoint !== 'string' || endpoint.length > MAX_ENDPOINT_LENGTH) return false;
 	let url: URL;
 	try {
 		url = new URL(endpoint);
@@ -230,8 +257,10 @@ export interface SendOptions {
 	vapid: VapidKey;
 	/** An https URL or `mailto:` the push service can contact. */
 	subject: string;
-	/** Seconds the service may hold the message for an offline device. */
-	ttl?: number;
+	/** Seconds the service may hold the message for an offline device. Required:
+	 *  how long an alert stays worth showing is the caller's call (see
+	 *  `PUSH_TTL_SECONDS`), not a default here. */
+	ttl: number;
 	/** A later message with the same topic replaces an undelivered earlier one
 	 *  (RFC 8030 §5.4): up to 32 characters of base64url. */
 	topic?: string;
@@ -267,7 +296,7 @@ export async function sendWebPush(
 			),
 			'Content-Encoding': 'aes128gcm',
 			'Content-Type': 'application/octet-stream',
-			TTL: String(options.ttl ?? 86_400)
+			TTL: String(options.ttl)
 		};
 		if (options.topic) headers.Topic = options.topic;
 

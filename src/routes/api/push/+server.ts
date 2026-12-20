@@ -6,11 +6,11 @@ import { checkRateLimit } from '$lib/server/rate-limit';
 import {
 	parseSubscription,
 	pushEnabled,
-	removeSubscription,
+	removeSubscriptions,
 	saveSubscription,
 	setPushEnabled
 } from '$lib/server/push-store';
-import { isAllowedPushEndpoint, parseVapidKey } from '$lib/server/web-push';
+import { MAX_ENDPOINT_LENGTH, parseVapidKey } from '$lib/server/web-push';
 
 // Web push for this account (#378): the device-side half of it. Sending is
 // api/collections/[id]/notify. Everything here is the signed-in account's own,
@@ -85,8 +85,14 @@ export const DELETE: RequestHandler = async (event) => {
 	const g = await guard(event);
 	if (!g.ok) return g.response;
 	const body = (await bodyOf(event.request)) as { endpoint?: unknown } | undefined;
-	if (!isAllowedPushEndpoint(body?.endpoint)) return apiError(400, 'Not a push subscription');
-	await removeSubscription(g.db, g.user.id, body.endpoint);
+	const endpoint = body?.endpoint;
+	// Only the shape of the request, not `isAllowedPushEndpoint`: that decides where
+	// the Worker may post, and a device registered while a host was allowed must
+	// stay forgettable by its owner if the list ever changes.
+	if (typeof endpoint !== 'string' || !endpoint || endpoint.length > MAX_ENDPOINT_LENGTH) {
+		return apiError(400, 'Not a push subscription');
+	}
+	await removeSubscriptions(g.db, g.user.id, [endpoint]);
 	return new Response(null, { status: 204 });
 };
 

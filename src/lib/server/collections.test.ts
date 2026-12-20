@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import type { D1Database } from '@cloudflare/workers-types';
 import {
 	requireMembership,
-	isValidCollectionId,
 	isEntitled,
 	makeInviteToken,
 	hashInviteToken,
@@ -82,30 +81,6 @@ const MEMBERS: MemberRec[] = [
 	{ collection_id: COLL_A, user_id: BOB, role: 'member', dek_version: 1 },
 	{ collection_id: COLL_B, user_id: BOB, role: 'owner', dek_version: 3 }
 ];
-
-describe('isValidCollectionId', () => {
-	it('accepts a uuid v4 in either case', () => {
-		expect(isValidCollectionId(COLL_A)).toBe(true);
-		expect(isValidCollectionId(COLL_A.toUpperCase())).toBe(true);
-	});
-
-	it('rejects non-strings and empty input', () => {
-		for (const bad of [null, undefined, 42, {}, [], '', ' ']) {
-			expect(isValidCollectionId(bad)).toBe(false);
-		}
-	});
-
-	it('rejects a uuid of the wrong version or variant', () => {
-		expect(isValidCollectionId('11111111-1111-1111-8111-111111111111')).toBe(false); // v1
-		expect(isValidCollectionId('11111111-1111-4111-7111-111111111111')).toBe(false); // bad variant
-	});
-
-	it('rejects SQL-ish and wildcard payloads', () => {
-		for (const bad of ["' OR 1=1 --", '%', '_', `${COLL_A}' OR '1'='1`, `${COLL_A} `]) {
-			expect(isValidCollectionId(bad)).toBe(false);
-		}
-	});
-});
 
 describe('requireMembership', () => {
 	it('returns the membership for a member', async () => {

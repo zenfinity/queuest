@@ -1,6 +1,5 @@
 import type { D1Database } from '@cloudflare/workers-types';
-import { b64urlDecode } from '$lib/base64url';
-import { isAllowedPushEndpoint, type PushKeys } from './web-push';
+import { isAllowedPushEndpoint, isValidPushKeys, type PushKeys } from './web-push';
 
 /**
  * D1 access for web push (#378): which devices an account has opted in, and its
@@ -30,13 +29,7 @@ export function parseSubscription(raw: unknown): StoredSubscription | null {
 	if (!keys || typeof keys !== 'object') return null;
 	const { p256dh, auth } = keys as { p256dh?: unknown; auth?: unknown };
 	if (typeof p256dh !== 'string' || typeof auth !== 'string') return null;
-	try {
-		const pub = b64urlDecode(p256dh);
-		if (pub.length !== 65 || pub[0] !== 4) return null;
-		if (b64urlDecode(auth).length !== 16) return null;
-	} catch {
-		return null;
-	}
+	if (!isValidPushKeys({ p256dh, auth })) return null;
 	return { endpoint, p256dh, auth };
 }
 
@@ -78,18 +71,6 @@ export async function saveSubscription(
 	]);
 }
 
-/** Forgets one device of this account. Idempotent: gone already is gone. */
-export async function removeSubscription(
-	db: D1Database,
-	userId: string,
-	endpoint: string
-): Promise<void> {
-	await db
-		.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?')
-		.bind(endpoint, userId)
-		.run();
-}
-
 export async function subscriptionsFor(
 	db: D1Database,
 	userId: string
@@ -101,8 +82,12 @@ export async function subscriptionsFor(
 	return results ?? [];
 }
 
-/** Forgets devices the push service said no longer exist. */
-export async function forgetEndpoints(
+/**
+ * Forgets some of this account's devices: the one that is opting out, or those
+ * the push service said no longer exist. Idempotent (gone already is gone), and
+ * scoped to the account, so naming another account's endpoint forgets nothing.
+ */
+export async function removeSubscriptions(
 	db: D1Database,
 	userId: string,
 	endpoints: string[]
@@ -117,7 +102,9 @@ export async function forgetEndpoints(
 	);
 }
 
-/** The account-wide switch. On unless someone turned it off. */
+/** The account-wide switch. On unless someone turned it off: an account with no
+ *  row at all (so, not one that can be signed in) reads as on, the same as the
+ *  column's default, since there is nothing there to have turned off. */
 export async function pushEnabled(db: D1Database, userId: string): Promise<boolean> {
 	const row = await db
 		.prepare('SELECT notify_push FROM users WHERE id = ?')
