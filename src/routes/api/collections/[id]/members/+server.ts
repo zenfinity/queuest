@@ -1,6 +1,6 @@
 import type { RequestHandler } from './$types';
-import { apiError, checkSameOrigin } from '$lib/server/api';
-import { checkRateLimit } from '$lib/server/rate-limit';
+import { apiError } from '$lib/server/api';
+import { requireAccount } from '$lib/server/guards';
 import { requireMembership, isEntitled } from '$lib/server/collections';
 
 const LIST_LIMIT = { max: 60, windowSeconds: 300 };
@@ -23,19 +23,13 @@ interface MemberRow {
  * Members-only. Emails of fellow members are visible to each other, which is
  * inherent to a feature whose whole point is knowing who you are sharing with.
  */
-export const GET: RequestHandler = async ({ params, platform, locals }) => {
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Collections unavailable');
-
-	const allowed = await checkRateLimit(
-		`coll-members:${user.id}`,
-		LIST_LIMIT.max,
-		LIST_LIMIT.windowSeconds
+export const GET: RequestHandler = async ({ params, platform, locals, request }) => {
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Collections unavailable', rate: { name: 'coll-members', ...LIST_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	const membership = await requireMembership(db, params.id, user.id);
 	if (!membership) return apiError(404, 'Not found');
@@ -98,21 +92,12 @@ interface RemovalBody {
  * still produce that DEK. A single batch cannot half-apply.
  */
 export const DELETE: RequestHandler = async ({ request, params, platform, locals }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Collections unavailable');
-
-	const allowed = await checkRateLimit(
-		`coll-rotate:${user.id}`,
-		ROTATE_LIMIT.max,
-		ROTATE_LIMIT.windowSeconds
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Collections unavailable', rate: { name: 'coll-rotate', ...ROTATE_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	const membership = await requireMembership(db, params.id, user.id);
 	if (!membership) return apiError(404, 'Not found');

@@ -1,5 +1,6 @@
 import type { RequestHandler } from './$types';
-import { apiError, checkSameOrigin } from '$lib/server/api';
+import { apiError } from '$lib/server/api';
+import { requireDb } from '$lib/server/guards';
 import {
 	hashAuthKey,
 	createSession,
@@ -13,12 +14,11 @@ const MAX_AUTH_KEY_LEN = 100;
 const MAX_WRAPPED_DEK_LEN = 4096; // encrypt()'s wire format (salt+iv+AES-GCM(32-byte DEK)) is a few hundred bytes; generous headroom
 
 export const POST: RequestHandler = async ({ request, platform, cookies }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const db = platform?.env?.DB;
+	const db = requireDb({ request, platform }, 'Sync unavailable');
+	if (db instanceof Response) return db;
+	// A session lives in KV.
 	const kv = platform?.env?.SHARE_KV;
-	if (!db || !kv) return apiError(503, 'Sync unavailable');
+	if (!kv) return apiError(503, 'Sync unavailable');
 
 	let body: unknown;
 	try {

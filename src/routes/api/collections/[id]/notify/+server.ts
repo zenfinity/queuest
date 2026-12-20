@@ -1,6 +1,7 @@
 import { env } from '$env/dynamic/private';
 import type { RequestHandler } from './$types';
-import { apiError, checkSameOrigin } from '$lib/server/api';
+import { apiError } from '$lib/server/api';
+import { requireAccount } from '$lib/server/guards';
 import { checkRateLimit } from '$lib/server/rate-limit';
 import { isValidCollectionId } from '$lib/collection-id';
 import { requireMembership } from '$lib/server/collections';
@@ -30,14 +31,12 @@ const accepted = () => Response.json({ ok: true }, { status: 202 });
  * can't use it to learn whether the owner has push on.
  */
 export const POST: RequestHandler = async ({ request, params, platform, locals, url }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Notifications unavailable');
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Notifications unavailable' }
+	);
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	// A malformed id costs nothing: no database read, no counter.
 	if (!isValidCollectionId(params.id)) return apiError(404, 'Not found');

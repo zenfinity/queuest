@@ -1,6 +1,6 @@
 import type { RequestHandler } from './$types';
-import { apiError, checkSameOrigin } from '$lib/server/api';
-import { checkRateLimit } from '$lib/server/rate-limit';
+import { apiError } from '$lib/server/api';
+import { requireAccount } from '$lib/server/guards';
 import { requireMembership, isEntitled } from '$lib/server/collections';
 import { b64urlEncode, b64urlDecode } from '$lib/base64url';
 
@@ -30,19 +30,13 @@ interface CollectionBlobRow {
 	updated_at: string;
 }
 
-export const GET: RequestHandler = async ({ params, platform, locals }) => {
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Collections unavailable');
-
-	const allowed = await checkRateLimit(
-		`coll-blob-get:${user.id}`,
-		GET_LIMIT.max,
-		GET_LIMIT.windowSeconds
+export const GET: RequestHandler = async ({ params, platform, locals, request }) => {
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Collections unavailable', rate: { name: 'coll-blob-get', ...GET_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	// Authentication is the easy half; this is the half that matters. A valid
 	// session does not authorise an arbitrary collection id. Null covers
@@ -85,21 +79,12 @@ export const GET: RequestHandler = async ({ params, platform, locals }) => {
 };
 
 export const PUT: RequestHandler = async ({ request, params, url, platform, locals }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Collections unavailable');
-
-	const allowed = await checkRateLimit(
-		`coll-blob-put:${user.id}`,
-		PUT_LIMIT.max,
-		PUT_LIMIT.windowSeconds
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Collections unavailable', rate: { name: 'coll-blob-put', ...PUT_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	const membership = await requireMembership(db, params.id, user.id);
 	if (!membership) return apiError(404, 'Not found');

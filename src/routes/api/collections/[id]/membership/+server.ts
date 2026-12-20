@@ -1,6 +1,6 @@
 import type { RequestHandler } from './$types';
-import { apiError, checkSameOrigin } from '$lib/server/api';
-import { checkRateLimit } from '$lib/server/rate-limit';
+import { apiError } from '$lib/server/api';
+import { requireAccount } from '$lib/server/guards';
 import { requireMembership, purgeIfEmpty } from '$lib/server/collections';
 
 const LEAVE_LIMIT = { max: 20, windowSeconds: 300 };
@@ -17,21 +17,12 @@ const LEAVE_LIMIT = { max: 20, windowSeconds: 300 };
  * them the blob as soon as the membership row is gone.
  */
 export const DELETE: RequestHandler = async ({ request, params, platform, locals }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Collections unavailable');
-
-	const allowed = await checkRateLimit(
-		`coll-leave:${user.id}`,
-		LEAVE_LIMIT.max,
-		LEAVE_LIMIT.windowSeconds
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Collections unavailable', rate: { name: 'coll-leave', ...LEAVE_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	const membership = await requireMembership(db, params.id, user.id);
 	if (!membership) return apiError(404, 'Not found');

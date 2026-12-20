@@ -1,6 +1,6 @@
 import type { RequestHandler } from './$types';
-import { apiError, checkSameOrigin } from '$lib/server/api';
-import { checkRateLimit } from '$lib/server/rate-limit';
+import { apiError } from '$lib/server/api';
+import { requireAccount } from '$lib/server/guards';
 import { requireMembership, purgeIfEmpty } from '$lib/server/collections';
 
 const MAX_NAME_LEN = 100;
@@ -18,21 +18,12 @@ const HEX_COLOR_RE = /^#[0-9a-f]{6}$/i;
  * which is why a manual pick never used to reach a member's other devices.
  */
 export const PATCH: RequestHandler = async ({ request, params, platform, locals }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Collections unavailable');
-
-	const allowed = await checkRateLimit(
-		`coll-rename:${user.id}`,
-		RENAME_LIMIT.max,
-		RENAME_LIMIT.windowSeconds
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Collections unavailable', rate: { name: 'coll-rename', ...RENAME_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	const membership = await requireMembership(db, params.id, user.id);
 	if (!membership) return apiError(404, 'Not found');
@@ -93,21 +84,12 @@ export const PATCH: RequestHandler = async ({ request, params, platform, locals 
  * owner's membership, and purges straight away if the owner was alone.
  */
 export const DELETE: RequestHandler = async ({ request, params, platform, locals }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Collections unavailable');
-
-	const allowed = await checkRateLimit(
-		`coll-delete:${user.id}`,
-		DELETE_LIMIT.max,
-		DELETE_LIMIT.windowSeconds
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Collections unavailable', rate: { name: 'coll-delete', ...DELETE_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	const membership = await requireMembership(db, params.id, user.id);
 	if (!membership) return apiError(404, 'Not found');

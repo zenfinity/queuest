@@ -4,7 +4,7 @@ import { getTitleBasics } from '$lib/tmdb';
 import { hydrateSearchResult } from '$lib/server/search-hydrate';
 import { env } from '$env/dynamic/private';
 import { apiError, checkSameOrigin } from '$lib/server/api';
-import { checkRateLimit } from '$lib/server/rate-limit';
+import { limitByAddress } from '$lib/server/guards';
 
 // Hydrating a title is three TMDB calls, so this is limited like "More results".
 const RATE_LIMIT = { max: 20, windowSeconds: 60 };
@@ -28,12 +28,8 @@ export const GET: RequestHandler = async ({ url, request, getClientAddress }) =>
 	const apiKey = env.TMDB_API_KEY;
 	if (!apiKey) return apiError(503, 'Search not configured');
 
-	const allowed = await checkRateLimit(
-		`title:${getClientAddress()}`,
-		RATE_LIMIT.max,
-		RATE_LIMIT.windowSeconds
-	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	const limited = await limitByAddress({ getClientAddress }, 'title', RATE_LIMIT);
+	if (limited) return limited;
 
 	try {
 		const basics = await getTitleBasics(id, type, apiKey);

@@ -148,6 +148,7 @@ function getEvent(opts: {
 }): GetEvent {
 	const store = opts.kv ?? new Map<string, string>();
 	return {
+		request: new Request('https://queuest.example/api/x'),
 		params: { id: opts.id ?? COLL },
 		locals: { user: opts.userId ? { id: opts.userId, email: 'a@b.c' } : null },
 		platform: {

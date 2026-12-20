@@ -1,6 +1,6 @@
 import type { RequestHandler } from './$types';
-import { apiError, checkSameOrigin } from '$lib/server/api';
-import { checkRateLimit } from '$lib/server/rate-limit';
+import { apiError } from '$lib/server/api';
+import { limitByAddress, requireAccount, requireDb } from '$lib/server/guards';
 import { resolveInvite, isEntitled, type InviteRejection } from '$lib/server/collections';
 
 const MAX_WRAPPED_KEY_LEN = 1024;
@@ -36,19 +36,15 @@ function reject(reason: InviteRejection): Response {
  * Deliberately does not require a session: the invitee may not have an account
  * yet, and the confirm screen has to render before the signup flow starts.
  */
-export const GET: RequestHandler = async ({ params, platform, getClientAddress }) => {
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Collections unavailable');
+export const GET: RequestHandler = async ({ params, request, platform, getClientAddress }) => {
+	const db = requireDb({ request, platform }, 'Collections unavailable');
+	if (db instanceof Response) return db;
 
 	// No session to key on for an unauthenticated preview, so throttle by IP —
 	// this endpoint is otherwise an unauthenticated token-guessing oracle,
 	// infeasible at 192 bits but not worth leaving uncapped.
-	const allowed = await checkRateLimit(
-		`coll-inv-preview:${getClientAddress()}`,
-		PREVIEW_LIMIT.max,
-		PREVIEW_LIMIT.windowSeconds
-	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	const limited = await limitByAddress({ getClientAddress }, 'coll-inv-preview', PREVIEW_LIMIT);
+	if (limited) return limited;
 
 	const result = await resolveInvite(db, params.token);
 	if ('rejected' in result) return reject(result.rejected);
@@ -69,21 +65,12 @@ export const GET: RequestHandler = async ({ params, platform, getClientAddress }
  * and posts only the wrapped copy — the same shape as signup's wrappedDek.
  */
 export const POST: RequestHandler = async ({ request, params, platform, locals }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Collections unavailable');
-
-	const allowed = await checkRateLimit(
-		`coll-inv-claim:${user.id}`,
-		CLAIM_LIMIT.max,
-		CLAIM_LIMIT.windowSeconds
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Collections unavailable', rate: { name: 'coll-inv-claim', ...CLAIM_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	let body: unknown;
 	try {

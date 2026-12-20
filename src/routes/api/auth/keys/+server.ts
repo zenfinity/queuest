@@ -1,6 +1,6 @@
 import type { RequestHandler } from './$types';
-import { apiError, checkSameOrigin } from '$lib/server/api';
-import { checkRateLimit } from '$lib/server/rate-limit';
+import { apiError } from '$lib/server/api';
+import { requireAccount } from '$lib/server/guards';
 
 const MAX_PUBLIC_KEY_LEN = 1024; // SPKI for RSA-2048 is ~400 b64url chars
 const MAX_WRAPPED_PRIVATE_KEY_LEN = 4096; // PKCS8 ~1.2 KB raw, plus AES-GCM framing
@@ -20,19 +20,13 @@ interface KeyRow {
  * unwrap it. Fetched on sign-in so the keypair follows the account to a new
  * device without the user copying anything by hand.
  */
-export const GET: RequestHandler = async ({ platform, locals }) => {
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Sync unavailable');
-
-	const allowed = await checkRateLimit(
-		`keys-get:${user.id}`,
-		GET_LIMIT.max,
-		GET_LIMIT.windowSeconds
+export const GET: RequestHandler = async ({ platform, locals, request }) => {
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Sync unavailable', rate: { name: 'keys-get', ...GET_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	const row = await db
 		.prepare('SELECT public_key, wrapped_private_key, algorithm FROM user_keys WHERE user_id = ?')
@@ -60,21 +54,12 @@ export const GET: RequestHandler = async ({ platform, locals }) => {
  * and so belongs in its own deliberate flow.
  */
 export const POST: RequestHandler = async ({ request, platform, locals }) => {
-	const originError = checkSameOrigin(request);
-	if (originError) return originError;
-
-	const user = locals.user;
-	if (!user) return apiError(401, 'Sign in required');
-
-	const db = platform?.env?.DB;
-	if (!db) return apiError(503, 'Sync unavailable');
-
-	const allowed = await checkRateLimit(
-		`keys-put:${user.id}`,
-		PUT_LIMIT.max,
-		PUT_LIMIT.windowSeconds
+	const account = await requireAccount(
+		{ request, locals, platform },
+		{ unavailable: 'Sync unavailable', rate: { name: 'keys-put', ...PUT_LIMIT } }
 	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	if (account instanceof Response) return account;
+	const { user, db } = account;
 
 	let body: unknown;
 	try {

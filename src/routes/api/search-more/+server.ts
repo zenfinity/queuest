@@ -5,7 +5,7 @@ import { searchMultiPage, SEARCH_RESULTS_CAP } from '$lib/tmdb';
 import { hydrateSearchResult } from '$lib/server/search-hydrate';
 import { env } from '$env/dynamic/private';
 import { apiError, checkSameOrigin } from '$lib/server/api';
-import { checkRateLimit } from '$lib/server/rate-limit';
+import { limitByAddress } from '$lib/server/guards';
 
 // Each result costs two more TMDB calls to hydrate (providers + runtime), so a
 // "More results" tap is the expensive kind of request — keep it well under the
@@ -34,12 +34,8 @@ export const GET: RequestHandler = async ({ url, request, getClientAddress }) =>
 	const apiKey = env.TMDB_API_KEY;
 	if (!apiKey) return apiError(503, 'Search not configured');
 
-	const allowed = await checkRateLimit(
-		`search-more:${getClientAddress()}`,
-		RATE_LIMIT.max,
-		RATE_LIMIT.windowSeconds
-	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	const limited = await limitByAddress({ getClientAddress }, 'search-more', RATE_LIMIT);
+	if (limited) return limited;
 
 	try {
 		const page = await searchMultiPage(query, apiKey, offset, SEARCH_RESULTS_CAP);
