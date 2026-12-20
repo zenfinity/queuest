@@ -91,3 +91,123 @@ test('...but not if the person has put it somewhere else in the meantime', async
 	await expect(settings).toBeFocused();
 	await expect(search(page)).not.toBeFocused();
 });
+
+// On a phone (#402). iOS Safari raises the keyboard only for focus set inside the tap, so
+// the tap focuses a throwaway input and the Add page moves focus to the real field once it
+// exists (focus-bridge.ts). Chromium can't tell us whether iOS would raise the keyboard;
+// what it can pin is the mechanism that has to be there: the bridge takes focus in the tap,
+// keeps it through the navigation (SvelteKit would blur it without keepfocus), hands it
+// straight to the search field, and is gone afterwards.
+test.describe('on a phone', () => {
+	test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+	// Gone as soon as the field has focus, not eventually: the 4 second timeout in
+	// focus-bridge.ts would also clear it, and that is only the safety net.
+	const expectBridgeGone = (page: Page) =>
+		expect(page.locator('[data-focus-bridge]')).toHaveCount(0, { timeout: 500 });
+
+	/** Records every focus change as it happens, from before the tap. */
+	async function recordFocus(page: Page) {
+		await page.evaluate(() => {
+			const log: string[] = [];
+			(window as unknown as { __focus: string[] }).__focus = log;
+			const name = (el: EventTarget | null) =>
+				!(el instanceof HTMLInputElement)
+					? el === null
+						? 'nothing'
+						: 'other'
+					: el.hasAttribute('data-focus-bridge')
+						? 'bridge'
+						: 'search';
+			document.addEventListener('focusin', (e) => log.push(`in:${name(e.target)}`), true);
+			document.addEventListener(
+				'focusout',
+				(e) => log.push(`out:${name(e.target)}->${name((e as FocusEvent).relatedTarget)}`),
+				true
+			);
+		});
+	}
+	// Without the tapped link itself: Chromium focuses a link when it is tapped, Safari
+	// doesn't, and neither is what is being checked here.
+	const focusLog = async (page: Page) =>
+		(await page.evaluate(() => (window as unknown as { __focus: string[] }).__focus)).filter(
+			(entry) => !entry.includes('other')
+		);
+
+	test('"+ Add" takes the keyboard in the tap and hands it to the search field', async ({
+		page
+	}) => {
+		await page.goto('/app');
+		// The premise: this really is a touch device as far as the page can tell.
+		expect(await page.evaluate(() => matchMedia('(any-pointer: coarse)').matches)).toBe(true);
+
+		await recordFocus(page);
+		await page.locator('[data-add-fab]').tap();
+		await expect(page).toHaveURL(/\/add$/);
+		await expect(search(page)).toBeFocused();
+
+		// The bridge first, then straight to the field: never "nothing" in between, which
+		// is the keyboard going away.
+		expect(await focusLog(page)).toEqual(['in:bridge', 'out:bridge->search', 'in:search']);
+		await expectBridgeGone(page);
+
+		await page.keyboard.type('arrival');
+		await expect(search(page)).toHaveValue('arrival');
+	});
+
+	/** The app's own links to Add that aren't on screen without a list or a search to start from. */
+	async function addLink(page: Page, id: string, href: string) {
+		await page.evaluate(
+			([id, href]) => {
+				const a = document.createElement('a');
+				a.id = id;
+				a.href = href;
+				a.textContent = id;
+				document.body.prepend(a);
+			},
+			[id, href]
+		);
+	}
+
+	test('a list’s own "+ Add" does the same', async ({ page }) => {
+		await page.goto('/lists');
+		await addLink(page, 'list-add', '/add?list=Weekend%20Picks');
+		await recordFocus(page);
+		await page.locator('#list-add').tap();
+		await expect(search(page)).toBeFocused();
+		expect(await focusLog(page)).toEqual(['in:bridge', 'out:bridge->search', 'in:search']);
+	});
+
+	for (const [what, href] of [
+		['opens on a search', '/add?q=arrival'],
+		['is onboarding', '/add?onboarding=1']
+	]) {
+		test(`nothing is held when the page ${what}`, async ({ page }) => {
+			await page.goto('/app');
+			await addLink(page, 'to-add', href);
+			await recordFocus(page);
+			await page.locator('#to-add').tap();
+			await expect(page).toHaveURL(/\/add\?/);
+			await expect(search(page)).toBeVisible();
+			await expect(search(page)).not.toBeFocused();
+			expect(await focusLog(page)).not.toContain('in:bridge');
+			await expectBridgeGone(page);
+		});
+	}
+});
+
+test('with a mouse there is no throwaway input: the page’s own focus is enough', async ({
+	page
+}) => {
+	await page.goto('/app');
+	await page.evaluate(() => {
+		(window as unknown as { __seen: boolean }).__seen = false;
+		new MutationObserver(() => {
+			if (document.querySelector('[data-focus-bridge]'))
+				(window as unknown as { __seen: boolean }).__seen = true;
+		}).observe(document.body, { childList: true, subtree: true });
+	});
+	await page.locator('[data-add-fab]').click();
+	await expect(search(page)).toBeFocused();
+	expect(await page.evaluate(() => (window as unknown as { __seen: boolean }).__seen)).toBe(false);
+});

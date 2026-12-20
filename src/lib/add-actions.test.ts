@@ -33,7 +33,8 @@ const {
 	addHrefForSharedList,
 	listsHrefForList,
 	listsHrefForSharedList,
-	wantsSearchFocus
+	wantsSearchFocus,
+	opensAddForSearch
 } = await import('./add-actions');
 
 function makeResult(overrides: Partial<SearchResult> = {}): SearchResult {
@@ -464,5 +465,36 @@ describe('wantsSearchFocus (#402)', () => {
 	it('leaves the cursor alone in onboarding, where the setup screen comes first', () => {
 		expect(wantsSearchFocus(at('/add?onboarding=1'))).toBe(false);
 		expect(wantsSearchFocus(at('/add?onboarding'))).toBe(false);
+	});
+});
+
+describe('opensAddForSearch (#402): will this link land the cursor in the search field?', () => {
+	const from = new URL('/app', 'https://queuest.test');
+	const opens = (href: string, at = from) => opensAddForSearch(href, at);
+
+	it.each([
+		['the "+ Add" button', '/add'],
+		['a full address on this site', 'https://queuest.test/add'],
+		['a personal list’s own "+ Add"', '/add?list=Weekend%20Picks'],
+		['a shared list’s own "+ Add"', '/add?shared=abc123'],
+		['a search box left empty', '/add?q=']
+	])('yes for %s', (_what, href) => {
+		expect(opens(href)).toBe(true);
+	});
+
+	it.each([
+		['a link that opens a search', '/add?q=batman'],
+		['onboarding', '/add?onboarding=1'],
+		['another page of this site', '/lists'],
+		['a page whose address only starts like Add', '/address'],
+		['Add on another site', 'https://example.com/add'],
+		['an address that does not parse', 'https://']
+	])('no for %s', (_what, href) => {
+		expect(opens(href)).toBe(false);
+	});
+
+	it('no from the Add page itself: nothing opens, so there is no arrival to prepare', () => {
+		const onAdd = new URL('/add', 'https://queuest.test');
+		expect(opens('/add?list=Weekend%20Picks', onAdd)).toBe(false);
 	});
 });

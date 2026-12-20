@@ -232,3 +232,20 @@ export function wantsSearchFocus(url: URL): boolean {
 	if (url.searchParams.has('onboarding')) return false;
 	return (url.searchParams.get('q') ?? '').trim() === '';
 }
+
+/**
+ * Whether following this link, from the page `from`, opens Add in a way that wants the
+ * cursor in the search field: a link to this site's Add page, from some other page, that
+ * `wantsSearchFocus`. A phone needs to know this inside the tap (focus-bridge.ts).
+ */
+export function opensAddForSearch(href: string, from: URL): boolean {
+	let to: URL;
+	try {
+		to = new URL(href, from);
+	} catch {
+		return false;
+	}
+	if (to.origin !== from.origin || to.pathname !== '/add') return false;
+	if (from.pathname === '/add') return false;
+	return wantsSearchFocus(to);
+}
