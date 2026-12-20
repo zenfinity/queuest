@@ -3,7 +3,7 @@ import type { RequestHandler } from './$types';
 import { getPersonExternalId } from '$lib/tmdb';
 import { env } from '$env/dynamic/private';
 import { apiError, checkSameOrigin } from '$lib/server/api';
-import { checkRateLimit } from '$lib/server/rate-limit';
+import { limitByAddress } from '$lib/server/guards';
 
 // A person's imdb_id is effectively permanent — cache aggressively so
 // re-opening the same cast member's link doesn't cost another TMDB call.
@@ -33,12 +33,8 @@ export const GET: RequestHandler = async ({ url, request, getClientAddress }) =>
 	const apiKey = env.TMDB_API_KEY;
 	if (!apiKey) return apiError(503, 'Search not configured');
 
-	const allowed = await checkRateLimit(
-		`person-external-id:${getClientAddress()}`,
-		RATE_LIMIT.max,
-		RATE_LIMIT.windowSeconds
-	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	const limited = await limitByAddress({ getClientAddress }, 'person-external-id', RATE_LIMIT);
+	if (limited) return limited;
 
 	try {
 		const imdb_id = await getPersonExternalId(personId, apiKey);

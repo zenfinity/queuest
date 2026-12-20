@@ -1,6 +1,6 @@
 import type { RequestHandler } from './$types';
 import { apiError, checkSameOrigin } from '$lib/server/api';
-import { checkRateLimit } from '$lib/server/rate-limit';
+import { limitByAddress } from '$lib/server/guards';
 import { incrementFailureCount } from '$lib/server/failure-counter';
 
 // The exact set of classes callers may report — an arbitrary-string sink
@@ -43,12 +43,8 @@ export const POST: RequestHandler = async ({ request, platform, getClientAddress
 	const kv = platform?.env?.SHARE_KV;
 	if (!kv) return new Response(null, { status: 204 });
 
-	const allowed = await checkRateLimit(
-		`failure-report:${getClientAddress()}`,
-		RATE_LIMIT.max,
-		RATE_LIMIT.windowSeconds
-	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	const limited = await limitByAddress({ getClientAddress }, 'failure-report', RATE_LIMIT);
+	if (limited) return limited;
 
 	const body = (await request.json().catch(() => null)) as { class?: unknown } | null;
 	const failureClass = typeof body?.class === 'string' ? body.class : '';

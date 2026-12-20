@@ -3,7 +3,7 @@ import type { RequestHandler } from './$types';
 import { searchMulti } from '$lib/tmdb';
 import { env } from '$env/dynamic/private';
 import { apiError, checkSameOrigin } from '$lib/server/api';
-import { checkRateLimit } from '$lib/server/rate-limit';
+import { limitByAddress } from '$lib/server/guards';
 
 export interface SearchSuggestion {
 	id: number;
@@ -34,12 +34,8 @@ export const GET: RequestHandler = async ({ url, request, getClientAddress }) =>
 	const apiKey = env.TMDB_API_KEY;
 	if (!apiKey) return apiError(503, 'Search not configured');
 
-	const allowed = await checkRateLimit(
-		`search-suggest:${getClientAddress()}`,
-		RATE_LIMIT.max,
-		RATE_LIMIT.windowSeconds
-	);
-	if (!allowed) return apiError(429, 'Too many requests');
+	const limited = await limitByAddress({ getClientAddress }, 'search-suggest', RATE_LIMIT);
+	if (limited) return limited;
 
 	const raw = await searchMulti(query, apiKey);
 	const suggestions: SearchSuggestion[] = raw.slice(0, SUGGESTION_LIMIT).map((item) => {
