@@ -8,6 +8,7 @@
 import { dev } from '$app/environment';
 import { apiFetch } from './api-fetch';
 import { b64urlDecode } from './base64url';
+import { errorMessageOf } from './http';
 import type { NotifyKind } from './push-payload';
 
 // ── Can this device get push at all? ─────────────────────────────────────────
@@ -135,20 +136,34 @@ export async function loadPushSettings(env: PushEnv): Promise<PushSettings | nul
 
 export type PushResult = { ok: true } | { ok: false; error: string };
 
-async function messageOf(res: Response, fallback: string): Promise<string> {
-	try {
-		const data = (await res.json()) as { error?: unknown };
-		if (typeof data.error === 'string') return data.error;
-	} catch {
-		// not JSON
-	}
-	return fallback;
-}
+/** Why turning push on for this device didn't happen. The Settings control owns
+ *  the wording for each; this only says which it was.
+ *  - `not-configured`: the server has no key to subscribe with.
+ *  - `blocked`: the browser refuses notifications for this site (already, or just now).
+ *  - `dismissed`: the permission prompt was closed without an answer.
+ *  - `no-worker`: the background worker isn't running yet.
+ *  - `refused`: the server rejected the subscription.
+ *  - `failed`: the browser threw while subscribing. */
+export type EnableFailure =
+	'not-configured' | 'blocked' | 'dismissed' | 'no-worker' | 'refused' | 'failed';
+
+/** `message` is the server's or the browser's own words for `refused` and
+ *  `failed`, and empty when it had none. */
+export type EnableResult = { ok: true } | { ok: false; reason: EnableFailure; message?: string };
 
 function sameKey(existing: ArrayBuffer | null | undefined, wanted: Uint8Array): boolean {
 	if (!existing) return false;
 	const a = new Uint8Array(existing);
 	return a.length === wanted.length && a.every((byte, i) => byte === wanted[i]);
+}
+
+/** Tells the server about this device's subscription. Idempotent (an upsert). */
+function registerSubscription(env: PushEnv, subscription: BrowserSubscription): Promise<Response> {
+	return env.api('/api/push', {
+		method: 'PUT',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ subscription: subscription.toJSON() })
+	});
 }
 
 /** Does this device already have a subscription? (Without asking for anything.) */
@@ -174,36 +189,18 @@ export async function hasThisDeviceSubscribed(env: PushEnv): Promise<boolean> {
 export async function enableThisDevice(
 	env: PushEnv,
 	publicKey: string | null
-): Promise<PushResult> {
-	if (!publicKey) return { ok: false, error: "Push alerts aren't set up on this server yet." };
-	if (env.permission() === 'denied') {
-		return {
-			ok: false,
-			error:
-				"Notifications are blocked for Queuest in this browser. Allow them in the site's settings, then try again."
-		};
-	}
+): Promise<EnableResult> {
+	if (!publicKey) return { ok: false, reason: 'not-configured' };
+	if (env.permission() === 'denied') return { ok: false, reason: 'blocked' };
 	if (env.permission() !== 'granted') {
 		const answer = await env.requestPermission();
-		if (answer !== 'granted') {
-			return {
-				ok: false,
-				error:
-					answer === 'denied'
-						? "Notifications are blocked for Queuest in this browser. Allow them in the site's settings, then try again."
-						: "Notifications weren't allowed, so this device won't be alerted."
-			};
-		}
+		if (answer === 'denied') return { ok: false, reason: 'blocked' };
+		if (answer !== 'granted') return { ok: false, reason: 'dismissed' };
 	}
 
 	try {
 		const reg = await env.registration(true);
-		if (!reg) {
-			return {
-				ok: false,
-				error: "Queuest's background worker isn't running yet. Reload the page and try again."
-			};
-		}
+		if (!reg) return { ok: false, reason: 'no-worker' };
 		const key = b64urlDecode(publicKey);
 		let subscription = await reg.pushManager.getSubscription();
 		// A subscription made for a different server key can never receive from this one.
@@ -217,25 +214,14 @@ export async function enableThisDevice(
 			applicationServerKey: key
 		});
 
-		const res = await env.api('/api/push', {
-			method: 'PUT',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ subscription: subscription.toJSON() })
-		});
+		const res = await registerSubscription(env, subscription);
 		if (!res.ok) {
 			if (created) await subscription.unsubscribe().catch(() => {});
-			return {
-				ok: false,
-				error: await messageOf(res, 'Could not turn on alerts for this device. Try again.')
-			};
+			return { ok: false, reason: 'refused', message: await errorMessageOf(res, '') };
 		}
 		return { ok: true };
 	} catch (e) {
-		return {
-			ok: false,
-			error:
-				e instanceof Error && e.message ? e.message : 'Could not turn on alerts for this device.'
-		};
+		return { ok: false, reason: 'failed', message: e instanceof Error ? e.message : '' };
 	}
 }
 
@@ -281,11 +267,7 @@ export async function refreshThisDevice(env: PushEnv): Promise<void> {
 		const reg = await env.registration(false);
 		const subscription = await reg?.pushManager.getSubscription();
 		if (!subscription) return;
-		await env.api('/api/push', {
-			method: 'PUT',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ subscription: subscription.toJSON() })
-		});
+		await registerSubscription(env, subscription);
 	} catch {
 		// Next time.
 	}
@@ -301,7 +283,7 @@ export async function setAccountAlerts(env: PushEnv, enabled: boolean): Promise<
 		});
 		return res.ok
 			? { ok: true }
-			: { ok: false, error: await messageOf(res, 'Could not save that. Try again.') };
+			: { ok: false, error: await errorMessageOf(res, 'Could not save that. Try again.') };
 	} catch {
 		return { ok: false, error: 'Could not save that. Try again.' };
 	}
