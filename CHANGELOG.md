@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.81.3] — 2026-12-19
+
+### chore: push's server side, with each rule written once (#383)
+
+A review of 1.81.0 found places in web push where two copies of one rule could drift apart, or a name or comment said less than the code did. Nothing was broken. One behaviour does change, and it is in the user's favour: signing out can now always forget a device (below).
+
+**Each rule once**
+
+- **The shape of a device's keys** (a 65-byte point starting with 4, and a 16-byte secret) was checked when a device registered and again when sending. It is now `isValidPushKeys`, used by both.
+- **What a list id looks like** was written twice, loosely for the push payload (any uuid) and strictly for the server (v4, which is what the server mints). It is now one definition in `$lib/collection-id.ts`, outside `server/` because the service worker reads it too. The push payload is therefore as strict as the server already was; ids are always v4, so nothing real is affected.
+- **Forgetting devices** had two functions that ran the same statement. It is now `removeSubscriptions`, taking a list.
+- **How long an alert may wait** had a constant in `notify.ts` and a hidden default in the sender that no code used. `ttl` is now required, so the constant is the only place.
+- **The VAPID key** is parsed once per isolate and shared by Settings and the notify signal, instead of re-parsed and re-imported on every request.
+- **"Is this the same title?"** was spelled out by hand in four places in `collection-actions.ts` (all the removal-request and shared-list item changes). They now use `itemKey`, the one definition the merge engines use.
+
+**Saying what it means**
+
+- **`DELETE /api/push` checks only that it was sent an endpoint** (a non-empty string under 1,024 characters), not that the host is on the allowlist. That list decides where the Worker may *send*; using it to decide what an owner may *forget* meant that if a host were ever removed from it, devices registered under it could no longer be forgotten, and sign-out's cleanup would quietly fail for them.
+- The notify endpoint's description now sits on `POST`, where an editor shows it, and the constant that was named like a value is `accepted()`.
+- `deliverToUser` returns nothing; nobody read what it returned. `pushEnabled` says that an account with no row reads as on.
+
+**Left as it was:** `requestRemoval` still works out whether *this* call made the request by comparing the entry before and after, rather than having `moveRemovalRequests` report it. Doing that would change the return type of three functions for the same result, since a concurrent request on another device is already collapsed into one alert by the burst window.
+
+Tests: `isValidPushKeys` (wrong lengths, wrong first byte, not base64url, and that `encryptPayload` holds to it), the one key per secret, `DELETE` forgetting a device registered under a host that is no longer allowed, `DELETE` refusing every non-endpoint, and a push that names a uuid which isn't a v4 being ignored. `collection-id.test.ts` is the old list-id tests, moved with the rule.
+
 ## [1.81.2] — 2026-12-19
 
 ### fix: the notify limiter's memory could be grown without limit, and no longer can be (#384)

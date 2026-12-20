@@ -15,7 +15,7 @@ vi.mock('$lib/server/api', () => ({
 }));
 
 import { GET, PUT, DELETE, PATCH } from '../+server';
-import { MAX_DEVICES_PER_ACCOUNT } from '$lib/server/push-store';
+import { MAX_DEVICES_PER_ACCOUNT, saveSubscription } from '$lib/server/push-store';
 import { makeFakePushDb } from '$lib/server/push-test-db';
 import { makeDevice, makeVapid } from '$lib/server/push-test-utils';
 
@@ -235,10 +235,21 @@ describe('DELETE /api/push (this device opts out)', () => {
 		expect(fake.endpointsOf(BOB)).toEqual([endpoint]);
 	});
 
-	it('is 400 without a push endpoint to forget', async () => {
+	it('is 400 without an endpoint to forget', async () => {
 		const { db } = makeFakePushDb();
-		expect((await del(ALICE, db, undefined)).status).toBe(400);
-		expect((await del(ALICE, db, 'https://evil.example/x')).status).toBe(400);
+		for (const bad of [undefined, null, '', 42, {}, ['x'], 'x'.repeat(1025)]) {
+			expect((await del(ALICE, db, bad)).status, JSON.stringify(bad)).toBe(400);
+		}
+	});
+
+	it('forgets a device registered under a host the allowlist no longer has: it only checks the shape', async () => {
+		const fake = makeFakePushDb();
+		const gone = 'https://old-push-service.example/send/abc';
+		const { keys } = await subscriptionOf();
+		await saveSubscription(fake.db, ALICE, { endpoint: gone, ...keys });
+		expect(fake.endpointsOf(ALICE)).toEqual([gone]);
+		expect((await del(ALICE, fake.db, gone)).status).toBe(204);
+		expect(fake.endpointsOf(ALICE)).toEqual([]);
 	});
 });
 

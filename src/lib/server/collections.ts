@@ -1,5 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { b64urlEncode } from '$lib/base64url';
+import { isValidCollectionId } from '$lib/collection-id';
 
 /**
  * Server-side authorisation and shared types for collaborative Collections
@@ -32,13 +33,6 @@ interface MembershipRow {
 	member_dek_version: number;
 	collection_dek_version: number;
 	deleted_at?: string | null;
-}
-
-/** uuid v4 as produced by crypto.randomUUID(), which is what mints these ids. */
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-export function isValidCollectionId(id: unknown): id is string {
-	return typeof id === 'string' && UUID_RE.test(id);
 }
 
 /**

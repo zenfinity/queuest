@@ -3,6 +3,7 @@ import { b64urlDecode, b64urlEncode } from '$lib/base64url';
 import {
 	encryptPayload,
 	isAllowedPushEndpoint,
+	isValidPushKeys,
 	parseVapidKey,
 	pushTopic,
 	sendWebPush,
@@ -114,6 +115,48 @@ describe('parseVapidKey', () => {
 		expect(await parseVapidKey(JSON.stringify({ ...jwk, d: undefined }))).toBeNull();
 		expect(await parseVapidKey(JSON.stringify({ ...jwk, x: 'AAAA' }))).toBeNull();
 	});
+
+	it('parses a secret once and hands every caller the same key, but follows a changed secret', async () => {
+		const a = (await makeVapid()).secret;
+		const b = (await makeVapid()).secret;
+		const first = await parseVapidKey(a);
+		expect(first).not.toBeNull();
+		expect(await parseVapidKey(a)).toBe(first);
+		// Same promise too, so two requests at once don't import it twice.
+		expect(parseVapidKey(a)).toBe(parseVapidKey(a));
+		const other = await parseVapidKey(b);
+		expect(other).not.toBe(first);
+		expect(other!.publicKey).not.toBe(first!.publicKey);
+		// A bad value is remembered as bad, not as the previous good one.
+		expect(await parseVapidKey('not json')).toBeNull();
+		expect(await parseVapidKey(a)).not.toBeNull();
+	});
+});
+
+describe('isValidPushKeys', () => {
+	it('accepts what a browser gives: a 65-byte uncompressed point and a 16-byte secret', async () => {
+		const { keys } = await makeDevice();
+		expect(isValidPushKeys(keys)).toBe(true);
+	});
+
+	it('rejects keys of the wrong shape, and anything that is not base64url', async () => {
+		const { keys } = await makeDevice();
+		const point = b64urlDecode(keys.p256dh);
+		const compressed = b64urlEncode(point.slice(0, 33));
+		const notUncompressed = b64urlEncode(Uint8Array.of(2, ...point.slice(1)));
+		expect(isValidPushKeys({ ...keys, p256dh: compressed })).toBe(false); // 33 bytes
+		expect(isValidPushKeys({ ...keys, p256dh: notUncompressed })).toBe(false); // first byte not 4
+		expect(isValidPushKeys({ ...keys, auth: b64urlEncode(new Uint8Array(15)) })).toBe(false);
+		expect(isValidPushKeys({ ...keys, auth: b64urlEncode(new Uint8Array(17)) })).toBe(false);
+		expect(isValidPushKeys({ p256dh: '!!!', auth: '!!!' })).toBe(false);
+		expect(isValidPushKeys({ p256dh: '', auth: '' })).toBe(false);
+	});
+
+	it('is the rule encryptPayload holds a device to as well', async () => {
+		const { keys } = await makeDevice();
+		const bad = { ...keys, auth: b64urlEncode(new Uint8Array(15)) };
+		await expect(encryptPayload(encoder.encode('x'), bad)).rejects.toThrow(/Invalid push/);
+	});
 });
 
 describe('vapidAuthorization', () => {
@@ -205,6 +248,7 @@ describe('sendWebPush', () => {
 			sendWebPush({ endpoint: ENDPOINT, ...device.keys }, encoder.encode(payload), {
 				vapid: vapid.key,
 				subject: 'https://queuest.example',
+				ttl: 3600,
 				fetchImpl,
 				now: Date.UTC(2026, 11, 19),
 				...extra
@@ -252,7 +296,7 @@ describe('sendWebPush', () => {
 		const outcome = await sendWebPush(
 			{ endpoint: 'https://evil.example/collect', ...device.keys },
 			encoder.encode('x'),
-			{ vapid: vapid.key, subject: 'https://queuest.example', fetchImpl }
+			{ vapid: vapid.key, subject: 'https://queuest.example', ttl: 60, fetchImpl }
 		);
 		expect(outcome).toBe('gone');
 		expect(fetchImpl).not.toHaveBeenCalled();
@@ -265,7 +309,7 @@ describe('sendWebPush', () => {
 		const outcome = await sendWebPush(
 			{ endpoint: ENDPOINT, p256dh: 'AAAA', auth: 'AAAA' },
 			encoder.encode('x'),
-			{ vapid: vapid.key, subject: 'https://queuest.example', fetchImpl }
+			{ vapid: vapid.key, subject: 'https://queuest.example', ttl: 60, fetchImpl }
 		);
 		expect(outcome).toBe('failed');
 		expect(fetchImpl).not.toHaveBeenCalled();

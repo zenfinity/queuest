@@ -1,6 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { buildPushPayload, type NotifyKind } from '$lib/push-payload';
-import { forgetEndpoints, pushEnabled, subscriptionsFor } from './push-store';
+import { pushEnabled, removeSubscriptions, subscriptionsFor } from './push-store';
 import { pushTopic, sendWebPush, type VapidKey } from './web-push';
 
 /**
@@ -45,27 +45,19 @@ export interface DeliverArgs {
 	now?: number;
 }
 
-export interface DeliverResult {
-	/** Devices the message went to. */
-	sent: number;
-	/** Devices that turned out to be gone and were forgotten. */
-	forgotten: number;
-}
-
 /**
  * Sends the alert to each of an account's devices, unless it has switched push
  * off. A device the push service says is gone is forgotten; one that merely
  * failed is kept for next time. One device failing never stops the others.
  *
- * Nothing about the result is for the member who signalled: they get the same
- * answer whether or not the owner has any device, so the endpoint can't be used
- * to find out who has push on.
+ * Returns nothing: the outcome is not for the member who signalled, who gets
+ * the same answer whether or not the owner has any device, so the endpoint
+ * can't be used to find out who has push on.
  */
-export async function deliverToUser(args: DeliverArgs): Promise<DeliverResult> {
-	const none = { sent: 0, forgotten: 0 };
-	if (!(await pushEnabled(args.db, args.userId))) return none;
+export async function deliverToUser(args: DeliverArgs): Promise<void> {
+	if (!(await pushEnabled(args.db, args.userId))) return;
 	const devices = await subscriptionsFor(args.db, args.userId);
-	if (devices.length === 0) return none;
+	if (devices.length === 0) return;
 
 	const payload = new TextEncoder().encode(
 		JSON.stringify(buildPushPayload(args.kind, args.listName, args.listId))
@@ -86,6 +78,5 @@ export async function deliverToUser(args: DeliverArgs): Promise<DeliverResult> {
 	);
 
 	const gone = devices.filter((_, i) => outcomes[i] === 'gone').map((d) => d.endpoint);
-	await forgetEndpoints(args.db, args.userId, gone);
-	return { sent: outcomes.filter((o) => o === 'sent').length, forgotten: gone.length };
+	await removeSubscriptions(args.db, args.userId, gone);
 }

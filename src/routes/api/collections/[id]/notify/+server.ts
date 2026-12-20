@@ -2,7 +2,8 @@ import { env } from '$env/dynamic/private';
 import type { RequestHandler } from './$types';
 import { apiError, checkSameOrigin } from '$lib/server/api';
 import { checkRateLimit } from '$lib/server/rate-limit';
-import { isValidCollectionId, requireMembership } from '$lib/server/collections';
+import { isValidCollectionId } from '$lib/collection-id';
+import { requireMembership } from '$lib/server/collections';
 import {
 	COALESCE_WINDOW_SECONDS,
 	NOTIFY_LIMIT,
@@ -11,6 +12,9 @@ import {
 } from '$lib/server/notify';
 import { parseVapidKey } from '$lib/server/web-push';
 import { isNotifyKind } from '$lib/push-payload';
+
+/** Every answer that got past the checks: the same 202 whether or not anyone was told. */
+const accepted = () => Response.json({ ok: true }, { status: 202 });
 
 /**
  * A member's client says "something happened on this list that its owner should
@@ -25,8 +29,6 @@ import { isNotifyKind } from '$lib/push-payload';
  * The answer is always the same 202, whether or not anyone was told, so a member
  * can't use it to learn whether the owner has push on.
  */
-const ACCEPTED = () => Response.json({ ok: true }, { status: 202 });
-
 export const POST: RequestHandler = async ({ request, params, platform, locals, url }) => {
 	const originError = checkSameOrigin(request);
 	if (originError) return originError;
@@ -74,7 +76,7 @@ export const POST: RequestHandler = async ({ request, params, platform, locals, 
 	if (!allowed) return apiError(429, 'Too many requests');
 
 	// Nothing to tell: a deleted list, or the owner signalling themself.
-	if (membership.deletedAt || membership.role === 'owner') return ACCEPTED();
+	if (membership.deletedAt || membership.role === 'owner') return accepted();
 
 	// Collapse a burst into one alert. Counted only for a signal that would send.
 	const first = await checkRateLimit(
@@ -82,10 +84,10 @@ export const POST: RequestHandler = async ({ request, params, platform, locals, 
 		1,
 		COALESCE_WINDOW_SECONDS
 	);
-	if (!first) return ACCEPTED();
+	if (!first) return accepted();
 
 	const vapid = await parseVapidKey(env.VAPID_PRIVATE_KEY);
-	if (!vapid) return ACCEPTED();
+	if (!vapid) return accepted();
 
 	const send = deliverToUser({
 		db,
@@ -103,5 +105,5 @@ export const POST: RequestHandler = async ({ request, params, platform, locals, 
 	if (platform?.context) platform.context.waitUntil(send);
 	else await send;
 
-	return ACCEPTED();
+	return accepted();
 };
