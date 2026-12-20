@@ -265,6 +265,42 @@ describe('handing the keyboard to the real field', () => {
 		expect(keyboardIsUp()).toBe(true);
 	});
 
+	it('sees the keyboard in a Safari tab, where the window shrinks along with the visible area', () => {
+		// Seen on an iPhone: 655 high before, 373 after, for both. Against the window alone the
+		// keyboard was never "up", and focus only moved when the fallback ran out.
+		const kb = fakeKeyboard();
+		holdKeyboard();
+		const field = realField();
+		handOffTo(field);
+		vi.stubGlobal('innerHeight', 401);
+		kb.resizeTo(401);
+
+		expect(document.activeElement).toBe(field);
+		expect(bridgeInDom()).toBeNull();
+	});
+
+	it('measures from how tall the page was at the first tap, not at a second one', () => {
+		const kb = fakeKeyboard();
+		holdKeyboard();
+		vi.stubGlobal('innerHeight', 401);
+		kb.resizeTo(401);
+		holdKeyboard(); // a second tap, with the keyboard already up
+		const field = realField();
+		handOffTo(field);
+
+		expect(document.activeElement).toBe(field);
+	});
+
+	it('forgets that height once the throwaway input is gone', () => {
+		const kb = fakeKeyboard();
+		holdKeyboard();
+		releaseKeyboard();
+		vi.stubGlobal('innerHeight', 401);
+		kb.resizeTo(401);
+
+		expect(keyboardIsUp()).toBe(false);
+	});
+
 	it('says no where there is no visualViewport', () => {
 		vi.stubGlobal('visualViewport', undefined);
 		expect(keyboardIsUp()).toBe(false);

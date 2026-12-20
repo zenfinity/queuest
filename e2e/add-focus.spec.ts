@@ -141,22 +141,40 @@ test.describe('on a phone', () => {
 	// (focus-bridge.ts). It stays down until a test raises it.
 	test.beforeEach(async ({ page }) => {
 		await page.addInitScript(() => {
-			const w = window as unknown as { __keyboardUp: boolean; __raiseKeyboard: () => void };
+			const w = window as unknown as {
+				__keyboardUp: boolean;
+				__windowShrinks: boolean;
+				__raiseKeyboard: (windowShrinks: boolean) => void;
+			};
 			w.__keyboardUp = false;
+			w.__windowShrinks = false;
 			const vv = window.visualViewport!;
-			const real = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height')!.get!;
+			const realVisible = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height')!.get!;
+			const realWindow = Object.getOwnPropertyDescriptor(window, 'innerHeight')!.get!;
 			Object.defineProperty(vv, 'height', {
 				configurable: true,
-				get: () => (w.__keyboardUp ? window.innerHeight - 400 : real.call(vv))
+				get: () => (w.__keyboardUp ? realWindow.call(window) - 400 : realVisible.call(vv))
 			});
-			w.__raiseKeyboard = () => {
+			// A Safari tab shrinks the window too; a Home Screen app only the visible area.
+			Object.defineProperty(window, 'innerHeight', {
+				configurable: true,
+				get: () => realWindow.call(window) - (w.__keyboardUp && w.__windowShrinks ? 400 : 0)
+			});
+			w.__raiseKeyboard = (windowShrinks) => {
 				w.__keyboardUp = true;
+				w.__windowShrinks = windowShrinks;
 				vv.dispatchEvent(new Event('resize'));
 			};
 		});
 	});
-	const raiseKeyboard = (page: Page) =>
-		page.evaluate(() => (window as unknown as { __raiseKeyboard: () => void }).__raiseKeyboard());
+	const raiseKeyboard = (page: Page, { windowShrinks = false } = {}) =>
+		page.evaluate(
+			(shrinks) =>
+				(
+					window as unknown as { __raiseKeyboard: (windowShrinks: boolean) => void }
+				).__raiseKeyboard(shrinks),
+			windowShrinks
+		);
 
 	/**
 	 * The page's own fallback for a keyboard that never shows (1.5 s) pushed far out, so
@@ -200,6 +218,24 @@ test.describe('on a phone', () => {
 
 		await page.keyboard.type('arrival');
 		await expect(search(page)).toHaveValue('arrival');
+	});
+
+	test('in a browser tab, where the window shrinks with the keyboard, focus still moves when it is up', async ({
+		page
+	}) => {
+		await onlyTheKeyboardMovesFocus(page);
+		await page.goto('/app');
+		await recordFocus(page);
+		await page.locator('[data-add-fab]').tap();
+		await expect(page).toHaveURL(/\/add$/);
+		await expect(bridge(page)).toBeFocused();
+
+		// The visible area and the window shrink together, so only a comparison with how tall
+		// the page was before the keyboard says it is up.
+		await raiseKeyboard(page, { windowShrinks: true });
+		await expect(search(page)).toBeFocused();
+		expect(await focusLog(page)).toEqual(['in:bridge', 'out:bridge->search', 'in:search']);
+		await expectBridgeGone(page);
 	});
 
 	test('a page that arrives after the keyboard is up takes it at once, with no timer', async ({
