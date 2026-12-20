@@ -23,6 +23,10 @@ Fixes #
 
 - [ ] No issues to link (docs/chore/refactor with nothing to close)
 
+## Checklist
+
+- [ ] If this changes the navigation, the Queue dock, the Add button or the landing page: I ran `npm run screenshots` and looked at the images, and checked the landing page still matches the app (or this doesn't apply)
+
 ## Test plan
 
 <!-- Commands to run, and/or manual steps to verify -->

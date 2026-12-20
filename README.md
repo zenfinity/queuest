@@ -8,33 +8,35 @@ Queuest lets you build a watch queue, see which services carry each title, and e
 
 ## Showcase
 
-**Landing page** — hero with interactive demo, service-aware queue filters, and how-it-works callout:
+**Landing page** — the headline, the two buttons (**Start a queue**, **See how it works**), and a small Grid / List / Gantt demo of a queue:
 
 ![Queuest landing page](docs/screenshots/landing-hero.png)
 
-**Queue view** — Grid, List, and Gantt visualizations with provider swimlanes, runtime sparklines, and per-season progress tracking. Filter by subscribed services, watched status, and sort order. Light mode, with colour-coded list badges on each card:
+**Queue view** — the **Queue** and **Lists** tabs along the top, the view switcher and the **Watched**, **Caught up** and sort/filter controls beside them, and a **+ Add** button for anything new. Here as a grid in light mode, with runtime sparklines, per-season progress and a colour-coded list badge on each card:
 
 ![Queuest queue grid view, light mode](docs/screenshots/grid-view-light.png)
 
-**Lists** — organise your queue into colour-coded lists, each with its own running total:
+**Lists** — organise your queue into colour-coded lists, each with its own running total (Movie Night is open here, Prestige TV is closed):
 
 ![Queuest Lists page with colour-coded lists](docs/screenshots/lists-collections.png)
 
-**Gantt view** — grouped by provider by default, to show whether each subscription is worth keeping:
+**Gantt view** — grouped by provider by default: one lane per service, bar width is runtime, and a **Keep** or **Start** label says whether the subscription is worth it (Peacock isn't one of the services paid for here, and what's queued on it fits in a month, so it's a Start):
 
 ![Queuest Gantt view grouped by provider](docs/screenshots/queue-gantt.png)
 
-Switch the axis to group by list instead:
+Switch the axis to group by list instead (**Sort and filter → Group lanes by → List**):
 
 ![Queuest Gantt view grouped by list](docs/screenshots/queue-gantt-by-list.png)
 
-**Sync** — an optional account that keeps your queue encrypted end-to-end across devices:
+**Sync** — an optional account (**Settings → Sync**) that keeps your queue encrypted end-to-end across devices:
 
 ![Queuest Settings Sync section, showing a synced account](docs/screenshots/sync-settings.png)
 
 ---
 
 ## How it works
+
+The **Queue** and **Lists** tabs are along the top and **Settings** is at the right. The **+ Add** button, on the Queue and Lists pages, opens search.
 
 ### 1. Build your queue
 Search for movies and TV shows by name. Queuest pulls metadata from TMDB — poster, runtime, cast, genres, and which streaming services carry the title in the US (via JustWatch data). Tap any result to open a detail panel with the full picture before you add it. Add anything you want to watch to your queue.
@@ -67,7 +69,7 @@ Can't agree on what to watch? Everyone can **rank their top 5 picks**, and Queue
 
 ### Sync and privacy
 
-- 🔐 **End-to-end encrypted sync** — opt in and your queue follows you across devices. Encrypted client-side under a passphrase-derived key that never reaches the server; the server stores only ciphertext it cannot read. Includes a printed recovery code, because a forgotten passphrase is otherwise unrecoverable by design.
+- 🔐 **End-to-end encrypted sync** — opt in and your queue follows you across devices. Encrypted client-side under a passphrase-derived key that never reaches the server; the server stores only ciphertext it cannot read. Includes a printed recovery code, because a forgotten passphrase is otherwise unrecoverable by design. If a device's sign-in expires, a banner says that sync and shared lists are paused (your saved titles stay on the device) and **Sign in again** takes you to the passphrase field in Settings.
 - 🔒 **Encrypted export / import** — AES-GCM + PBKDF2 via Web Crypto. Restores queue, preferences, view settings, and list colors completely. Shared lists aren't included — see below. Settings shows when you last backed up from this device, and once your queue holds something worth losing (20 titles, or anything you've watched) and you've never made a backup here, the queue page offers one reminder, which stays dismissed.
 
 ### Shared lists
@@ -80,11 +82,11 @@ Can't agree on what to watch? Everyone can **rank their top 5 picks**, and Queue
 
 ### Organising the queue
 
-- 🕑 **Activity log** — **Settings → Activity** lists what was added, removed and marked watched, in your queue and on every shared list you're in, newest first, with a filter by list. On a shared list it says which member did it, and every member sees the same log. Entries are kept 90 days (up to 500 per log), are end-to-end encrypted like everything else, and your own follows you across devices with sync. Entries have an **Undo** where the title is still as that entry left it: put a removed title back (with its note, lists and progress), take back a watched mark or season change, or rename a list back. Undo is a new change, logged as one, and is never offered over a newer change.
+- 🕑 **Activity log** — **Settings → Activity** lists what was added, removed and marked watched, in your queue and on every shared list you're in, newest first, with a filter by list. On a shared list it says which member did it, and every member sees the same log. Entries are kept 90 days (up to 500 per log), are end-to-end encrypted like everything else, and your own follows you across devices with sync. Entries have an **Undo** where the title is still as that entry left it: put a removed title back (with its lists and progress), take back a watched mark or season change, or rename a list back. Undo is a new change, logged as one, and is never offered over a newer change.
 - 🏷️ **Lists** — group titles into named, colour-coded lists (date night, with the kids, horror October). A title can be in several lists at once, and each list keeps its own order and runtime total. Accepting a read-only link automatically creates a list from it. Select multiple titles at once from the queue to assign, clear, mark watched, or remove them in bulk.
 - 📋 **Grid, List, and Gantt views** with sort (A–Z, runtime, date added, watched, and a manual **Rank** you set by dragging) and optional grouping by list.
 - ✋ **Drag and drop** — every card has a drag handle. Drag to reorder, or drop a card on the action bar that appears to move it to the top or bottom, or copy it into another list. On a shared list, the same bar copies a title into your own queue or edits your ranked picks.
-- 🧭 **Queue dock** — the main filter surface: view switcher, a Watched control and a Caught up control (each hides its titles, mixes them in, or shows only them), and sort/service/list filters.
+- 🧭 **Queue dock** — the main filter surface: view switcher, a Watched control and a Caught up control (each hides its titles, mixes them in, or shows only them), and sort/service/list filters. When a filter is keeping titles off screen, a note says how many and why ("2 watched hidden · 1 hidden by service filter"), on the queue and on every list, and tapping a cause shows those titles again.
 - 📀 **On my media server** — check a box in any title's detail panel to mark it as already on your own media server, with a badge on its card. On a shared list, everyone sees the badge when any member has the title on their server, and the detail panel says whose. Optionally, connect a Jellyfin server and Queuest marks the titles it has for you: see [Connecting Jellyfin over Tailscale](docs/jellyfin-tailscale.md).
 - ✅ **Watch tracking** — mark titles done; season-level progress (with episode counts) shrinks bar widths automatically. On a shared list, watched and season progress are one state for the whole list.
 - 🔢 **Episode progress** — partway through a season? In a show's detail panel, **+** on a season's row counts an episode watched ("E4 of 10"), **−** takes one back, and the last episode ticks the season. The time left, the Gantt bars and your budget count only what you haven't watched, and the season's chip on the card says where you are. It follows you across devices, and on a shared list it's the list's place (like watched and seasons), kept in step with your queue.
@@ -92,7 +94,7 @@ Can't agree on what to watch? Everyone can **rank their top 5 picks**, and Queue
 
 ### Finding and adding titles
 
-- 🔍 **Search** movies and TV (TMDB) by title, actor, or director, with live suggestions as you type and a detail panel showing cast, providers, seasons, and release dates before you add.
+- 🔍 **Search** movies and TV (TMDB) by title, actor, or director, with live suggestions as you type, a **More results** button when a search has more than the first eight matches, and a detail panel showing cast, providers, seasons, and release dates before you add.
 - 📥 **Import** an existing watchlist from a Letterboxd or IMDb CSV (uploaded file or IMDb export link), or paste a list of titles from anywhere.
 - 📺 **Streaming providers** per title (JustWatch / US), with bundle filtering and Disney+ inference (see below). Rent/Buy indicator when a title isn't on subscription, and Kanopy/Hoopla library links when it isn't streaming at all.
 - 📅 **Upcoming release dates** — theatrical windows, estimated streaming dates, and next-season/next-episode dates; mid-season episodes distinguished from premieres.
@@ -183,6 +185,18 @@ npm run preview   # uses wrangler pages dev
 ```
 
 `npm run preview` runs through `wrangler`, which reads `.dev.vars` instead of `.env.local`. Copy `.env.example` to `.dev.vars` as well if you want a working TMDB key in preview mode.
+
+### Screenshots
+
+The images under [Showcase](#showcase) are made by a script, not by hand, so they can be redone whenever the navigation or a headline screen changes:
+
+```bash
+npm run screenshots                      # retake all six into docs/screenshots/
+npm run screenshots -- --only queue-gantt,sync-settings
+npm run screenshots -- --check           # read-only: which images may be out of date
+```
+
+It seeds the same six titles and two lists every time (a snapshot in `scripts/screenshot-titles.json`, so no TMDB key is needed, though the posters load from TMDB's image CDN), drives a real browser through the app, and builds and starts one if nothing is listening on port 8788. The Sync image signs up a throwaway account in the **local** database, so run `npm run db:migrate:local` first. `--check` compares each image's last commit with the commits since on the source files it shows; it only warns, and "may be out of date" is as much as it can say. Look at the images before committing them.
 
 ---
 

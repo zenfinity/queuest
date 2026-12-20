@@ -1,6 +1,6 @@
 {
   "name": "queuest",
-  "version": "1.83.0",
+  "version": "1.83.1",
   "private": true,
   "license": "AGPL-3.0",
   "type": "module",
@@ -18,7 +18,8 @@
     "test:e2e": "playwright test",
     "db:migrate:local": "wrangler d1 migrations apply queuest-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply queuest-db --remote",
-    "vapid:generate": "node scripts/generate-vapid-keys.mjs"
+    "vapid:generate": "node scripts/generate-vapid-keys.mjs",
+    "screenshots": "node scripts/screenshots.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260905.1",

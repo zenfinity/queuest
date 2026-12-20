@@ -1,0 +1,214 @@
+[
+	{
+		"tmdb_id": 872585,
+		"media_type": "movie",
+		"title": "Oppenheimer",
+		"year": "2023",
+		"poster_path": "/8Gxv8gSFCU0XGDykEGv7zR1n2ua.jpg",
+		"overview": "The story of J. Robert Oppenheimer's role in the development of the atomic bomb during World War II.",
+		"providers": [
+			{
+				"provider_id": 386,
+				"provider_name": "Peacock Premium",
+				"logo_path": "/a1UIdq5BrkcAxnxcUhFsNbXnxeu.png"
+			},
+			{
+				"provider_id": 2528,
+				"provider_name": "YouTube TV",
+				"logo_path": "/48bVXEIyCLSL9pZUQ7gB9ToyWto.png"
+			}
+		],
+		"rentable": false,
+		"runtime_minutes": 181,
+		"seasons": [],
+		"release": null,
+		"genres": ["Drama", "History", "War"]
+	},
+	{
+		"tmdb_id": 693134,
+		"media_type": "movie",
+		"title": "Dune: Part Two",
+		"year": "2024",
+		"poster_path": "/6izwz7rsy95ARzTR3poZ8H6c5pp.jpg",
+		"overview": "Follow the mythic journey of Paul Atreides as he unites with Chani and the Fremen while on a path of revenge against the conspirators who destroyed his family. Facing a choice between the love of his life and the fate of the known universe, Paul endeavors to prevent a terrible future only he can foresee.",
+		"providers": [
+			{
+				"provider_id": 1899,
+				"provider_name": "HBO Max",
+				"logo_path": "/skypuy7SXuugIQeYg0IglmzoKaS.png"
+			},
+			{
+				"provider_id": 2528,
+				"provider_name": "YouTube TV",
+				"logo_path": "/48bVXEIyCLSL9pZUQ7gB9ToyWto.png"
+			},
+			{
+				"provider_id": 363,
+				"provider_name": "TNT",
+				"logo_path": "/6cgMswJ1yXtJLP1uJhM476h2WTH.png"
+			},
+			{
+				"provider_id": 506,
+				"provider_name": "TBS",
+				"logo_path": "/8MX4rbkjJUf2NMb2ZVwHq0IATJf.png"
+			},
+			{
+				"provider_id": 507,
+				"provider_name": "tru TV",
+				"logo_path": "/sksAwn7y5P55CNGZ2znVuwLNM8S.png"
+			}
+		],
+		"rentable": false,
+		"runtime_minutes": 167,
+		"seasons": [],
+		"release": null,
+		"genres": ["Science Fiction", "Adventure"]
+	},
+	{
+		"tmdb_id": 792307,
+		"media_type": "movie",
+		"title": "Poor Things",
+		"year": "2023",
+		"poster_path": "/kCGlIMHnOm8JPXq3rXM6c5wMxcT.jpg",
+		"overview": "Brought back to life by an unorthodox scientist, a young woman runs off with a lawyer on a whirlwind adventure across the continents. Free from the prejudices of her times, she grows steadfast in her purpose to stand for equality and liberation.",
+		"providers": [
+			{
+				"provider_id": 15,
+				"provider_name": "Hulu",
+				"logo_path": "/44uAnmSqvA4yBOdbPWN8YgQHjWm.png"
+			}
+		],
+		"rentable": false,
+		"runtime_minutes": 141,
+		"seasons": [],
+		"release": null,
+		"genres": ["Science Fiction", "Romance", "Comedy"]
+	},
+	{
+		"tmdb_id": 95396,
+		"media_type": "tv",
+		"title": "Severance",
+		"year": "2022",
+		"poster_path": "/pPHpeI2X1qEd1CS1SeyrdhZ4qnT.jpg",
+		"overview": "Mark leads a team of office workers whose memories have been surgically divided between their work and personal lives. When a mysterious colleague appears outside of work, it begins a journey to discover the truth about their jobs.",
+		"providers": [
+			{
+				"provider_id": 350,
+				"provider_name": "Apple TV",
+				"logo_path": "/v9SnyvYt0U3KGgBH3Sbh3z4yODe.png"
+			}
+		],
+		"rentable": false,
+		"runtime_minutes": 1520,
+		"seasons": [
+			{
+				"season_number": 1,
+				"episode_count": 9,
+				"name": "Season 1",
+				"runtime_minutes": 720
+			},
+			{
+				"season_number": 2,
+				"episode_count": 10,
+				"name": "Season 2",
+				"runtime_minutes": 800
+			},
+			{
+				"season_number": 3,
+				"episode_count": 0,
+				"name": "Season 3",
+				"runtime_minutes": 0
+			}
+		],
+		"release": {
+			"status": "Returning Series"
+		},
+		"genres": ["Drama", "Mystery", "Sci-Fi & Fantasy"]
+	},
+	{
+		"tmdb_id": 94997,
+		"media_type": "tv",
+		"title": "House of the Dragon",
+		"year": "2022",
+		"poster_path": "/7V0Ebks0GgpKvQ7QbLAIdX5dos4.jpg",
+		"overview": "The Targaryen dynasty is at the absolute apex of its power, with more than 15 dragons under their yoke. Most empires crumble from such heights. In the case of the Targaryens, their slow fall begins when King Viserys breaks with a century of tradition by naming his daughter Rhaenyra heir to the Iron Throne. But when Viserys later fathers a son, the court is shocked when Rhaenyra retains her status as his heir, and seeds of division sow friction across the realm.",
+		"providers": [
+			{
+				"provider_id": 1899,
+				"provider_name": "HBO Max",
+				"logo_path": "/skypuy7SXuugIQeYg0IglmzoKaS.png"
+			},
+			{
+				"provider_id": 486,
+				"provider_name": "Spectrum On Demand",
+				"logo_path": "/6qPtM96UZkt3Bu4ZFPsDeHFWUZ2.png"
+			}
+		],
+		"rentable": false,
+		"runtime_minutes": 1846,
+		"seasons": [
+			{
+				"season_number": 1,
+				"episode_count": 10,
+				"name": "Season 1",
+				"runtime_minutes": 710
+			},
+			{
+				"season_number": 2,
+				"episode_count": 8,
+				"name": "Season 2",
+				"runtime_minutes": 568
+			},
+			{
+				"season_number": 3,
+				"episode_count": 8,
+				"name": "Season 3",
+				"runtime_minutes": 568
+			}
+		],
+		"release": {
+			"status": "Returning Series"
+		},
+		"genres": ["Sci-Fi & Fantasy", "Drama", "Action & Adventure"]
+	},
+	{
+		"tmdb_id": 100088,
+		"media_type": "tv",
+		"title": "The Last of Us",
+		"year": "2023",
+		"poster_path": "/dmo6TYuuJgaYinXBPjrgG9mB5od.jpg",
+		"overview": "Twenty years after modern civilization has been destroyed, Joel, a hardened survivor, is hired to smuggle Ellie, a 14-year-old girl, out of an oppressive quarantine zone. What starts as a small job soon becomes a brutal, heartbreaking journey, as they both must traverse the United States and depend on each other for survival.",
+		"providers": [
+			{
+				"provider_id": 1899,
+				"provider_name": "HBO Max",
+				"logo_path": "/skypuy7SXuugIQeYg0IglmzoKaS.png"
+			},
+			{
+				"provider_id": 486,
+				"provider_name": "Spectrum On Demand",
+				"logo_path": "/6qPtM96UZkt3Bu4ZFPsDeHFWUZ2.png"
+			}
+		],
+		"rentable": false,
+		"runtime_minutes": 800,
+		"seasons": [
+			{
+				"season_number": 1,
+				"episode_count": 9,
+				"name": "Season 1",
+				"runtime_minutes": 450
+			},
+			{
+				"season_number": 2,
+				"episode_count": 7,
+				"name": "Season 2",
+				"runtime_minutes": 350
+			}
+		],
+		"release": {
+			"status": "Returning Series"
+		},
+		"genres": ["Drama"]
+	}
+]
