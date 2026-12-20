@@ -33,7 +33,7 @@
 		resolveAddDestination,
 		wantsSearchFocus
 	} from '$lib/add-actions';
-	import { isFocusBridge, releaseKeyboard } from '$lib/focus-bridge';
+	import { handOffTo } from '$lib/focus-bridge';
 
 	let isOnboarding = $derived(page.url.searchParams.has('onboarding'));
 
@@ -185,10 +185,9 @@
 		if (!cursorOwed || !searchInput || !online) return;
 		cursorOwed = false;
 		// On a phone the tap that opened this page left a throwaway input holding the
-		// keyboard (focus-bridge.ts): that isn't "something else has focus".
-		const active = document.activeElement;
-		if (!active || active === document.body || isFocusBridge(active)) searchInput.focus();
-		releaseKeyboard();
+		// keyboard, which isn't "something else has focus": the cursor moves to the field
+		// once the keyboard is up (focus-bridge.ts).
+		handOffTo(searchInput);
 	});
 
 	// ── Live suggestions dropdown (#63) ──────────────────────────────────────

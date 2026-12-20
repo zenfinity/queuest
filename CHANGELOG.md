@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.83.3] — 2026-12-20
+
+### fix: on an iPhone's Home Screen app, "+ Add" now keeps the keyboard up (follow-up to #402)
+
+1.83.2 worked in Safari and still failed in the app saved to the Home Screen: the search field was focused (the ring was there) but no cursor and no keyboard, so a tap into the field was still needed. Reported on a real phone, with a log of what the page did from a diagnostic build.
+
+- **Why.** The throwaway input from 1.83.2 raises the keyboard in the tap, and the Add page then moved focus to the real field. In the Home Screen app the page is there about 40 ms after the tap (no browser around it, everything cached), but the keyboard takes about 170 ms to start. Focus moved from the throwaway input to the field before the keyboard had started, and iOS then never started it. Safari is slower to load the page, so the move came after the keyboard and it worked there.
+- **The fix doesn't use a timer.** The move now waits for the keyboard itself: when it comes up, the visible area of the page gets shorter (797 to 401 pixels on that phone) and the browser says so. Focus moves then. A fast page waits for the keyboard; a slow connection, where the page arrives after the keyboard, moves at once; neither depends on how long anything takes. On the phone, in a diagnostic build with the same waiting, the keyboard was up 170 ms after the tap, focus moved at once after that, and the keyboard was still up 2.5 seconds later; the cursor was in the field.
+- **When there is no keyboard to wait for** (a hardware keyboard on an iPad, or a browser that can't say), focus moves after 1.5 seconds anyway. Anything typed into the throwaway input meanwhile goes into the field, so a hardware keyboard loses no letters. If the person taps somewhere else while it waits, focus is not taken from them.
+- Desktop is unchanged: no throwaway input, and the field takes the cursor at once.
+
+Tests: `handOffTo` in `focus-bridge.test.ts` against a stand-in for the keyboard (a visible area that shrinks and says so): stays on the throwaway input until the keyboard is up however long that takes, then moves with nothing focused in between; at once if the keyboard is already up; ignores a resize that isn't a keyboard; the fallback with and without `visualViewport`; stops listening afterwards; leaves focus alone if the person tapped elsewhere or put the keyboard away; carries typed text over without overwriting; a newer tap isn't undone by an older wait; and no throwaway input means focus at once, as on a desktop. The phone-sized Chromium e2e now stands in for the keyboard too, with the 1.5 second fallback pushed out of the way, so that only the keyboard can move focus: focus stays on the throwaway input while the page waits, moves when the keyboard "comes up", at once if it was already up, after the fallback if it never does, and typed text isn't lost. Seven deliberate breakages (move at once, no fallback, listener not removed, steal focus from whatever has it, drop typed text, an older wait releasing a newer tap, release not stopping the wait) each failed a test aimed at them; one of them first exposed a test that could not tell (now strict).
+
+**What was checked where.** The waiting itself ran on a real iPhone in the Home Screen app (the diagnostic build above) and worked. This release also adds carrying typed text over and the "still has focus" check, which only the tests cover, and the e2e checks the mechanism in Chromium with a stand-in keyboard, not iOS. There is no simulator here (Xcode isn't installed), so the pull request's preview deploy is the first run of this exact code on a phone.
+
 ## [1.83.2] — 2026-12-20
 
 ### fix: on an iPhone, "+ Add" now opens the keyboard on the search field (#402)

@@ -134,9 +134,45 @@ test.describe('on a phone', () => {
 			(entry) => !entry.includes('other')
 		);
 
-	test('"+ Add" takes the keyboard in the tap and hands it to the search field', async ({
+	const bridge = (page: Page) => page.locator('[data-focus-bridge]');
+
+	// Chromium has no on-screen keyboard, so stand in for one: the visible area gets
+	// shorter and a resize event says so, which is what the page waits for to move focus
+	// (focus-bridge.ts). It stays down until a test raises it.
+	test.beforeEach(async ({ page }) => {
+		await page.addInitScript(() => {
+			const w = window as unknown as { __keyboardUp: boolean; __raiseKeyboard: () => void };
+			w.__keyboardUp = false;
+			const vv = window.visualViewport!;
+			const real = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height')!.get!;
+			Object.defineProperty(vv, 'height', {
+				configurable: true,
+				get: () => (w.__keyboardUp ? window.innerHeight - 400 : real.call(vv))
+			});
+			w.__raiseKeyboard = () => {
+				w.__keyboardUp = true;
+				vv.dispatchEvent(new Event('resize'));
+			};
+		});
+	});
+	const raiseKeyboard = (page: Page) =>
+		page.evaluate(() => (window as unknown as { __raiseKeyboard: () => void }).__raiseKeyboard());
+
+	/**
+	 * The page's own fallback for a keyboard that never shows (1.5 s) pushed far out, so
+	 * that nothing but the keyboard can move focus. Call before the first page load.
+	 */
+	const onlyTheKeyboardMovesFocus = (page: Page) =>
+		page.addInitScript(() => {
+			const set = window.setTimeout.bind(window);
+			window.setTimeout = ((fn: TimerHandler, ms?: number, ...args: unknown[]) =>
+				set(fn, ms === 1500 ? 600_000 : ms, ...args)) as typeof window.setTimeout;
+		});
+
+	test('"+ Add" takes the keyboard in the tap and hands it to the search field once the keyboard is up', async ({
 		page
 	}) => {
+		await onlyTheKeyboardMovesFocus(page);
 		await page.goto('/app');
 		// The premise: this really is a touch device as far as the page can tell.
 		expect(await page.evaluate(() => matchMedia('(any-pointer: coarse)').matches)).toBe(true);
@@ -144,6 +180,17 @@ test.describe('on a phone', () => {
 		await recordFocus(page);
 		await page.locator('[data-add-fab]').tap();
 		await expect(page).toHaveURL(/\/add$/);
+		await expect(search(page)).toBeVisible();
+
+		// The page is here and the keyboard isn't up yet. On an iPhone's Home Screen app
+		// that is the normal order (the page in about 40ms, the keyboard in about 170),
+		// and moving focus then puts the keyboard off for good: so it must not move.
+		await expect(bridge(page)).toBeFocused();
+		await page.waitForTimeout(300);
+		await expect(bridge(page)).toBeFocused();
+		await expect(search(page)).not.toBeFocused();
+
+		await raiseKeyboard(page);
 		await expect(search(page)).toBeFocused();
 
 		// The bridge first, then straight to the field: never "nothing" in between, which
@@ -152,6 +199,50 @@ test.describe('on a phone', () => {
 		await expectBridgeGone(page);
 
 		await page.keyboard.type('arrival');
+		await expect(search(page)).toHaveValue('arrival');
+	});
+
+	test('a page that arrives after the keyboard is up takes it at once, with no timer', async ({
+		page
+	}) => {
+		await onlyTheKeyboardMovesFocus(page);
+		await page.goto('/app');
+		await recordFocus(page);
+		// The order a slow connection gives: the keyboard is up before the page is there.
+		await raiseKeyboard(page);
+		await page.locator('[data-add-fab]').tap();
+		await expect(page).toHaveURL(/\/add$/);
+		await expect(search(page)).toBeFocused();
+		expect(await focusLog(page)).toEqual(['in:bridge', 'out:bridge->search', 'in:search']);
+		await expectBridgeGone(page);
+	});
+
+	test('with no keyboard coming (a hardware keyboard), focus moves to the field after a moment anyway', async ({
+		page
+	}) => {
+		await page.goto('/app');
+		await recordFocus(page);
+		await page.locator('[data-add-fab]').tap();
+		await expect(page).toHaveURL(/\/add$/);
+		await expect(bridge(page)).toBeFocused();
+		await expect(search(page)).toBeFocused({ timeout: 5000 });
+		expect(await focusLog(page)).toEqual(['in:bridge', 'out:bridge->search', 'in:search']);
+		await expectBridgeGone(page);
+	});
+
+	test('what is typed before the field has focus is not lost', async ({ page }) => {
+		await onlyTheKeyboardMovesFocus(page);
+		await page.goto('/app');
+		await page.locator('[data-add-fab]').tap();
+		await expect(page).toHaveURL(/\/add$/);
+		await expect(bridge(page)).toBeFocused();
+
+		// A hardware keyboard types into whatever has focus, which is the throwaway input.
+		await page.keyboard.type('arr');
+		await raiseKeyboard(page);
+		await expect(search(page)).toBeFocused();
+		await expect(search(page)).toHaveValue('arr');
+		await page.keyboard.type('ival');
 		await expect(search(page)).toHaveValue('arrival');
 	});
 
@@ -174,6 +265,8 @@ test.describe('on a phone', () => {
 		await addLink(page, 'list-add', '/add?list=Weekend%20Picks');
 		await recordFocus(page);
 		await page.locator('#list-add').tap();
+		await expect(page).toHaveURL(/\/add\?list=/);
+		await raiseKeyboard(page);
 		await expect(search(page)).toBeFocused();
 		expect(await focusLog(page)).toEqual(['in:bridge', 'out:bridge->search', 'in:search']);
 	});
