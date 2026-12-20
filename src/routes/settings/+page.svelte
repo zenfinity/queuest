@@ -44,6 +44,7 @@
 	import BudgetSettings from '$lib/components/BudgetSettings.svelte';
 	import SubscribedServices from '$lib/components/SubscribedServices.svelte';
 	import NotificationSettings from '$lib/components/NotificationSettings.svelte';
+	import Switch from '$lib/components/Switch.svelte';
 	import { getLastExport, markExported, describeLastBackup } from '$lib/backup-status';
 	import pkg from '../../../package.json';
 
@@ -536,20 +537,11 @@
 		</p>
 		<div class="flex items-center justify-between">
 			<span class="body-text">Show cancellation alerts</span>
-			<button
-				role="switch"
-				aria-checked={cancelAlertsEnabled}
-				aria-label="Show cancellation alerts"
+			<Switch
+				checked={cancelAlertsEnabled}
+				label="Show cancellation alerts"
 				onclick={toggleCancelAlerts}
-				class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors
-					{cancelAlertsEnabled ? 'bg-orange-500' : 'bg-gray-200 dark:bg-gray-700'}"
-			>
-				<span
-					class="inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform
-					{cancelAlertsEnabled ? 'translate-x-6' : 'translate-x-1'}"
-				>
-				</span>
-			</button>
+			/>
 		</div>
 	</section>
 

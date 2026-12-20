@@ -115,6 +115,36 @@ const notifications = (page: Page) =>
 const isPush = (method: string) => (r: { url(): string; method(): string }) =>
 	new URL(r.url()).pathname === '/api/push' && r.method() === method;
 
+// #381: the section used to pick what to show from the browser alone and only
+// then wait for the server, so for as long as GET /api/push was in flight it
+// offered a switch whose key had not arrived. A tap then said "not set up", and
+// that message stayed after the settings came in.
+test('while its settings are still loading it says so, and offers nothing to tap', async ({
+	page
+}) => {
+	await fakePushBrowser(page);
+	await signUp(page, uniqueEmail());
+
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => (release = resolve));
+	await page.route('**/api/push', async (route) => {
+		if (route.request().method() !== 'GET') return route.fallback();
+		await gate;
+		await route.fallback();
+	});
+	await page.goto('/settings');
+	const section = notifications(page);
+
+	await expect(section.getByText('Checking this device…')).toBeVisible();
+	await expect(section.getByRole('switch')).toHaveCount(0);
+	await expect(section.getByRole('alert')).toHaveCount(0);
+
+	release();
+	await expect(section.getByRole('switch', { name: 'Notify this device' })).toBeVisible();
+	await expect(section.getByText('Checking this device…')).toHaveCount(0);
+	await expect(section.getByRole('alert')).toHaveCount(0);
+});
+
 test('turning it on is the only thing that asks, and it registers this device; turning it off forgets it', async ({
 	page
 }) => {
