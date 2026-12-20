@@ -1,3 +1,4 @@
+import { expect } from 'vitest';
 import type { WatchlistItem } from './types';
 
 /**
@@ -33,4 +34,24 @@ export function makeNewItem(
 ): Omit<WatchlistItem, 'id' | 'added_at' | 'watched_at'> {
 	const { id: _id, added_at: _added_at, watched_at: _watched_at, ...rest } = makeItem(overrides);
 	return rest;
+}
+
+/**
+ * Pins the one shape every JSON request from the client has (#386): the method,
+ * a single `Content-Type: application/json` header, a body that is a JSON
+ * string, and no other option (a stray one, `credentials` say, would change what
+ * the browser sends). Returns the parsed body for the caller to check; pass
+ * `extra` for the one option a caller adds on purpose (`keepalive`).
+ */
+export function expectJsonRequest(
+	init: RequestInit | undefined,
+	method: 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+	extra: string[] = []
+): unknown {
+	expect(init).toBeDefined();
+	expect(Object.keys(init!).sort()).toEqual(['body', 'headers', 'method', ...extra].sort());
+	expect(init!.method).toBe(method);
+	expect(init!.headers).toEqual({ 'Content-Type': 'application/json' });
+	expect(typeof init!.body).toBe('string');
+	return JSON.parse(init!.body as string);
 }

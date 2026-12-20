@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as db from './db';
 import { generateRecoveryCode } from './auth-crypto';
-import { encrypt, generateShareKey } from './crypto';
+import { encrypt, generateShareKey, importDek } from './crypto';
 import { b64urlEncode } from './base64url';
 import { isSyncEnabled, disableSync, getSyncStatus, enableSyncWithDek, syncNow } from './sync';
 import {
@@ -14,6 +14,7 @@ import {
 	deleteAccount
 } from './sync-account-actions';
 import { disableThisDevice } from './push';
+import { expectJsonRequest } from './test-fixtures';
 
 // Only the two calls the sign-out and delete paths make into push (#378); the
 // push module's own behaviour is tested in push.test.ts.
@@ -55,6 +56,13 @@ function blobResponse(init?: RequestInit): Response {
 	return new Response(new ArrayBuffer(0), { headers: { 'X-Sync-Version': '0' } });
 }
 
+/** What the code under test sent to `path` (checking its shape first), parsed. */
+function jsonSentTo(path: string, method: 'POST' | 'PUT'): Record<string, unknown> {
+	const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url) === path);
+	expect(call, path).toBeDefined();
+	return expectJsonRequest(call![1], method) as Record<string, unknown>;
+}
+
 beforeEach(async () => {
 	await db.replaceAll([]);
 	await db.setServices([]);
@@ -79,6 +87,16 @@ describe('signUp', () => {
 		const { deps, getBusy, getError } = makeDeps();
 		const result = await signUp('User@Example.com', 'correct horse battery staple', deps);
 
+		expect(Object.keys(jsonSentTo('/api/auth/signup', 'POST')).sort()).toEqual([
+			'authKey',
+			'email',
+			'wrappedDek'
+		]);
+		expect(jsonSentTo('/api/auth/signup', 'POST').email).toBe('user@example.com');
+		expect(Object.keys(jsonSentTo('/api/auth/recovery-code', 'POST')).sort()).toEqual([
+			'recoveryAuthKey',
+			'wrappedDek'
+		]);
 		expect(result?.email).toBe('user@example.com');
 		expect(result?.recoveryCode).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){5}$/);
 		expect(getError()).toBe('');
@@ -126,6 +144,11 @@ describe('signIn', () => {
 		const { deps, getError } = makeDeps();
 		const ok = await signIn('user@example.com', passphrase, deps);
 
+		expect(Object.keys(jsonSentTo('/api/auth/signin', 'POST')).sort()).toEqual([
+			'authKey',
+			'email'
+		]);
+		expect(jsonSentTo('/api/auth/signin', 'POST').email).toBe('user@example.com');
 		expect(ok).toBe(true);
 		expect(getError()).toBe('');
 		expect(await isSyncEnabled()).toBe(true);
@@ -185,6 +208,10 @@ describe('recoverAccount + finishRecovery', () => {
 		const { deps: recoverDeps, getError: recoverError } = makeDeps();
 		const recovered = await recoverAccount('user@example.com', recoveryCode, recoverDeps);
 
+		expect(Object.keys(jsonSentTo('/api/auth/recover', 'POST')).sort()).toEqual([
+			'email',
+			'recoveryAuthKey'
+		]);
 		expect(recoverError()).toBe('');
 		expect(recovered?.dek).toBe(dek);
 		expect(await isSyncEnabled()).toBe(false); // not enabled until finishRecovery
@@ -197,6 +224,10 @@ describe('recoverAccount + finishRecovery', () => {
 			finishDeps
 		);
 
+		expect(Object.keys(jsonSentTo('/api/auth/passphrase', 'PUT')).sort()).toEqual([
+			'authKey',
+			'wrappedDek'
+		]);
 		expect(ok).toBe(true);
 		expect(finishError()).toBe('');
 		expect(await isSyncEnabled()).toBe(true);
@@ -349,5 +380,35 @@ describe('deleteAccount', () => {
 		expect(ok).toBe(false);
 		expect(getError()).toBe('Could not delete your account.');
 		expect(await isSyncEnabled()).toBe(true);
+	});
+});
+
+describe('a 401 from the account calls is a wrong passphrase, not an expired sign-in (#386)', () => {
+	// These go out through plain fetch on purpose: apiFetch would flag the app-wide
+	// "sign-in expired" banner, and here the person is mid-sign-in, not signed out.
+	const sites: [string, () => Promise<unknown>][] = [
+		['signUp', () => signUp('user@example.com', 'pw', makeDeps().deps)],
+		['signIn', () => signIn('user@example.com', 'pw', makeDeps().deps)],
+		['recoverAccount', () => recoverAccount('user@example.com', 'CODE', makeDeps().deps)],
+		[
+			'finishRecovery',
+			async () =>
+				finishRecovery('user@example.com', 'pw', await generateShareKey(), makeDeps().deps)
+		]
+	];
+
+	it.each(sites)('%s', async (_name, run) => {
+		// A device that is signed in is the only one that could be flagged.
+		await db.setSyncDek(await importDek(await generateShareKey(), false));
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => jsonResponse({ error: 'Invalid email or passphrase' }, { status: 401 }))
+		);
+		try {
+			await run();
+			expect(getSyncStatus().sessionExpired).toBe(false);
+		} finally {
+			await disableSync();
+		}
 	});
 });

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { WatchlistItem } from './types';
+import { expectJsonRequest } from './test-fixtures';
 
 const addItem = vi.fn();
 const addQueueTag = vi.fn();
@@ -147,6 +148,12 @@ describe('importRows', () => {
 
 		await importRows([{ title: 'Arrival', year: null, mediaTypeHint: 'auto' }], deps);
 
+		// The batch goes to the matcher as the rows themselves, as one JSON request.
+		const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+		expect(url).toBe('/api/import-search');
+		expect(expectJsonRequest(init, 'POST')).toEqual([
+			{ title: 'Arrival', year: null, mediaTypeHint: 'auto' }
+		]);
 		expect(state.importTotal).toBe(1);
 		expect(addItem).toHaveBeenCalledTimes(1);
 		expect(state.importAdded).toBe(1);
@@ -460,6 +467,12 @@ describe('fetchCsvFromUrl', () => {
 		const result = await fetchCsvFromUrl('https://letterboxd.com/x/watchlist.csv');
 
 		expect(fetchMock).toHaveBeenCalledTimes(2);
+		// The proxy is asked for the address, trimmed, as a JSON request.
+		const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+		expect(url).toBe('/api/import-fetch');
+		expect(expectJsonRequest(init, 'POST')).toEqual({
+			url: 'https://letterboxd.com/x/watchlist.csv'
+		});
 		expect(result.format).toBe('letterboxd');
 	});
 

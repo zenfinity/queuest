@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Provider } from './types';
 import { APP_STATE_VERSION } from './app-state';
+import { expectJsonRequest } from './test-fixtures';
 
 const getAll = vi.fn();
 const replaceAll = vi.fn();
@@ -156,6 +157,12 @@ describe('refreshProviders', () => {
 		await refreshProviders(deps);
 
 		expect(state.refreshTotal).toBe(2);
+		const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+		expect(url).toBe('/api/refresh-providers');
+		expect(expectJsonRequest(init, 'POST')).toEqual([
+			{ id: 1, tmdb_id: 100, media_type: 'movie' },
+			{ id: 2, tmdb_id: 200, media_type: 'tv' }
+		]);
 		expect(patchProviders).toHaveBeenCalledTimes(2);
 		expect(patchProviders).toHaveBeenNthCalledWith(
 			1,
@@ -223,6 +230,9 @@ describe('submitFeedback', () => {
 
 		await submitFeedback('Bug report', 'details', deps);
 
+		const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+		expect(url).toBe('/api/feedback');
+		expect(expectJsonRequest(init, 'POST')).toEqual({ title: 'Bug report', body: 'details' });
 		expect(state.feedbackIssueUrl).toBe('https://github.com/x/y/issues/1');
 		expect(state.feedbackError).toBe('');
 	});

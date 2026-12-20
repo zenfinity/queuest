@@ -1,3 +1,22 @@
+/** The methods a request with a JSON body is sent with. */
+export type JsonMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+/**
+ * Request options for sending `body` as JSON (#386): the method, the one
+ * header and the stringified body, which used to be typed out at every call
+ * site. It is just options, so it works with any `fetch`, including the
+ * injected ones (`push.ts`'s `env.api`) and a plain `fetch` where a 401 must
+ * not flag an expired sign-in (signing in); add what else a call needs by
+ * spreading it: `{ ...jsonInit('POST', body), keepalive: true }`.
+ */
+export function jsonInit(method: JsonMethod, body: unknown): RequestInit {
+	return {
+		method,
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(body)
+	};
+}
+
 /**
  * The message from a failed API response. API routes return `{ error: string }`
  * JSON bodies on failure (see lib/server/api.ts); anything else (not JSON, no

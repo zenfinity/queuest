@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import 'fake-indexeddb/auto';
 import {
 	disableThisDevice,
 	enableThisDevice,
@@ -13,6 +14,10 @@ import {
 	type SupportEnv
 } from './push';
 import { b64urlDecode } from './base64url';
+import { expectJsonRequest } from './test-fixtures';
+import { disableSync, getSyncStatus } from './sync';
+import { setSyncDek } from './db';
+import { generateShareKey, importDek } from './crypto';
 
 // ── Can this device get push? ────────────────────────────────────────────────
 
@@ -206,8 +211,7 @@ describe('enableThisDevice', () => {
 		await enableThisDevice(t.env, KEY);
 		expect(t.calls).toHaveLength(1);
 		expect(t.calls[0].url).toBe('/api/push');
-		expect(t.calls[0].init.method).toBe('PUT');
-		expect(bodyOf(t.calls[0])).toEqual({ subscription: t.created.toJSON() });
+		expect(expectJsonRequest(t.calls[0].init, 'PUT')).toEqual({ subscription: t.created.toJSON() });
 	});
 
 	it('does not even ask when there is no key to subscribe with', async () => {
@@ -315,8 +319,7 @@ describe('disableThisDevice', () => {
 		const t = makeEnv({ existing });
 		await disableThisDevice(t.env);
 		expect(t.calls).toHaveLength(1);
-		expect(t.calls[0].init.method).toBe('DELETE');
-		expect(bodyOf(t.calls[0])).toEqual({ endpoint: ENDPOINT });
+		expect(expectJsonRequest(t.calls[0].init, 'DELETE')).toEqual({ endpoint: ENDPOINT });
 		expect(existing.unsubscribe).toHaveBeenCalledTimes(1);
 	});
 
@@ -361,8 +364,7 @@ describe('hasThisDeviceSubscribed / refreshThisDevice', () => {
 		const t = makeEnv({ permission: 'granted', existing });
 		await refreshThisDevice(t.env);
 		expect(t.calls).toHaveLength(1);
-		expect(t.calls[0].init.method).toBe('PUT');
-		expect(bodyOf(t.calls[0])).toEqual({ subscription: existing.toJSON() });
+		expect(expectJsonRequest(t.calls[0].init, 'PUT')).toEqual({ subscription: existing.toJSON() });
 		expect(t.requestPermission).not.toHaveBeenCalled();
 	});
 
@@ -381,8 +383,7 @@ describe('the account’s switch and settings', () => {
 	it('PATCHes the switch', async () => {
 		const t = makeEnv();
 		expect(await setAccountAlerts(t.env, false)).toEqual({ ok: true });
-		expect(t.calls[0].init.method).toBe('PATCH');
-		expect(bodyOf(t.calls[0])).toEqual({ enabled: false });
+		expect(expectJsonRequest(t.calls[0].init, 'PATCH')).toEqual({ enabled: false });
 	});
 
 	it('reports a failure instead of pretending it saved', async () => {
@@ -433,8 +434,23 @@ describe('notifyList', () => {
 		expect(api).toHaveBeenCalledTimes(1);
 		const [url, init] = api.mock.calls[0] as unknown as [string, RequestInit];
 		expect(url).toBe(`/api/collections/${LIST}/notify`);
-		expect(init.method).toBe('POST');
-		expect(JSON.parse(init.body as string)).toEqual({ kind: 'removal_request' });
+		expect(expectJsonRequest(init, 'POST')).toEqual({ kind: 'removal_request' });
+	});
+
+	it('goes out through the session-aware fetch by default: a 401 flags the expired sign-in', async () => {
+		// Only a device that is signed in can have an expired sign-in.
+		await setSyncDek(await importDek(await generateShareKey(), false));
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => new Response(null, { status: 401 }))
+		);
+		try {
+			await notifyList(LIST, 'removal_request');
+			await vi.waitFor(() => expect(getSyncStatus().sessionExpired).toBe(true));
+		} finally {
+			vi.unstubAllGlobals();
+			await disableSync();
+		}
 	});
 
 	it('never throws: the request itself already worked, this only adds an alert', async () => {
