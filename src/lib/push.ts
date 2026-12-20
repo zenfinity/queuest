@@ -8,7 +8,7 @@
 import { dev } from '$app/environment';
 import { apiFetch } from './api-fetch';
 import { b64urlDecode } from './base64url';
-import { errorMessageOf } from './http';
+import { errorMessageOf, jsonInit } from './http';
 import type { NotifyKind } from './push-payload';
 
 // ── Can this device get push at all? ─────────────────────────────────────────
@@ -159,11 +159,7 @@ function sameKey(existing: ArrayBuffer | null | undefined, wanted: Uint8Array): 
 
 /** Tells the server about this device's subscription. Idempotent (an upsert). */
 function registerSubscription(env: PushEnv, subscription: BrowserSubscription): Promise<Response> {
-	return env.api('/api/push', {
-		method: 'PUT',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ subscription: subscription.toJSON() })
-	});
+	return env.api('/api/push', jsonInit('PUT', { subscription: subscription.toJSON() }));
 }
 
 /** Does this device already have a subscription? (Without asking for anything.) */
@@ -242,11 +238,7 @@ export async function disableThisDevice(
 		if (!subscription) return;
 		if (options.server !== false) {
 			await env
-				.api('/api/push', {
-					method: 'DELETE',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ endpoint: subscription.endpoint })
-				})
+				.api('/api/push', jsonInit('DELETE', { endpoint: subscription.endpoint }))
 				.catch(() => {});
 		}
 		await subscription.unsubscribe().catch(() => {});
@@ -276,11 +268,7 @@ export async function refreshThisDevice(env: PushEnv): Promise<void> {
 /** The account-wide switch: off pauses every device without forgetting any. */
 export async function setAccountAlerts(env: PushEnv, enabled: boolean): Promise<PushResult> {
 	try {
-		const res = await env.api('/api/push', {
-			method: 'PATCH',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ enabled })
-		});
+		const res = await env.api('/api/push', jsonInit('PATCH', { enabled }));
 		return res.ok
 			? { ok: true }
 			: { ok: false, error: await errorMessageOf(res, 'Could not save that. Try again.') };
@@ -303,11 +291,10 @@ export async function notifyList(
 	api: typeof fetch = apiFetch
 ): Promise<void> {
 	try {
-		await api(`/api/collections/${encodeURIComponent(collectionId)}/notify`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ kind })
-		});
+		await api(
+			`/api/collections/${encodeURIComponent(collectionId)}/notify`,
+			jsonInit('POST', { kind })
+		);
 	} catch {
 		// Offline, or the server is down: the owner will see the request in the app.
 	}

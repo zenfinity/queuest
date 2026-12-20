@@ -6,21 +6,13 @@
 import { normalizeEmail, deriveAuthKey, generateRecoveryCode } from './auth-crypto';
 import { encrypt, decrypt, generateShareKey } from './crypto';
 import { b64urlEncode, b64urlDecode } from './base64url';
-import { throwIfNotOk } from './http';
+import { jsonInit, throwIfNotOk } from './http';
 import { enableSyncWithDek, disableSync, syncNow } from './sync';
 import { browserPushEnv, disableThisDevice } from './push';
 
 export interface SyncAccountActionDeps {
 	setBusy: (busy: boolean) => void;
 	setError: (error: string) => void;
-}
-
-async function postJson(url: string, body: unknown): Promise<Response> {
-	return fetch(url, {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify(body)
-	});
 }
 
 /**
@@ -45,11 +37,14 @@ export async function signUp(
 		const dek = await generateShareKey();
 		const wrappedDek = b64urlEncode(new Uint8Array(await encrypt(dek, passphrase)));
 
-		const res = await postJson('/api/auth/signup', {
-			email: normalizedEmail,
-			authKey,
-			wrappedDek
-		});
+		const res = await fetch(
+			'/api/auth/signup',
+			jsonInit('POST', {
+				email: normalizedEmail,
+				authKey,
+				wrappedDek
+			})
+		);
 		await throwIfNotOk(res);
 		const { email: confirmedEmail } = (await res.json()) as { email: string };
 
@@ -62,10 +57,13 @@ export async function signUp(
 			const recoveryCode = generateRecoveryCode();
 			const recoveryAuthKey = await deriveAuthKey(normalizedEmail, recoveryCode);
 			const recoveryWrappedDek = b64urlEncode(new Uint8Array(await encrypt(dek, recoveryCode)));
-			const recRes = await postJson('/api/auth/recovery-code', {
-				recoveryAuthKey,
-				wrappedDek: recoveryWrappedDek
-			});
+			const recRes = await fetch(
+				'/api/auth/recovery-code',
+				jsonInit('POST', {
+					recoveryAuthKey,
+					wrappedDek: recoveryWrappedDek
+				})
+			);
 			await throwIfNotOk(recRes);
 
 			await enableSyncWithDek(dek, confirmedEmail);
@@ -95,7 +93,10 @@ export async function signIn(
 	try {
 		const normalizedEmail = normalizeEmail(email);
 		const authKey = await deriveAuthKey(normalizedEmail, passphrase);
-		const res = await postJson('/api/auth/signin', { email: normalizedEmail, authKey });
+		const res = await fetch(
+			'/api/auth/signin',
+			jsonInit('POST', { email: normalizedEmail, authKey })
+		);
 		await throwIfNotOk(res);
 		const json = (await res.json()) as { email: string; wrappedDek: string | null };
 		if (!json.wrappedDek) {
@@ -135,7 +136,10 @@ export async function recoverAccount(
 	try {
 		const normalizedEmail = normalizeEmail(email);
 		const recoveryAuthKey = await deriveAuthKey(normalizedEmail, recoveryCode);
-		const res = await postJson('/api/auth/recover', { email: normalizedEmail, recoveryAuthKey });
+		const res = await fetch(
+			'/api/auth/recover',
+			jsonInit('POST', { email: normalizedEmail, recoveryAuthKey })
+		);
 		await throwIfNotOk(res);
 		const json = (await res.json()) as { email: string; wrappedDek: string | null };
 		if (!json.wrappedDek) {
@@ -165,11 +169,7 @@ export async function finishRecovery(
 		const normalizedEmail = normalizeEmail(email);
 		const authKey = await deriveAuthKey(normalizedEmail, newPassphrase);
 		const wrappedDek = b64urlEncode(new Uint8Array(await encrypt(dek, newPassphrase)));
-		const res = await fetch('/api/auth/passphrase', {
-			method: 'PUT',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ authKey, wrappedDek })
-		});
+		const res = await fetch('/api/auth/passphrase', jsonInit('PUT', { authKey, wrappedDek }));
 		await throwIfNotOk(res);
 		await enableSyncWithDek(dek, normalizedEmail);
 		void syncNow();

@@ -406,6 +406,9 @@ describe('a 401 from the account calls is a wrong passphrase, not an expired sig
 		);
 		try {
 			await run();
+			// apiFetch would flag it a few ticks later (it reads the sync key from
+			// IndexedDB first), so give it the chance before saying it didn't.
+			await new Promise((resolve) => setTimeout(resolve, 50));
 			expect(getSyncStatus().sessionExpired).toBe(false);
 		} finally {
 			await disableSync();

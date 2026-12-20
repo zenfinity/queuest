@@ -15,7 +15,7 @@ import {
 } from './crypto';
 import { b64urlEncode, b64urlDecode } from './base64url';
 import { setUserPrivateKey } from './db';
-import { throwIfNotOk } from './http';
+import { jsonInit, throwIfNotOk } from './http';
 
 interface StoredKeypair {
 	publicKey: string;
@@ -56,11 +56,10 @@ export async function ensureKeypair(personalDek: CryptoKey): Promise<string> {
 		) as Uint8Array<ArrayBuffer>
 	);
 
-	const put = await fetch('/api/auth/keys', {
-		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ publicKey, wrappedPrivateKey, algorithm: KEYPAIR_ALGORITHM })
-	});
+	const put = await fetch(
+		'/api/auth/keys',
+		jsonInit('POST', { publicKey, wrappedPrivateKey, algorithm: KEYPAIR_ALGORITHM })
+	);
 	await throwIfNotOk(put);
 
 	// The endpoint is create-only and returns whatever is actually stored, so
