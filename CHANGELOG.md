@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.81.5] — 2026-12-19
+
+### chore: one way to send a JSON request from the client (#386)
+
+Client code spelled out the same request in 19 places: the method, `headers: { 'Content-Type': 'application/json' }`, and `body: JSON.stringify(...)`, in eight files, one of them a private helper that four sign-in calls shared, so 22 requests in all. (The issue counted 20 places; one was already gone with 1.81.1.) A call that forgot the header, or used the wrong method, would only show up as a 400 from a route. Nothing was broken, and no request changes: every one sends the same bytes it did.
+
+**What it is now**
+
+- `jsonInit(method, body)` in `http.ts` returns the request options: the method, the one header, the stringified body. It is only options, so it works with any `fetch`, including `push.ts`'s injected `env.api` and a plain `fetch`. `report-failure` adds its `keepalive` by spreading it.
+- `apiJson(url, method, body)` in `api-fetch.ts` is `apiFetch` with a JSON body. The response comes back untouched, so every caller's own error handling still runs. The six shared-list calls in `collection-actions.ts` use it.
+- The other 16 requests keep the `fetch` they had, now with `jsonInit`: push, keypair, import, settings, release refresh and failure reports, and **sign-up, sign-in, recovery and the passphrase change**. Those four deliberately stay on a plain `fetch`: through `apiFetch` a wrong passphrase (a 401) would raise the app-wide "sign-in expired" banner on someone who is mid-sign-in. `sync-account-actions.ts`'s private `postJson` is gone; it was this helper under another name.
+
+**How it is checked**
+
+- Before anything moved, each of the 22 requests got a test pinning what it sends: the URL, the method, the single header, the body's exact keys, and that nothing else is set. They were green on the old code and unchanged after. `expectJsonRequest` in `test-fixtures.ts` is that shape, written once.
+- Which `fetch` each call uses is pinned too, in both directions: a 401 to each of the six shared-list calls flags the expired sign-in, and a 401 to sign-up, sign-in, recovery and the passphrase change does not. I broke this on purpose to check the tests see it (sign-in through `apiFetch`, rename through plain `fetch`, the header dropped, a method swapped): each made a test fail. The first version of the "does not flag" test did not catch the sign-in case, because the flag is set a few ticks after the call returns; it now waits.
+- New unit tests for both helpers, and `keypair.ts` has its first test file.
+
 ## [1.81.4] — 2026-12-19
 
 ### chore: every API route opens the same way, written once (#385)

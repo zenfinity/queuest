@@ -6,6 +6,8 @@
 // exists). Deliberately scoped to sync/crypto only — the other ~70 `catch {}`
 // blocks in this codebase are local-only (e.g. a localStorage write failing
 // under Safari private mode) and aren't worth a network call.
+import { jsonInit } from './http';
+
 export const FAILURE_CLASSES = [
 	// Personal sync gave up after MAX_RETRIES consecutive 409s.
 	'sync_409_exhausted',
@@ -45,9 +47,7 @@ export type FailureClass = (typeof FAILURE_CLASSES)[number];
 export function reportFailure(failureClass: FailureClass): void {
 	try {
 		void fetch('/api/failure', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ class: failureClass }),
+			...jsonInit('POST', { class: failureClass }),
 			keepalive: true
 		}).catch(() => {});
 	} catch {

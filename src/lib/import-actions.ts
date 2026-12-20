@@ -14,7 +14,7 @@ import { deserializeAppState } from './app-state';
 import { setQueueName, setQueueColor } from './queue-colors';
 import { parseImportCSV } from './import';
 import { saveBudgetPrefs } from './progress';
-import { throwIfNotOk, isConstraintError } from './http';
+import { throwIfNotOk, isConstraintError, jsonInit } from './http';
 import { addItemsToSharedCollection, type SharedCollection } from './collection-actions';
 import { recordActivity } from './activity-log';
 
@@ -56,11 +56,7 @@ export async function importRows(
 	try {
 		for (let i = 0; i < rows.length; i += BATCH) {
 			const batch = rows.slice(i, i + BATCH);
-			const res = await fetch('/api/import-search', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(batch)
-			});
+			const res = await fetch('/api/import-search', jsonInit('POST', batch));
 			await throwIfNotOk(res);
 			const matched = (await res.json()) as Array<{
 				title: string;
@@ -222,11 +218,7 @@ export async function fetchCsvFromUrl(
 		} catch {
 			// CSP and CORS may block direct fetch — fall through to server proxy
 		}
-		const res = await fetch('/api/import-fetch', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ url: url.trim() })
-		});
+		const res = await fetch('/api/import-fetch', jsonInit('POST', { url: url.trim() }));
 		await throwIfNotOk(res);
 		return parseImportCSV(await res.text());
 	} catch (e) {

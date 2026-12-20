@@ -7,6 +7,7 @@
 // having to go and press a button.
 import { patchProviders, setWatched } from './db';
 import { isFinishedSeries, watchState } from './caught-up';
+import { jsonInit } from './http';
 import { readNumber } from './storage';
 import type { WatchlistItem } from './types';
 import type { RefreshResult } from '../routes/api/refresh-providers/+server';
@@ -84,13 +85,13 @@ export async function refreshCaughtUpReleases(
 		// every page the person opens.
 		localStorage.setItem(RELEASE_CHECKED_KEY, JSON.stringify(now));
 
-		const res = await fetch('/api/refresh-providers', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(
+		const res = await fetch(
+			'/api/refresh-providers',
+			jsonInit(
+				'POST',
 				caughtUp.map(({ id, tmdb_id, media_type }) => ({ id, tmdb_id, media_type }))
 			)
-		});
+		);
 		if (!res.ok) return false;
 		const results = (await res.json()) as RefreshResult[];
 		const byId = new Map(caughtUp.map((i) => [i.id, i]));

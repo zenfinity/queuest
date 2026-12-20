@@ -4,10 +4,13 @@ import { generateKeypair, importPrivateKey, generateShareKey } from './crypto';
 import { setUserPrivateKey, setSyncDek, clearUserPrivateKey } from './db';
 import { importDek } from './crypto';
 import { COLLECTION_FORMAT, type CollectionItem } from './collection-sync';
+import { expectJsonRequest } from './test-fixtures';
+import { disableSync, getSyncStatus } from './sync';
 
 vi.mock('./keypair', () => ({ ensureKeypair: vi.fn() }));
 import { ensureKeypair } from './keypair';
 import {
+	createCollection,
 	createInvite,
 	listInvites,
 	revokeInvite,
@@ -81,6 +84,87 @@ function collection(over = {}) {
 		...over
 	};
 }
+
+describe('createCollection', () => {
+	it('POSTs the name and a wrapped copy of the key, never the key itself', async () => {
+		const fetchMock = vi.fn(async (..._args: unknown[]) =>
+			Response.json({
+				id: COLL,
+				name: 'Date night',
+				ownerUserId: ALICE,
+				role: 'owner',
+				wrappedKey: aliceWrapped,
+				dekVersion: 1,
+				memberDekVersion: 1
+			})
+		);
+		vi.stubGlobal('fetch', fetchMock);
+
+		const created = await createCollection('Date night', noop);
+
+		expect(created?.id).toBe(COLL);
+		const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+		expect(url).toBe('/api/collections');
+		const body = expectJsonRequest(init, 'POST') as { name: string; wrappedKey: string };
+		expect(Object.keys(body).sort()).toEqual(['name', 'wrappedKey']);
+		expect(body.name).toBe('Date night');
+		expect(body.wrappedKey).toBeTruthy();
+	});
+});
+
+describe('the JSON requests go out through the session-aware fetch (#386)', () => {
+	// Each of these sends a JSON body; the server answering one with 401 must flag
+	// the expired sign-in, as it does for the shared-list reads. (The sign-in and
+	// sign-up calls deliberately do not: there a 401 is a wrong passphrase.)
+	const sites: [string, () => Promise<unknown>][] = [
+		['createCollection', () => createCollection('x', noop)],
+		['promoteCollection', () => promoteCollection('x', [], noop)],
+		['joinCollection', () => joinCollection('tok', collectionDek, noop)],
+		['removeMemberAndRotate', () => removeMemberAndRotate(collection(), BOB, noop)],
+		['renameSharedCollection', () => renameSharedCollection(collection(), 'y', noop)],
+		['setSharedCollectionColor', () => setSharedCollectionColor(collection(), '#22c55e', noop)]
+	];
+
+	it.each(sites)('%s', async (_name, run) => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string, init?: RequestInit) => {
+				// Only the request with a JSON body is refused; what it needs first is answered.
+				if (typeof init?.body === 'string') return new Response(null, { status: 401 });
+				if (String(url).endsWith('/members')) {
+					return Response.json({
+						members: [
+							{
+								userId: ALICE,
+								email: 'a@x.com',
+								role: 'owner',
+								publicKey: alice.publicKey,
+								dekVersion: 1,
+								joinedAt: ''
+							},
+							{
+								userId: BOB,
+								email: 'b@x.com',
+								role: 'member',
+								publicKey: alice.publicKey,
+								dekVersion: 1,
+								joinedAt: ''
+							}
+						]
+					});
+				}
+				if (String(url).endsWith('/blob')) return new Response(null, { status: 200 });
+				return Response.json({});
+			})
+		);
+		try {
+			await run();
+			await vi.waitFor(() => expect(getSyncStatus().sessionExpired).toBe(true));
+		} finally {
+			await disableSync();
+		}
+	});
+});
 
 describe('createInvite', () => {
 	it('puts the collection key in the fragment, never in the request', async () => {
@@ -167,10 +251,13 @@ describe('joinCollection', () => {
 
 		await joinCollection('tok', collectionDek, noop);
 
-		const init = fetchMock.mock.calls[0][1] as RequestInit;
+		const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+		expect(url).toBe('/api/collections/invites/tok');
 		const sent = String(init.body);
 		expect(sent).not.toContain(collectionDek);
-		expect(JSON.parse(sent).wrappedKey).toBeTruthy();
+		const body = expectJsonRequest(init, 'POST') as { wrappedKey: string };
+		expect(Object.keys(body)).toEqual(['wrappedKey']);
+		expect(body.wrappedKey).toBeTruthy();
 	});
 });
 
@@ -199,7 +286,13 @@ describe('removeMemberAndRotate', () => {
 		expect(await removeMemberAndRotate(collection(), BOB, noop)).toBe(true);
 
 		const del = fetchMock.mock.calls.find((c) => (c[1] as RequestInit)?.method === 'DELETE');
-		const body = JSON.parse(String((del![1] as RequestInit).body));
+		const body = expectJsonRequest(del![1] as RequestInit, 'DELETE') as {
+			userId: string;
+			blob: unknown;
+			wrappedKeys: Record<string, string>;
+		};
+		expect(del![0]).toBe(`/api/collections/${COLL}/members`);
+		expect(Object.keys(body).sort()).toEqual(['blob', 'userId', 'wrappedKeys']);
 
 		expect(Object.keys(body.wrappedKeys).sort()).toEqual([ALICE, CAROL].sort());
 		expect(body.wrappedKeys[BOB]).toBeUndefined();
@@ -329,6 +422,17 @@ describe('promoteCollection', () => {
 
 		const created = await promoteCollection('Date night', items, noop);
 		expect(created?.name).toBe('Date night');
+
+		// The list is created with its name and a wrapped key: one JSON request.
+		const post = mock.mock.calls.find(
+			([u, i]) => u === '/api/collections' && (i as RequestInit | undefined)?.method === 'POST'
+		);
+		const sent = expectJsonRequest(post![1] as RequestInit, 'POST') as {
+			name: string;
+			wrappedKey: string;
+		};
+		expect(Object.keys(sent).sort()).toEqual(['name', 'wrappedKey']);
+		expect(sent.name).toBe('Date night');
 
 		const { items: blob } = await decryptSeeded(seeded()!, created!.wrappedKey);
 		expect(blob.map((i) => i.tmdb_id).sort()).toEqual([1, 2]);
@@ -965,8 +1069,7 @@ describe('renameSharedCollection', () => {
 		expect(result?.id).toBe(COLL);
 		const [url, init] = fetchMock.mock.calls[0];
 		expect(url).toBe(`/api/collections/${COLL}`);
-		expect((init as RequestInit).method).toBe('PATCH');
-		expect(JSON.parse(String((init as RequestInit).body))).toEqual({ name: 'Movie Night' });
+		expect(expectJsonRequest(init as RequestInit, 'PATCH')).toEqual({ name: 'Movie Night' });
 	});
 
 	it('surfaces a server error instead of throwing', async () => {
@@ -998,8 +1101,7 @@ describe('setSharedCollectionColor', () => {
 		expect(result?.id).toBe(COLL);
 		const [url, init] = fetchMock.mock.calls[0];
 		expect(url).toBe(`/api/collections/${COLL}`);
-		expect((init as RequestInit).method).toBe('PATCH');
-		expect(JSON.parse(String((init as RequestInit).body))).toEqual({ color: '#22c55e' });
+		expect(expectJsonRequest(init as RequestInit, 'PATCH')).toEqual({ color: '#22c55e' });
 	});
 
 	it('surfaces a server error instead of throwing', async () => {

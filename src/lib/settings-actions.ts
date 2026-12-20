@@ -3,7 +3,7 @@ import { applyRefreshResult } from './release-refresh';
 import { forgetJellyfinConfigLocally } from './jellyfin';
 import { clearPersonalActivity } from './activity-log';
 import { encrypt } from './crypto';
-import { throwIfNotOk } from './http';
+import { jsonInit, throwIfNotOk } from './http';
 import { serializeAppState, SYNCED_KEYS, LOCAL_KEYS } from './app-state';
 import type { RefreshResult } from '../routes/api/refresh-providers/+server';
 
@@ -38,11 +38,7 @@ export async function refreshProviders(deps: SettingsActionDeps): Promise<void> 
 			return;
 		}
 
-		const res = await fetch('/api/refresh-providers', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(payload)
-		});
+		const res = await fetch('/api/refresh-providers', jsonInit('POST', payload));
 
 		await throwIfNotOk(res);
 
@@ -70,11 +66,7 @@ export async function submitFeedback(
 	deps.setFeedbackError('');
 	deps.setFeedbackIssueUrl('');
 	try {
-		const res = await fetch('/api/feedback', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ title, body })
-		});
+		const res = await fetch('/api/feedback', jsonInit('POST', { title, body }));
 		if (!res.ok) {
 			const data = await res.json().catch(() => null);
 			deps.setFeedbackError(data?.error || 'Something went wrong.');

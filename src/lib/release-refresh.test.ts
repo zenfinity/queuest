@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { makeItem } from './test-fixtures';
+import { expectJsonRequest, makeItem } from './test-fixtures';
 import type { SeasonSummary, WatchlistItem } from './types';
 
 // Node 22+ defines a partial global `localStorage`; stand in a plain one.
@@ -91,7 +91,9 @@ describe('refreshCaughtUpReleases (#347)', () => {
 
 		expect(await refreshCaughtUpReleases(items, NOW)).toBe(true);
 
-		const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
+		const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+		expect(url).toBe('/api/refresh-providers');
+		const body = expectJsonRequest(init, 'POST');
 		expect(body).toEqual([{ id: 2, tmdb_id: 1002, media_type: 'tv' }]);
 		expect(patchProviders).toHaveBeenCalledTimes(1);
 		expect(patchProviders.mock.calls[0][0]).toBe(2);

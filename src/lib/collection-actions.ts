@@ -27,7 +27,7 @@ import { isConstraintError } from './http';
 import { getOrAssignColor, getQueueColors, setQueueColor, sharedListColor } from './queue-colors';
 import { ensureKeypair } from './keypair';
 import { throwIfNotOk } from './http';
-import { apiFetch } from './api-fetch';
+import { apiFetch, apiJson } from './api-fetch';
 import {
 	syncCollectionItems,
 	syncCollectionBallots,
@@ -194,11 +194,7 @@ export async function createCollection(
 		const dek = await generateShareKey();
 		const wrappedKey = await wrapKeyForMember(dek, publicKey);
 
-		const res = await apiFetch('/api/collections', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ name, wrappedKey })
-		});
+		const res = await apiJson('/api/collections', 'POST', { name, wrappedKey });
 		await throwIfNotOk(res);
 		return (await res.json()) as SharedCollection;
 	} catch (e) {
@@ -303,10 +299,8 @@ export async function joinCollection(
 		const publicKey = await ensureKeypair(personalDek);
 		const wrappedKey = await wrapKeyForMember(dek, publicKey);
 
-		const res = await apiFetch(`/api/collections/invites/${encodeURIComponent(token)}`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ wrappedKey })
+		const res = await apiJson(`/api/collections/invites/${encodeURIComponent(token)}`, 'POST', {
+			wrappedKey
 		});
 		await throwIfNotOk(res);
 		return (await res.json()) as { collectionId: string; alreadyMember?: boolean };
@@ -398,10 +392,10 @@ export async function removeMemberAndRotate(
 			wrappedKeys[m.userId] = await wrapKeyForMember(newDek, m.publicKey as string);
 		}
 
-		const res = await apiFetch(`/api/collections/${collection.id}/members`, {
-			method: 'DELETE',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ userId: removeUserId, blob: reencrypted, wrappedKeys })
+		const res = await apiJson(`/api/collections/${collection.id}/members`, 'DELETE', {
+			userId: removeUserId,
+			blob: reencrypted,
+			wrappedKeys
 		});
 		await throwIfNotOk(res);
 		return true;
@@ -449,11 +443,7 @@ export async function promoteCollection(
 		const dekB64 = await generateShareKey();
 		const wrappedKey = await wrapKeyForMember(dekB64, publicKey);
 
-		const res = await apiFetch('/api/collections', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ name, wrappedKey })
-		});
+		const res = await apiJson('/api/collections', 'POST', { name, wrappedKey });
 		await throwIfNotOk(res);
 		const collection = (await res.json()) as SharedCollection;
 
@@ -1048,11 +1038,7 @@ export async function renameSharedCollection(
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await apiFetch(`/api/collections/${collection.id}`, {
-			method: 'PATCH',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ name })
-		});
+		const res = await apiJson(`/api/collections/${collection.id}`, 'PATCH', { name });
 		await throwIfNotOk(res);
 		const { name: savedName } = (await res.json()) as { id: string; name: string };
 		if (savedName !== collection.name) {
@@ -1088,11 +1074,7 @@ export async function setSharedCollectionColor(
 	deps.setBusy(true);
 	deps.setError('');
 	try {
-		const res = await apiFetch(`/api/collections/${collection.id}`, {
-			method: 'PATCH',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ color })
-		});
+		const res = await apiJson(`/api/collections/${collection.id}`, 'PATCH', { color });
 		await throwIfNotOk(res);
 		const { color: savedColor } = (await res.json()) as { id: string; color: string };
 		return { ...collection, color: savedColor };
