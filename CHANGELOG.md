@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.83.1] — 2026-12-20
+
+### docs: the README screenshots are retaken by a script, and the README text catches up with the app (#390, #391)
+
+The six screenshots in the README were taken by hand (the newest on 2026-09-15) and were not retaken when the app changed around them. They still showed the old navigation, a "Budget | Add | Queue | Lists | Settings" bar, and the README text had fallen behind in a few places too.
+
+- **`npm run screenshots`** retakes all six into `docs/screenshots/`, from the same six titles and two lists every time. The titles are a snapshot in `scripts/screenshot-titles.json` (real TMDB data, trimmed to the fields the app stores, captured through the app's own Add flow), so a run needs no TMDB key; posters and logos still load from TMDB's image CDN. It drives a real browser through the built app, builds and starts one if nothing is on port 8788, and stops what it started. The Sync image signs up a throwaway account in the **local** database. `-- --only a,b` retakes some.
+- **`npm run screenshots -- --check`** says which images may be out of date: for each one, the commits since its last commit on the source files it shows (the layout, the Add button and the dock for the queue, Lists and Gantt images, plus the page or view itself; the landing page for its image; the Settings page for Sync). Read-only, only warns, and always exits 0, so it is not a CI step. "May" is deliberate: a change to a file doesn't always change what the picture shows. This is the in-repo version of what a comment on #390 proposed; the external tool it mentioned isn't used.
+- **The images are retaken** with the new nav (Queue and Lists tabs, "+ Add"), the dock's Watched and Caught up controls, Keep and Start labels on the Gantt lanes (three services subscribed, Peacock not), an open list on the Lists page, and the landing page as it is now. The Gantt and Lists images are cropped to what they show.
+- **README text (#391).** The landing caption said "service-aware queue filters", which the hero doesn't show; it now says what it shows. The other captions match the new images. Activity-log Undo said a removed title comes back "with its note", but notes have had no UI since 1.74.0; it now says "its lists and progress". New: a one-line orientation (the tabs, Settings, "+ Add"), the hidden-titles note from 1.61.0 ("2 watched hidden · 1 hidden by service filter"), "More results" on search (1.50.0), the expired-sign-in banner (1.50.0), and a Screenshots section under Development.
+- **So it doesn't drift again:** a line in `docs/ARCHITECTURE.md` §11 (changed the nav, the dock, the Add button or the landing page → retake and look), and a checkbox in the pull-request template.
+
+Not changed: no app code, no tests. Checked by running the script twice from a cold start (build, server, six images, server stopped) and opening every image.
+
 ## [1.83.0] — 2026-12-20
 
 ### feat: the cursor is in the search field when you open Add (#402)
