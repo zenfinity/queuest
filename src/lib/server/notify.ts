@@ -15,6 +15,13 @@ import { pushTopic, sendWebPush, type VapidKey } from './web-push';
  *  member asking to remove several titles is a handful; this is for a loop. */
 export const NOTIFY_LIMIT = { max: 10, windowSeconds: 3600 };
 
+/** Per account, across every list: what one person may ask in a window, whether
+ *  or not they're in the list they name. Checked first, before the database is
+ *  read, so a stream of made-up list ids is refused cheaply, and it costs the
+ *  limiter one counter however many ids are tried. A person in a dozen lists
+ *  asking about each is nowhere near it. */
+export const NOTIFY_USER_LIMIT = { max: 60, windowSeconds: 3600 };
+
 /** Per list and kind: a burst is one alert. The first signal in a window sends,
  *  the rest within it are accepted and dropped, since the alert already says to
  *  open the list and the list shows everything waiting. */

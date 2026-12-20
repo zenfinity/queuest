@@ -3,7 +3,12 @@ import type { RequestHandler } from './$types';
 import { apiError, checkSameOrigin } from '$lib/server/api';
 import { checkRateLimit } from '$lib/server/rate-limit';
 import { isValidCollectionId, requireMembership } from '$lib/server/collections';
-import { COALESCE_WINDOW_SECONDS, NOTIFY_LIMIT, deliverToUser } from '$lib/server/notify';
+import {
+	COALESCE_WINDOW_SECONDS,
+	NOTIFY_LIMIT,
+	NOTIFY_USER_LIMIT,
+	deliverToUser
+} from '$lib/server/notify';
 import { parseVapidKey } from '$lib/server/web-push';
 import { isNotifyKind } from '$lib/push-payload';
 
@@ -32,7 +37,7 @@ export const POST: RequestHandler = async ({ request, params, platform, locals, 
 	const db = platform?.env?.DB;
 	if (!db) return apiError(503, 'Notifications unavailable');
 
-	// A malformed id never reaches the limiter, so nobody can grow its table with junk keys.
+	// A malformed id costs nothing: no database read, no counter.
 	if (!isValidCollectionId(params.id)) return apiError(404, 'Not found');
 
 	let body: { kind?: unknown } | undefined;
@@ -44,16 +49,29 @@ export const POST: RequestHandler = async ({ request, params, platform, locals, 
 	if (!isNotifyKind(body?.kind)) return apiError(400, 'Unknown kind');
 	const kind = body.kind;
 
+	// Counters kept in memory must be keyed by something the caller can't make up
+	// at will, or a stream of valid-looking list ids grows the table (#384). So the
+	// first limit is per account, which is one counter per person: it also bounds
+	// how many ids can be tried against the database. The per-list limit below
+	// waits until the caller is known to be in that list.
+	const withinAccountLimit = await checkRateLimit(
+		`notify-user:${user.id}`,
+		NOTIFY_USER_LIMIT.max,
+		NOTIFY_USER_LIMIT.windowSeconds
+	);
+	if (!withinAccountLimit) return apiError(429, 'Too many requests');
+
+	const membership = await requireMembership(db, params.id, user.id);
+	if (!membership) return apiError(404, 'Not found');
+
 	// Per list and member: the limit that stops one account flooding one owner.
+	// Only real memberships get here, so this table is bounded by real data.
 	const allowed = await checkRateLimit(
 		`notify:${params.id}:${user.id}`,
 		NOTIFY_LIMIT.max,
 		NOTIFY_LIMIT.windowSeconds
 	);
 	if (!allowed) return apiError(429, 'Too many requests');
-
-	const membership = await requireMembership(db, params.id, user.id);
-	if (!membership) return apiError(404, 'Not found');
 
 	// Nothing to tell: a deleted list, or the owner signalling themself.
 	if (membership.deletedAt || membership.role === 'owner') return ACCEPTED();
