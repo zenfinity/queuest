@@ -27,11 +27,37 @@ const buckets = new Map<string, Bucket>();
 /** Above this many tracked keys, expired buckets are swept so a stream of
  * one-off keys (for example many IPs) can't grow the map without bound. */
 const SWEEP_THRESHOLD = 5_000;
+/** A sweep walks every key, so it runs at most this often (an expired bucket
+ * left in the map is harmless: the next request for its key replaces it). */
+const SWEEP_INTERVAL_SECONDS = 10;
+/** The most keys ever tracked, whatever they are. Past it the oldest is
+ * forgotten to make room, which lets that one caller through once more: this is
+ * an approximate limiter (see above), and a bounded map matters more than an
+ * exact count for a key nobody has touched in a while. */
+export const MAX_TRACKED_KEYS = 20_000;
+
+let lastSweepSeconds = 0;
 
 function sweep(nowSeconds: number): void {
 	for (const [key, bucket] of buckets) {
 		const windowSeconds = Number(key.slice(key.lastIndexOf('|') + 1));
 		if (bucket.window !== Math.floor(nowSeconds / windowSeconds)) buckets.delete(key);
+	}
+}
+
+/** Called before a new key is added: sweeps if it's time, then evicts the oldest
+ * key if the map is still full. */
+function makeRoom(nowSeconds: number): void {
+	if (buckets.size < SWEEP_THRESHOLD) return;
+	// `nowSeconds < lastSweepSeconds` covers a clock that stepped backwards.
+	if (nowSeconds - lastSweepSeconds >= SWEEP_INTERVAL_SECONDS || nowSeconds < lastSweepSeconds) {
+		lastSweepSeconds = nowSeconds;
+		sweep(nowSeconds);
+	}
+	if (buckets.size >= MAX_TRACKED_KEYS) {
+		// A Map iterates in insertion order, so the first key is the oldest.
+		const oldest = buckets.keys().next();
+		if (!oldest.done) buckets.delete(oldest.value);
 	}
 }
 
@@ -57,7 +83,11 @@ export async function checkRateLimit(
 		bucket.count++;
 		return true;
 	}
-	if (buckets.size >= SWEEP_THRESHOLD) sweep(nowSeconds);
+	// A key starting a new window goes to the back of the map, so "oldest" means
+	// the one that has gone longest without a window of its own, not the first
+	// one ever seen: a caller that keeps coming isn't the one evicted.
+	if (bucket) buckets.delete(bucketKey);
+	else makeRoom(nowSeconds);
 	buckets.set(bucketKey, { window, count: 1 });
 	return true;
 }
@@ -65,4 +95,10 @@ export async function checkRateLimit(
 /** Test-only: forget every count, so tests don't leak limits into each other. */
 export function resetRateLimitsForTests(): void {
 	buckets.clear();
+	lastSweepSeconds = 0;
+}
+
+/** Test-only: how many keys are being tracked. */
+export function trackedKeyCountForTests(): number {
+	return buckets.size;
 }

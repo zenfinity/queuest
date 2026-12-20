@@ -18,7 +18,8 @@ import { POST } from '../+server';
 import { saveSubscription } from '$lib/server/push-store';
 import { makeFakePushDb } from '$lib/server/push-test-db';
 import { makeDevice, makeVapid } from '$lib/server/push-test-utils';
-import { COALESCE_WINDOW_SECONDS, NOTIFY_LIMIT } from '$lib/server/notify';
+import { COALESCE_WINDOW_SECONDS, NOTIFY_LIMIT, NOTIFY_USER_LIMIT } from '$lib/server/notify';
+import { trackedKeyCountForTests } from '$lib/server/rate-limit';
 
 type Event = Parameters<typeof POST>[0];
 
@@ -310,6 +311,44 @@ describe('POST /api/collections/:id/notify', () => {
 			expect((await ask(BOB, fake)).status).toBe(429);
 			expect((await ask(CAROL, fake)).status).toBe(202);
 			expect((await ask(BOB, fake, { id: COLL_B })).status).toBe(202);
+		});
+
+		// #384: the id is the caller's own, and a well-formed random one is still a
+		// valid list id. If the per-list limiter ran before membership was known,
+		// every one of them would start a key in the limiter's memory.
+		it('does not start a counter for a list the caller is not in, however many ids it tries', async () => {
+			const { fake } = await ownerWithDevice();
+			for (let i = 0; i < 40; i++) {
+				expect((await ask(MALLORY, fake, { id: crypto.randomUUID() })).status).toBe(404);
+			}
+			// Only the one per-account counter.
+			expect(trackedKeyCountForTests()).toBe(1);
+		});
+
+		it('starts counters only for lists the caller is really in: one per list, one for the account', async () => {
+			const { fake } = await ownerWithDevice();
+			await ask(BOB, fake);
+			await ask(BOB, fake, { id: COLL_B });
+			// account + (COLL, BOB) + (COLL_B, BOB) + the burst counters for each list
+			expect(trackedKeyCountForTests()).toBe(5);
+		});
+
+		it('caps what one account can ask in total, members or not, so ids can’t be used to hammer the database', async () => {
+			const { fake } = await ownerWithDevice();
+			for (let i = 0; i < NOTIFY_USER_LIMIT.max; i++) {
+				expect((await ask(MALLORY, fake, { id: crypto.randomUUID() })).status).toBe(404);
+			}
+			const before = fake.sql.length;
+			expect((await ask(MALLORY, fake, { id: crypto.randomUUID() })).status).toBe(429);
+			expect(fake.sql.length).toBe(before); // refused before any database read
+		});
+
+		it('leaves other accounts alone when one is over its cap', async () => {
+			const { fake } = await ownerWithDevice();
+			for (let i = 0; i <= NOTIFY_USER_LIMIT.max; i++) {
+				await ask(MALLORY, fake, { id: crypto.randomUUID() });
+			}
+			expect((await ask(BOB, fake)).status).toBe(202);
 		});
 	});
 

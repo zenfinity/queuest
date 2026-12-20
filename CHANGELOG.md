@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.81.2] — 2026-12-19
+
+### fix: the notify limiter's memory could be grown without limit, and no longer can be (#384)
+
+The endpoint a member's device calls to tell a list's owner something happened (`POST /api/collections/:id/notify`, new in 1.81.0) counted requests per list and member in memory, and did so before checking that the caller was in the list. The list id is the caller's own, and a well-formed random one is still a valid id, so one signed-in account could make the Worker remember a new counter for every id it tried. A comment in the route claimed malformed ids were the only way to do that, which was wrong for well-formed ones.
+
+The limiter's table was also not built to be big. Once it held 5,000 keys, every new key walked the whole table looking for expired ones: about 235 µs per request at 5,000 keys and 1.1 ms at 30,000, so the cost of a flood grew with its own size.
+
+Fixed in three parts, none of which changes what a real user sees:
+
+- **The route limits per account first, then per list.** A new per-account cap (60 an hour, across all lists) runs before the database is read, so a stream of made-up ids is refused cheaply and costs one counter however many ids it tries. The per-list-and-member limit is unchanged (10 an hour) but now runs only after membership is confirmed, so its counters exist only for real lists.
+- **The limiter's table has a ceiling** (20,000 keys). Past it the oldest key is forgotten to make room, which lets that one caller through once more; for an approximate limiter that is the right trade for a bounded Worker. A key that starts a new window moves to the back, so a caller who keeps coming isn't the one forgotten.
+- **Sweeps are spaced out** to at most once every 10 seconds, instead of on every new key past 5,000.
+
+Measured with the same test as before: the per-insert cost is now flat at about 0.4–4 µs from 1,000 keys to 30,000, and the table stops at 20,000.
+
+Tests: the limiter's new ceiling, the spacing of its sweeps and the move-to-back rule (each checked to fail when its rule is removed), and in the route that a non-member trying 40 random list ids leaves one counter, that only real memberships start per-list counters, and that an account over its cap is refused before any database read without affecting anyone else. `docs/ARCHITECTURE.md` now says a limiter should be keyed by something the caller can't make up.
+
 ## [1.81.1] — 2026-12-19
 
 ### fix: the Notifications section waited for the server before it showed a switch it could use (#381), plus a tidy of the push client (#382)
