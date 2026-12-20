@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.83.2] — 2026-12-20
+
+### fix: on an iPhone, "+ Add" now opens the keyboard on the search field (#402)
+
+1.83.0 put the cursor in the Add page's search field, and on an iPhone it did nothing: no cursor, no keyboard. That entry said the cursor would be there either way and that was a guess. Reported by hand on a real phone after 1.83.0.
+
+- **Why.** iOS Safari raises the keyboard only for focus that is set inside the tap itself. The Add page is loaded after the tap, so its own `focus()` runs too late and the browser ignores it. A desktop browser has no such rule, which is why it worked there and in every test.
+- **The fix is the usual workaround.** On a touch device, a tap on a link that opens Add focuses a throwaway, invisible search input right then, inside the tap, which raises the keyboard. The page keeps that focus through the navigation, and when the real search field exists it moves focus there; focus moving from one input to another leaves the keyboard up. The throwaway input is then removed (and removed by itself after 4 seconds if no page ever claims it).
+- **SvelteKit would undo it.** It blurs the focused element just before it renders the next page, which puts the keyboard away again. So the tapped link is marked `data-sveltekit-keepfocus` for that one click (SvelteKit reads it in its own click handler).
+- **Where it applies.** One listener for the whole page, so every "+ Add" is covered without touching any of them (the Queue's, Lists', a list's own, a shared list's), using the same rule as before for when the cursor should go to the field. Not on a desktop (`any-pointer: coarse` is false), not offline (the field is disabled then and the cursor waits for the connection, as in 1.83.0), not for a new-tab or modified click, and not for a link to a search or to onboarding.
+- **Not verified on an iPhone.** There is no iOS device or simulator here (Xcode isn't installed), so this is the standard fix for the cause above, not something I have seen work. The pull request has a preview deploy to try it on a phone before it is merged.
+
+Tests: `opensAddForSearch` as a table, and `focus-bridge.test.ts` (the input is focused, search-shaped, invisible, held once, released, and gone by itself; which clicks raise it and which don't). A phone-sized, touch-emulated Chromium e2e checks what Chromium can: the throwaway input takes focus in the tap, hands it straight to the search field with nothing in between (an empty gap is the keyboard going away), and is gone at once; the same for a list's own "+ Add"; and nothing is raised for a search or onboarding, or with a mouse. Five deliberate breakages each failed a test aimed at them (never keep focus, don't accept the bridge as "nothing else has focus", never release it, never raise it, raise it for a mouse). The first run of one of them showed a weak assertion (an auto-wait hid a leftover input behind the 4 second timeout), now strict.
+
 ## [1.83.1] — 2026-12-20
 
 ### docs: the README screenshots are retaken by a script, and the README text catches up with the app (#390, #391)

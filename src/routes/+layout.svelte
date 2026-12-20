@@ -17,6 +17,7 @@
 	import DragActionBar from '$lib/components/DragActionBar.svelte';
 	import UpdateBanner from '$lib/components/UpdateBanner.svelte';
 	import SessionBanner from '$lib/components/SessionBanner.svelte';
+	import { holdKeyboardForClick } from '$lib/focus-bridge';
 
 	let { children } = $props();
 
@@ -248,6 +249,7 @@
 </svelte:head>
 
 <svelte:document
+	onclickcapture={holdKeyboardForClick}
 	onclick={(e) => {
 		const t = e.target as Element;
 		if (queueControls.filterOpen && !t.closest('[data-queue-dock]'))
