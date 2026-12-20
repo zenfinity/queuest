@@ -30,7 +30,8 @@
 		addSearchResultToList,
 		isAddToDestination,
 		isDestinationEmpty,
-		resolveAddDestination
+		resolveAddDestination,
+		wantsSearchFocus
 	} from '$lib/add-actions';
 
 	let isOnboarding = $derived(page.url.searchParams.has('onboarding'));
@@ -168,6 +169,23 @@
 			moreLoading = false;
 		}
 	}
+
+	// ── The cursor goes to the search field on arrival (#402) ──────────────────
+	// Once, when the page opens (see wantsSearchFocus for when it doesn't). The field is
+	// disabled offline and a disabled field can't take focus, so then the cursor waits
+	// for the connection, and goes there only if nothing else has taken focus meanwhile.
+	let searchInput: HTMLInputElement | undefined = $state();
+	let cursorOwed = wantsSearchFocus(page.url);
+	$effect(() => {
+		// network.online is read first so this re-runs when it changes. A hard load while
+		// offline mounts this page before the layout has read navigator.onLine, so ask
+		// the browser as well.
+		const online = network.online && navigator.onLine;
+		if (!cursorOwed || !searchInput || !online) return;
+		cursorOwed = false;
+		const active = document.activeElement;
+		if (!active || active === document.body) searchInput.focus();
+	});
 
 	// ── Live suggestions dropdown (#63) ──────────────────────────────────────
 	let formEl: HTMLFormElement | undefined = $state();
@@ -484,6 +502,7 @@
 	>
 		<div class="relative flex-1">
 			<input
+				bind:this={searchInput}
 				name="q"
 				type="search"
 				bind:value={query}

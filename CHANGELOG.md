@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.83.0] — 2026-12-20
+
+### feat: the cursor is in the search field when you open Add (#402)
+
+Clicking "+ Add" opened the page with the cursor nowhere, so searching took a click or a Tab first, on the most common thing the app does. Now the cursor is in the search field and typing goes straight into it, from the Queue's "+ Add", from Lists, from a list's own "+ Add", and when the address is typed.
+
+- **When it doesn't.** Not when the page opens on a search that is already in the address (`/add?q=…`, which is also where `/search?q=…` redirects): the results are what to look at. And not in onboarding (`?onboarding=1`), where the setup screen comes first and a focused field would pull the page past it. That second case is my call and wasn't in the issue; it isn't an "Add click".
+- **Phones open the keyboard too**, with no exception for touch. Not checked on an iPhone: iOS Safari is known to focus a field without raising the keyboard when the focus isn't a direct result of a tap, and this one follows a page load. The cursor will be there either way. If the keyboard stays down, say so and I'll look at the usual workaround.
+- **Offline.** The field is disabled when there is no connection, and a disabled field can't take focus. So the cursor waits, and goes into the field when the connection returns, but only if nothing else has taken focus in the meantime, so it never pulls the cursor away from something you moved to. A hard load while offline is covered too: the page mounts before the layout has read the browser's online state, so the page asks the browser itself.
+- **`Alt+←/→` is untouched, and needs nothing.** #402 planned to let the tab shortcut through when the search field is empty, because autofocus had once stopped it working on Add (#174). That no longer applies: since Add stopped being a tab (#371) the shortcut does nothing on `/add` whether or not a field has focus, the search field is the only `type="search"` input in the app, and it only exists on `/add`. A change to the guard would have no effect on anything, so I left it out.
+
+Tests: `wantsSearchFocus` (the rule above, as a table); a new `e2e/add-focus.spec.ts` with seven cases: from Queue (and that the next keystrokes land in the field), from Lists, by address and from a list's own "+ Add", a page opened on a search, onboarding, opened offline then back online, and opened offline with focus moved elsewhere before the connection returns. Four deliberate breakages (never focus, ignore the search and onboarding rule, take focus from something else, trust only the app's own online flag) each failed the test aimed at them.
+
 ## [1.82.0] — 2026-12-20
 
 ### feat: the landing page tells visitors about sharing, import and offline, and two claims now match the app (#392, #393)
