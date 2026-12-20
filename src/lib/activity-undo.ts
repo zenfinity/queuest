@@ -171,71 +171,55 @@ export function undoStatus(
 	const key = entry.key as string;
 	const later = laterChanges(entry, log).filter((e) => concerns(entry, e));
 
-	if (ctx.scope === 'personal') {
-		const title = ctx.titles.get(key);
-		switch (entry.kind) {
-			case 'removed':
-				if (!title) return blocked('Can’t be restored any more');
-				if (!title.removed) return blocked('Added again since');
-				return later.length > 0 ? blocked(CHANGED) : { state: 'ready' };
-			case 'watched': {
-				const { from, to } = entry;
-				if (typeof from?.watched !== 'boolean' || typeof to?.watched !== 'boolean') {
-					return blocked('Can’t be undone');
-				}
-				if (!title || title.removed) return blocked('Removed since');
-				if (title.watched !== to.watched || later.length > 0) return blocked(CHANGED);
-				return { state: 'ready' };
-			}
-			case 'seasons': {
-				const { from, to } = entry;
-				if (!from?.seasons || !to?.seasons) return blocked('Can’t be undone');
-				if (!title || title.removed) return blocked('Removed since');
-				if (!sameSeasons(title.seasons, to.seasons) || later.length > 0) return blocked(CHANGED);
-				return { state: 'ready' };
-			}
-			case 'added':
-				if (!title || title.removed) return blocked('Removed since');
-				return later.length > 0 ? blocked(CHANGED) : { state: 'ready' };
-			case 'tagged':
-			case 'untagged': {
-				if (!entry.list) return blocked('Can’t be undone');
-				if (!title || title.removed) return blocked('Removed since');
-				const inList = title.lists.includes(entry.list);
-				if (inList !== (entry.kind === 'tagged') || later.length > 0) return blocked(CHANGED);
-				return { state: 'ready' };
-			}
-		}
-		return { state: 'none' };
-	}
+	// The title as it is in the queue or list right now, or undefined when it is gone.
+	// "Gone" has two shapes: your queue keeps a removed title's row with `removed` set
+	// (only that kind of row has the flag), a shared list simply has no row. Asked once
+	// here, so what an entry needs of a title that is there is written once below.
+	const found = ctx.titles.get(key);
+	const row = found && !('removed' in found && found.removed) ? found : undefined;
 
-	// A shared list.
-	const title = ctx.titles.get(key);
 	switch (entry.kind) {
 		case 'removed':
-			if (title) return blocked('Added again since');
+			// Undone by putting the title back. This is where the two scopes really
+			// differ: a title with no row at all in your queue is one that can't be
+			// found (its row was cleared away), but in a shared list that is exactly
+			// what "removed" looks like.
+			if (ctx.scope === 'personal' && !found) return blocked('Can’t be restored any more');
+			if (row) return blocked('Added again since');
 			return later.length > 0 ? blocked(CHANGED) : { state: 'ready' };
 		case 'watched': {
 			const { from, to } = entry;
 			if (typeof from?.watched !== 'boolean' || typeof to?.watched !== 'boolean') {
 				return blocked('Can’t be undone');
 			}
-			if (!title) return blocked('Removed since');
-			if (title.watched !== to.watched || later.length > 0) return blocked(CHANGED);
+			if (!row) return blocked('Removed since');
+			if (row.watched !== to.watched || later.length > 0) return blocked(CHANGED);
 			return { state: 'ready' };
 		}
 		case 'seasons': {
 			const { from, to } = entry;
 			if (!from?.seasons || !to?.seasons) return blocked('Can’t be undone');
-			if (!title) return blocked('Removed since');
-			if (!sameSeasons(title.seasons, to.seasons) || later.length > 0) return blocked(CHANGED);
+			if (!row) return blocked('Removed since');
+			if (!sameSeasons(row.seasons, to.seasons) || later.length > 0) return blocked(CHANGED);
 			return { state: 'ready' };
 		}
 		case 'added':
-			if (!title) return blocked('Removed since');
+			if (!row) return blocked('Removed since');
 			if (later.length > 0) return blocked(CHANGED);
-			if (!ctx.isOwner) return blocked('Only the owner removes titles');
+			// Undoing an add removes the title, which in a shared list is the owner's.
+			if (ctx.scope === 'shared' && !ctx.isOwner) return blocked('Only the owner removes titles');
 			return { state: 'ready' };
+		case 'tagged':
+		case 'untagged': {
+			// Membership of a personal list: a shared list's log has none.
+			if (ctx.scope !== 'personal') return { state: 'none' };
+			if (!entry.list) return blocked('Can’t be undone');
+			const mine = ctx.titles.get(key);
+			if (!mine || mine.removed) return blocked('Removed since');
+			const inList = mine.lists.includes(entry.list);
+			if (inList !== (entry.kind === 'tagged') || later.length > 0) return blocked(CHANGED);
+			return { state: 'ready' };
+		}
 	}
 	return { state: 'none' };
 }
